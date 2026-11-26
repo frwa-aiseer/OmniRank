@@ -12,7 +12,7 @@ import { publishingRouter } from "./src/server/routes/publishing.ts";
 async function startServer() {
   const app = express();
   const env = getServerEnv();
-  const PORT = Number(process.env.PORT) || env.PORT || 3000;
+  const PORT = 3000;
 
   app.use(express.json());
 
@@ -56,7 +56,10 @@ async function startServer() {
   // Vite middleware for development vs static build for production
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "true" ? false : undefined,
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);

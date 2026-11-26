@@ -34,6 +34,16 @@ export interface IArticleRepository {
   getArticle(articleId: string, brandId: string): Promise<Article | null>;
   listArticles(brandId: string): Promise<Article[]>;
   updateArticleStatus(articleId: string, brandId: string, status: Article["status"]): Promise<Article>;
+  updateArticle(
+    articleId: string,
+    brandId: string,
+    updates: {
+      title?: string;
+      slug?: string;
+      seo?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
+    }
+  ): Promise<Article>;
   reviewArticle(articleId: string, versionId: string | null, decision: "approved" | "rejected"): Promise<void>;
 
   // Working document (autosave)
@@ -174,6 +184,26 @@ export class InMemoryArticleRepository implements IArticleRepository {
     const a = mem.articles.get(articleId);
     if (!a || a.brandId !== brandId) throw new Error("Article not found or unauthorized");
     a.status = status;
+    a.updatedAt = new Date().toISOString();
+    return a;
+  }
+
+  async updateArticle(
+    articleId: string,
+    brandId: string,
+    updates: {
+      title?: string;
+      slug?: string;
+      seo?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
+    }
+  ): Promise<Article> {
+    const a = mem.articles.get(articleId);
+    if (!a || a.brandId !== brandId) throw new Error("Article not found or unauthorized");
+    if (updates.title !== undefined) a.title = updates.title;
+    if (updates.slug !== undefined) a.slug = updates.slug;
+    if (updates.seo !== undefined) a.seo = { ...a.seo, ...updates.seo };
+    if (updates.metadata !== undefined) a.metadata = { ...a.metadata, ...updates.metadata };
     a.updatedAt = new Date().toISOString();
     return a;
   }
@@ -422,6 +452,38 @@ export class SupabaseArticleRepository implements IArticleRepository {
       .select()
       .single();
     if (error) throw new Error(`[Article Repo] updateArticleStatus: ${error.message}`);
+    return mapArticleRow(data);
+  }
+
+  async updateArticle(
+    articleId: string,
+    brandId: string,
+    updates: {
+      title?: string;
+      slug?: string;
+      seo?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
+    }
+  ): Promise<Article> {
+    const existing = await this.getArticle(articleId, brandId);
+    if (!existing) throw new Error("Article not found or unauthorized");
+
+    const payload: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (updates.title !== undefined) payload.title = updates.title;
+    if (updates.slug !== undefined) payload.slug = updates.slug;
+    if (updates.seo !== undefined) payload.seo = { ...existing.seo, ...updates.seo };
+    if (updates.metadata !== undefined) payload.metadata = { ...existing.metadata, ...updates.metadata };
+
+    const { data, error } = await this.client
+      .from("articles")
+      .update(payload)
+      .eq("id", articleId)
+      .eq("brand_id", brandId)
+      .select()
+      .single();
+    if (error) throw new Error(`[Article Repo] updateArticle: ${error.message}`);
     return mapArticleRow(data);
   }
 

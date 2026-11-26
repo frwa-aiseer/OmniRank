@@ -14,7 +14,8 @@ import {
   validateBlockReplacement,
   EnvelopeIdentityCheck,
 } from "../article/schema-validator.ts";
-import { Article, ArticleEnvelope, ArticleBlock } from "../../types/article.ts";
+import { Article, ArticleEnvelope, ArticleBlock, ArticleStatus } from "../../types/article.ts";
+import { VALID_ARTICLE_STATUSES, APPROVAL_GATED_STATUSES } from "../../lib/opportunities/kanban.ts";
 import { createScopedUserSupabaseClient, getAdminSupabaseClient } from "../supabase/client.ts";
 import { getOmniRouter } from "../omnirouter/router.ts";
 import { generateArticleFromBrief, rewriteBlock } from "../generation/content-generator.ts";
@@ -45,6 +46,73 @@ async function resolveAuth(req: Request, brandId: string) {
 
 function getRepo(req: Request) {
   return getArticleRepository(req.token);
+}
+
+async function resolveCallerCapabilities(req: Request, brandId: string, userId: string, orgId?: string | null) {
+  const isServiceRole = Boolean(req.securityContext?.isServiceRole);
+  if (isServiceRole) {
+    return { canMutateDraft: true, canApproveOrPublish: true };
+  }
+  const brandRole = await tenancyRepo.getBrandRoleAsync(brandId, userId, req.token, false);
+  const resolvedOrgId = orgId ?? (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token, false));
+  const orgRole = resolvedOrgId
+    ? await tenancyRepo.getOrgRoleAsync(resolvedOrgId, userId, req.token, false)
+    : null;
+
+  const isOrgAdmin = orgRole === "owner" || orgRole === "admin";
+  const canMutateDraft =
+    isOrgAdmin || brandRole === "strategist" || brandRole === "writer" || brandRole === "reviewer";
+  const canApproveOrPublish =
+    isOrgAdmin || brandRole === "strategist" || brandRole === "reviewer";
+
+  return { canMutateDraft, canApproveOrPublish };
+}
+
+function sanitizeDraftMetadata(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const input = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+
+  if (typeof input.summary === "string") {
+    out.summary = input.summary.trim().slice(0, 600);
+  }
+  if (typeof input.targetKeyword === "string") {
+    out.targetKeyword = input.targetKeyword.trim().slice(0, 140);
+  }
+  if (typeof input.priority === "string") {
+    const p = input.priority.toLowerCase().trim();
+    if (p === "high" || p === "medium" || p === "low") {
+      out.priority = p;
+    } else if (p === "") {
+      out.priority = "";
+    }
+  }
+  if (typeof input.contentType === "string") {
+    out.contentType = input.contentType.trim().slice(0, 60);
+  }
+  if (typeof input.targetDate === "string") {
+    out.targetDate = input.targetDate.trim().slice(0, 32);
+  }
+  return out;
+}
+
+function sanitizeDraftSeo(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const input = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof input.primaryKeyword === "string") {
+    out.primaryKeyword = input.primaryKeyword.trim().slice(0, 140);
+  }
+  if (typeof input.targetKeyword === "string") {
+    out.targetKeyword = input.targetKeyword.trim().slice(0, 140);
+  }
+  if (typeof input.metaTitle === "string") {
+    out.metaTitle = input.metaTitle.trim().slice(0, 160);
+  }
+  if (typeof input.metaDescription === "string") {
+    out.metaDescription = input.metaDescription.trim().slice(0, 320);
+  }
+  return out;
 }
 
 // ============================================================================
@@ -88,37 +156,165 @@ router.post("/:brandId", async (req: Request, res: Response) => {
   const auth = await resolveAuth(req, brandId);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
-  const { organizationId, websiteId, title, slug, locale } = req.body as {
-    organizationId: string;
+  const { organizationId, websiteId, title, slug, locale, status, seo, metadata } = req.body as {
+    organizationId?: string;
     websiteId?: string;
-    title: string;
-    slug: string;
+    title?: string;
+    slug?: string;
     locale?: string;
+    status?: ArticleStatus;
+    seo?: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
   };
 
+  const targetStatus: ArticleStatus = status ?? "idea";
+  if (!VALID_ARTICLE_STATUSES.has(targetStatus)) {
+    return void res.status(400).json({ error: `Invalid article status: ${String(status)}` });
+  }
+
   try {
-    const orgId = organizationId || await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token);
+    const orgId = organizationId || (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token));
     if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId for brand" });
+
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!, orgId);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({ error: "Forbidden: Viewers cannot create content drafts" });
+    }
+    if (APPROVAL_GATED_STATUSES.has(targetStatus) && !caps.canApproveOrPublish) {
+      return void res.status(403).json({
+        error: "Forbidden: Only a strategist, reviewer, or org admin may create drafts in an approved or published stage",
+      });
+    }
+
+    const sanitizedMeta = sanitizeDraftMetadata(metadata);
+    const sanitizedSeo = sanitizeDraftSeo(seo);
+    if (typeof sanitizedMeta.targetKeyword === "string" && sanitizedMeta.targetKeyword && !sanitizedSeo.primaryKeyword) {
+      sanitizedSeo.primaryKeyword = sanitizedMeta.targetKeyword;
+    }
 
     const article = await getRepo(req).createArticle({
       organizationId: orgId,
       brandId,
       websiteId,
       schemaVersion: "1.0",
-      status: "idea" as Article["status"],
-      title: title ?? "",
-      slug: slug ?? "",
-      locale: locale ?? "en",
-      seo: {},
+      status: targetStatus,
+      title: (title ?? "").trim().slice(0, 240),
+      slug: (slug ?? "").trim().slice(0, 120),
+      locale: (locale ?? "en").trim().slice(0, 16),
+      seo: sanitizedSeo,
       geo: {},
-      metadata: {},
+      metadata: sanitizedMeta,
       sources: [],
       relationships: [],
       createdBy: auth.userId!,
     });
     res.status(201).json({ article });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
+    const msg = (err as Error).message;
+    const code = msg.includes("Only a strategist") || msg.includes("Unauthorized") ? 403 : 500;
+    res.status(code).json({ error: msg });
+  }
+});
+
+// ============================================================================
+// 3b. Update article workflow status (Kanban stage transition)
+// ============================================================================
+router.patch("/:brandId/:articleId/status", async (req: Request, res: Response) => {
+  const { brandId, articleId } = req.params;
+  const auth = await resolveAuth(req, brandId);
+  if (auth.error) return void res.status(auth.status).json({ error: auth.error });
+
+  const { status } = req.body as { status?: ArticleStatus };
+  if (!status || !VALID_ARTICLE_STATUSES.has(status)) {
+    return void res.status(400).json({ error: "A valid status is required" });
+  }
+
+  try {
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({ error: "Forbidden: Viewers cannot change draft stages" });
+    }
+    if (APPROVAL_GATED_STATUSES.has(status) && !caps.canApproveOrPublish) {
+      return void res.status(403).json({
+        error: "Forbidden: Only a strategist, reviewer, or org admin may move drafts to this stage",
+      });
+    }
+
+    const article = await getRepo(req).updateArticleStatus(articleId, brandId, status);
+    res.json({ article });
+  } catch (err: unknown) {
+    const msg = (err as Error).message;
+    if (msg.includes("Article not found")) {
+      return void res.status(404).json({ error: msg });
+    }
+    if (msg.includes("Only a strategist") || msg.includes("Unauthorized") || msg.includes("Forbidden")) {
+      return void res.status(403).json({ error: msg });
+    }
+    res.status(500).json({ error: msg });
+  }
+});
+
+// ============================================================================
+// 3c. Update article draft metadata / title / slug
+// ============================================================================
+router.patch("/:brandId/:articleId", async (req: Request, res: Response) => {
+  const { brandId, articleId } = req.params;
+  const auth = await resolveAuth(req, brandId);
+  if (auth.error) return void res.status(auth.status).json({ error: auth.error });
+
+  const { title, slug, seo, metadata } = req.body as {
+    title?: string;
+    slug?: string;
+    seo?: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+  };
+
+  try {
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({ error: "Forbidden: Viewers cannot edit content drafts" });
+    }
+
+    const updates: {
+      title?: string;
+      slug?: string;
+      seo?: Record<string, unknown>;
+      metadata?: Record<string, unknown>;
+    } = {};
+
+    if (typeof title === "string") {
+      const cleanedTitle = title.trim().slice(0, 240);
+      if (!cleanedTitle) return void res.status(400).json({ error: "Title cannot be empty" });
+      updates.title = cleanedTitle;
+    }
+    if (typeof slug === "string") {
+      updates.slug = slug.trim().slice(0, 120);
+    }
+    if (metadata !== undefined) {
+      updates.metadata = sanitizeDraftMetadata(metadata);
+    }
+    if (seo !== undefined) {
+      updates.seo = sanitizeDraftSeo(seo);
+    }
+    if (
+      updates.metadata &&
+      typeof updates.metadata.targetKeyword === "string" &&
+      !updates.seo?.primaryKeyword
+    ) {
+      updates.seo = { ...(updates.seo ?? {}), primaryKeyword: updates.metadata.targetKeyword };
+    }
+
+    const article = await getRepo(req).updateArticle(articleId, brandId, updates);
+    res.json({ article });
+  } catch (err: unknown) {
+    const msg = (err as Error).message;
+    if (msg.includes("Article not found")) {
+      return void res.status(404).json({ error: msg });
+    }
+    if (msg.includes("Unauthorized") || msg.includes("Forbidden")) {
+      return void res.status(403).json({ error: msg });
+    }
+    res.status(500).json({ error: msg });
   }
 });
 

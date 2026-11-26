@@ -28,8 +28,8 @@ const navItems: NavItem[] = [
   },
   {
     id: "opportunities",
-    label: "Opportunities",
-    question: "What should we work on next?",
+    label: "Content Opportunities",
+    question: "Ideation to published pipeline",
     icon: Lightbulb,
   },
   {
