@@ -8,11 +8,21 @@ import {
 } from "../research/repository.ts";
 import { getResearchEngine } from "../research/engine.ts";
 import { tenancyRepo } from "../auth/tenancy.ts";
+import { BrandRole } from "../../types/index.ts";
 
 export const researchRouter = Router();
 researchRouter.use(authenticateRequest);
 
-async function resolveAuth(req: Request, brandId: string) {
+async function resolveAuth(
+  req: Request,
+  brandId: string,
+  allowedRoles?: BrandRole[]
+): Promise<{
+  error: string | null;
+  status: 200 | 401 | 403;
+  userId?: string;
+  role?: BrandRole | null;
+}> {
   const ctx = req.securityContext;
   if (!ctx?.isAuthenticated || !ctx.userId) {
     return { error: "Authentication required", status: 401 as const };
@@ -21,7 +31,17 @@ async function resolveAuth(req: Request, brandId: string) {
   if (!canAccess) {
     return { error: "Forbidden: Not authorized for this brand", status: 403 as const };
   }
-  return { error: null, status: 200 as const, userId: ctx.userId };
+  if (ctx.isServiceRole) {
+    return { error: null, status: 200 as const, userId: ctx.userId, role: "strategist" };
+  }
+  const role = await tenancyRepo.getBrandRoleAsync(brandId, ctx.userId, req.token, ctx.isServiceRole);
+  if (allowedRoles && (!role || !allowedRoles.includes(role))) {
+    return {
+      error: `Forbidden: Role '${role || "none"}' is not authorized for this research action`,
+      status: 403 as const,
+    };
+  }
+  return { error: null, status: 200 as const, userId: ctx.userId, role };
 }
 
 function handleResearchError(res: Response, err: unknown) {
@@ -34,14 +54,32 @@ function handleResearchError(res: Response, err: unknown) {
     });
   }
   const message = err instanceof Error ? err.message : "Research request failed";
+  const lower = message.toLowerCase();
+  if (lower.includes("unauthorized") || lower.includes("forbidden") || lower.includes("access denied") || lower.includes("cannot")) {
+    return void res.status(403).json({ error: message });
+  }
+  if (lower.includes("not found") || lower.includes("invalid") || lower.includes("must reference")) {
+    return void res.status(400).json({ error: message });
+  }
   return void res.status(500).json({ error: message });
 }
 
-async function resolveOrgId(req: Request, brandId: string): Promise<string | null> {
-  if (req.body?.orgId && typeof req.body.orgId === "string") {
-    return req.body.orgId;
+async function resolveOrgId(req: Request, brandId: string): Promise<{ orgId: string | null; mismatch: boolean }> {
+  const actualOrgId = await tenancyRepo.resolveBrandOrganizationAsync(
+    brandId,
+    req.token,
+    req.securityContext?.isServiceRole
+  );
+  const requestedOrgId =
+    typeof req.body?.orgId === "string"
+      ? req.body.orgId.trim()
+      : typeof req.body?.organizationId === "string"
+      ? req.body.organizationId.trim()
+      : "";
+  if (requestedOrgId && actualOrgId && requestedOrgId !== actualOrgId) {
+    return { orgId: null, mismatch: true };
   }
-  return tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token);
+  return { orgId: actualOrgId || (requestedOrgId || null), mismatch: false };
 }
 
 // ... PROJECTS ...
@@ -56,10 +94,11 @@ researchRouter.get("/:brandId/projects", async (req: Request, res: Response) => 
 });
 
 researchRouter.post("/:brandId/projects", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["writer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
-    const orgId = await resolveOrgId(req, req.params.brandId);
+    const { orgId, mismatch } = await resolveOrgId(req, req.params.brandId);
+    if (mismatch) return void res.status(403).json({ error: "Cross-tenant organizationId mismatch" });
     if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId for brand" });
     const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
     const objective = typeof req.body?.objective === "string" ? req.body.objective.trim() : "";
@@ -92,7 +131,7 @@ researchRouter.get("/:brandId/projects/:id", async (req: Request, res: Response)
 });
 
 researchRouter.post("/:brandId/handoff/:opportunityId", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["writer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
     res.json({
@@ -118,10 +157,11 @@ researchRouter.get("/:brandId/projects/:projectId/questions", async (req: Reques
 });
 
 researchRouter.post("/:brandId/projects/:projectId/questions", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["writer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
-    const orgId = await resolveOrgId(req, req.params.brandId);
+    const { orgId, mismatch } = await resolveOrgId(req, req.params.brandId);
+    if (mismatch) return void res.status(403).json({ error: "Cross-tenant organizationId mismatch" });
     if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId for brand" });
     res.json(
       await getResearchRepositoryForRequest(req.token).addQuestion(
@@ -137,11 +177,23 @@ researchRouter.post("/:brandId/projects/:projectId/questions", async (req: Reque
 });
 
 researchRouter.put("/:brandId/projects/:projectId/questions/:id", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["writer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
+    if (
+      auth.role === "writer" &&
+      (req.body?.originType !== undefined ||
+        req.body?.origin_type !== undefined ||
+        req.body?.originReference !== undefined ||
+        req.body?.origin_reference !== undefined)
+    ) {
+      return void res.status(403).json({ error: "Forbidden: Writers cannot modify question provenance fields" });
+    }
     res.json(
-      await getResearchRepositoryForRequest(req.token).updateQuestion(req.params.id, req.params.brandId, req.body)
+      await getResearchRepositoryForRequest(req.token).updateQuestion(req.params.id, req.params.brandId, {
+        status: req.body?.status,
+        questionText: req.body?.questionText,
+      })
     );
   } catch (err: unknown) {
     handleResearchError(res, err);
@@ -160,10 +212,11 @@ researchRouter.get("/:brandId/projects/:projectId/sources", async (req: Request,
 });
 
 researchRouter.post("/:brandId/projects/:projectId/sources", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["writer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
-    const orgId = await resolveOrgId(req, req.params.brandId);
+    const { orgId, mismatch } = await resolveOrgId(req, req.params.brandId);
+    if (mismatch) return void res.status(403).json({ error: "Cross-tenant organizationId mismatch" });
     if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId for brand" });
     res.json(
       await getResearchRepositoryForRequest(req.token).addSource(
@@ -190,10 +243,11 @@ researchRouter.get("/:brandId/projects/:projectId/findings", async (req: Request
 });
 
 researchRouter.post("/:brandId/projects/:projectId/findings", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["writer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
-    const orgId = await resolveOrgId(req, req.params.brandId);
+    const { orgId, mismatch } = await resolveOrgId(req, req.params.brandId);
+    if (mismatch) return void res.status(403).json({ error: "Cross-tenant organizationId mismatch" });
     if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId for brand" });
     res.json(
       await getResearchRepositoryForRequest(req.token).addFinding(
@@ -211,7 +265,7 @@ researchRouter.post("/:brandId/projects/:projectId/findings", async (req: Reques
 });
 
 researchRouter.post("/:brandId/projects/:projectId/findings/:id/review", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["reviewer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
     await getResearchRepositoryForRequest(req.token).reviewFinding(
@@ -229,10 +283,11 @@ researchRouter.post("/:brandId/projects/:projectId/findings/:id/review", async (
 
 // ... BRIEF ...
 researchRouter.post("/:brandId/projects/:projectId/brief/prepare", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["writer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
-    const orgId = await resolveOrgId(req, req.params.brandId);
+    const { orgId, mismatch } = await resolveOrgId(req, req.params.brandId);
+    if (mismatch) return void res.status(403).json({ error: "Cross-tenant organizationId mismatch" });
     if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId for brand" });
     if (isLiveSupabaseConfigured()) {
       res.json(
@@ -253,11 +308,16 @@ researchRouter.post("/:brandId/projects/:projectId/brief/prepare", async (req: R
 });
 
 researchRouter.put("/:brandId/projects/:projectId/brief", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["writer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
-    const orgId = await resolveOrgId(req, req.params.brandId);
+    const { orgId, mismatch } = await resolveOrgId(req, req.params.brandId);
+    if (mismatch) return void res.status(403).json({ error: "Cross-tenant organizationId mismatch" });
     if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId for brand" });
+
+    if (auth.role === "writer" && (req.body?.status === "approved" || req.body?.status === "rejected")) {
+      return void res.status(403).json({ error: "Forbidden: Writers cannot approve or reject content briefs" });
+    }
     res.json(
       await getResearchRepositoryForRequest(req.token).saveBrief(
         req.params.projectId,
@@ -272,10 +332,26 @@ researchRouter.put("/:brandId/projects/:projectId/brief", async (req: Request, r
 });
 
 researchRouter.post("/:brandId/projects/:projectId/brief/:id/review", async (req: Request, res: Response) => {
-  const auth = await resolveAuth(req, req.params.brandId);
+  const auth = await resolveAuth(req, req.params.brandId, ["reviewer", "strategist"]);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
   try {
-    await getResearchRepositoryForRequest(req.token).reviewBrief(req.params.id, req.body.status, req.body.notes);
+    const targetStatus = req.body?.status;
+    if (auth.role === "reviewer") {
+      if (targetStatus === "approved" || targetStatus === "rejected") {
+        return void res.status(403).json({ error: "Unauthorized: Reviewers cannot approve or reject briefs" });
+      }
+      if (targetStatus === "draft") {
+        return void res.status(403).json({ error: "Unauthorized: Reviewers cannot revert briefs to draft" });
+      }
+      const existing = await getResearchRepositoryForRequest(req.token).getBriefForProject(
+        req.params.projectId,
+        req.params.brandId
+      );
+      if (existing && (existing.status === "approved" || existing.status === "rejected")) {
+        return void res.status(403).json({ error: "Unauthorized: Reviewers cannot modify finalized briefs" });
+      }
+    }
+    await getResearchRepositoryForRequest(req.token).reviewBrief(req.params.id, targetStatus, req.body.notes);
     res.json({ success: true });
   } catch (err: unknown) {
     handleResearchError(res, err);

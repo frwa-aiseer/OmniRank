@@ -23,9 +23,12 @@ import {
   runSeoAudit,
   runGeoAudit,
   runBrandAudit,
+  runEvidenceAudit,
+  generateInternalLinkSuggestions,
   saveSeoAudit,
   saveGeoAudit,
   saveBrandAudit,
+  saveEvidenceAudit,
 } from "../quality/audits.ts";
 
 const router = Router();
@@ -505,17 +508,48 @@ router.post("/:brandId/:articleId/review", async (req: Request, res: Response) =
   const auth = await resolveAuth(req, brandId);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
-  const { decision, versionId } = req.body as { decision: "approved" | "rejected"; versionId?: string };
+  const { decision, versionId, requireSeparateApprover, reviewerId } = req.body as {
+    decision: "approved" | "rejected";
+    versionId?: string;
+    requireSeparateApprover?: boolean;
+    reviewerId?: string;
+  };
   if (!decision || (decision !== "approved" && decision !== "rejected")) {
     return void res.status(400).json({ error: "decision must be 'approved' or 'rejected'" });
   }
 
   try {
-    await getRepo(req).reviewArticle(articleId, versionId ?? null, decision);
-    res.json({ success: true, decision });
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!);
+    if (!caps.canApproveOrPublish) {
+      return void res.status(403).json({
+        error: "Forbidden: Only a strategist, reviewer, or org admin may approve or reject articles",
+      });
+    }
+
+    if (reviewerId !== undefined || requireSeparateApprover !== undefined) {
+      await getRepo(req).reviewArticle(
+        articleId,
+        versionId ?? null,
+        decision,
+        auth.userId!,
+        requireSeparateApprover
+      );
+    } else {
+      await getRepo(req).reviewArticle(articleId, versionId ?? null, decision);
+    }
+    res.json({ success: true, decision, approvedVersionId: decision === "approved" ? versionId : null });
   } catch (err: unknown) {
     const msg = (err as Error).message;
-    const status = msg.includes("Unauthorized") || msg.includes("does not belong") ? 403 : 500;
+    const status =
+      msg.includes("Unauthorized") ||
+      msg.includes("Forbidden") ||
+      msg.includes("Separation of duties") ||
+      msg.includes("blocking") ||
+      msg.includes("does not belong")
+        ? 403
+        : msg.includes("required") || msg.includes("not found")
+        ? 400
+        : 500;
     res.status(status).json({ error: msg });
   }
 });
@@ -528,8 +562,9 @@ router.post("/:brandId/generate-from-brief", async (req: Request, res: Response)
   const auth = await resolveAuth(req, brandId);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
-  const { briefId, organizationId, quality } = req.body as {
+  const { briefId, articleId, organizationId, quality } = req.body as {
     briefId: string;
+    articleId?: string;
     organizationId?: string;
     quality?: "economy" | "balanced" | "quality";
   };
@@ -537,8 +572,42 @@ router.post("/:brandId/generate-from-brief", async (req: Request, res: Response)
   if (!briefId) return void res.status(400).json({ error: "briefId is required" });
 
   try {
-    const orgId = organizationId || (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token));
-    if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+    // 1. Derive and verify organizationId from authorized brand record BEFORE billable AI call
+    const actualOrgId = await tenancyRepo.resolveBrandOrganizationAsync(
+      brandId,
+      req.token,
+      req.securityContext?.isServiceRole
+    );
+    if (!actualOrgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+    if (organizationId && organizationId !== actualOrgId) {
+      return void res.status(403).json({ error: "Forbidden: Cross-tenant organizationId mismatch" });
+    }
+
+    // 2. Enforce server-side role authorization BEFORE making billable AI calls
+    const brandRole = await tenancyRepo.getBrandRoleAsync(
+      brandId,
+      auth.userId!,
+      req.token,
+      req.securityContext?.isServiceRole
+    );
+    const orgRole = await tenancyRepo.getOrgRoleAsync(
+      actualOrgId,
+      auth.userId!,
+      req.token,
+      req.securityContext?.isServiceRole
+    );
+    const isOrgAdmin = orgRole === "owner" || orgRole === "admin";
+    const canGenerate =
+      Boolean(req.securityContext?.isServiceRole) ||
+      isOrgAdmin ||
+      brandRole === "strategist" ||
+      brandRole === "writer";
+
+    if (!canGenerate) {
+      return void res.status(403).json({
+        error: "Forbidden: Only a writer, strategist, or org admin may generate AI content drafts",
+      });
+    }
 
     const userClient = createScopedUserSupabaseClient(req.token);
     const routerInstance = getOmniRouter(getAdminSupabaseClient());
@@ -546,18 +615,56 @@ router.post("/:brandId/generate-from-brief", async (req: Request, res: Response)
     const result = await generateArticleFromBrief(userClient, routerInstance, {
       briefId,
       brandId,
+      articleId,
       context: {
-        organizationId: orgId,
+        organizationId: actualOrgId,
         brandId,
         userId: auth.userId!,
+        articleId,
         briefId,
       },
       quality,
     });
 
-    res.json({ blocks: result.blocks, modelUsed: result.modelUsed });
+    // 3. Persist generated working document and initial milestone version when articleId exists or is created
+    let persistedDoc = null;
+    let persistedVersion = null;
+    const repo = getRepo(req);
+    let targetArticle = articleId ? await repo.getArticle(articleId, brandId) : null;
+    if (!targetArticle && articleId) {
+      // Article requested by ID doesn't exist in this brand -> reject cross-brand or invalid article reference
+      return void res.status(404).json({ error: "Target article not found in this brand" });
+    }
+    if (targetArticle) {
+      persistedDoc = await repo.autosaveWorkingDocument(
+        targetArticle.id,
+        brandId,
+        actualOrgId,
+        result.envelope,
+        auth.userId!
+      );
+      persistedVersion = await repo.createVersion(
+        targetArticle.id,
+        brandId,
+        actualOrgId,
+        result.envelope,
+        "Initial AI Draft from Approved Brief",
+        auth.userId!
+      );
+    }
+
+    res.json({
+      blocks: result.blocks,
+      envelope: result.envelope,
+      articleId: targetArticle?.id ?? result.articleId,
+      workingDocument: persistedDoc,
+      version: persistedVersion,
+      modelUsed: result.modelUsed,
+    });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
+    const msg = (err as Error).message;
+    const status = msg.includes("BUDGET_EXCEEDED") ? 429 : msg.includes("Forbidden") ? 403 : 500;
+    res.status(status).json({ error: msg });
   }
 });
 
@@ -578,13 +685,45 @@ router.post("/:brandId/:articleId/blocks/:blockId/rewrite", async (req: Request,
   if (!instruction) return void res.status(400).json({ error: "instruction is required" });
 
   try {
+    // 1. Verify organizationId and role authorization BEFORE billable AI call
+    const actualOrgId = await tenancyRepo.resolveBrandOrganizationAsync(
+      brandId,
+      req.token,
+      req.securityContext?.isServiceRole
+    );
+    if (organizationId && actualOrgId && organizationId !== actualOrgId) {
+      return void res.status(403).json({ error: "Forbidden: Cross-tenant organizationId mismatch" });
+    }
+
+    const brandRole = await tenancyRepo.getBrandRoleAsync(
+      brandId,
+      auth.userId!,
+      req.token,
+      req.securityContext?.isServiceRole
+    );
+    const orgRole = actualOrgId
+      ? await tenancyRepo.getOrgRoleAsync(actualOrgId, auth.userId!, req.token, req.securityContext?.isServiceRole)
+      : null;
+    const isOrgAdmin = orgRole === "owner" || orgRole === "admin";
+    const canRewrite =
+      Boolean(req.securityContext?.isServiceRole) ||
+      isOrgAdmin ||
+      brandRole === "strategist" ||
+      brandRole === "writer";
+
+    if (!canRewrite) {
+      return void res.status(403).json({
+        error: "Forbidden: Only a writer, strategist, or org admin may rewrite article blocks",
+      });
+    }
+
     const workingDoc = await getRepo(req).getWorkingDocument(articleId, brandId);
     if (!workingDoc) return void res.status(404).json({ error: "Working document not found" });
 
     const targetBlock = workingDoc.content.document.blocks.find((b) => b.id === blockId);
     if (!targetBlock) return void res.status(404).json({ error: "Block not found in document" });
 
-    const orgId = organizationId || workingDoc.organizationId;
+    const orgId = actualOrgId || workingDoc.organizationId;
     const userClient = createScopedUserSupabaseClient(req.token);
     const routerInstance = getOmniRouter(getAdminSupabaseClient());
 
@@ -635,7 +774,9 @@ router.post("/:brandId/:articleId/blocks/:blockId/rewrite", async (req: Request,
       modelUsed: rewriteResult.modelUsed,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
+    const msg = (err as Error).message;
+    const status = msg.includes("BUDGET_EXCEEDED") ? 429 : msg.includes("Forbidden") ? 403 : 500;
+    res.status(status).json({ error: msg });
   }
 });
 
@@ -676,7 +817,7 @@ router.post("/:brandId/:articleId/audits/geo", async (req: Request, res: Respons
 
   try {
     const userClient = createScopedUserSupabaseClient(req.token);
-    const result = await runGeoAudit(userClient, articleId, brandId);
+    const result = await runGeoAudit(userClient, articleId, brandId, versionId);
 
     const orgId = organizationId || (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token));
     if (orgId) {
@@ -704,11 +845,56 @@ router.post("/:brandId/:articleId/audits/brand", async (req: Request, res: Respo
     if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
 
     const userClient = createScopedUserSupabaseClient(req.token);
-    const result = await runBrandAudit(userClient, articleId, brandId, orgId);
+    const result = await runBrandAudit(userClient, articleId, brandId, orgId, versionId);
 
     await saveBrandAudit(userClient, articleId, brandId, orgId, versionId ?? null, result);
 
     res.json({ audit: result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ============================================================================
+// 16b. OR-P09: Run Evidence Verification Audit
+// ============================================================================
+router.post("/:brandId/:articleId/audits/evidence", async (req: Request, res: Response) => {
+  const { brandId, articleId } = req.params;
+  const auth = await resolveAuth(req, brandId);
+  if (auth.error) return void res.status(auth.status).json({ error: auth.error });
+
+  const { versionId, organizationId } = req.body as { versionId?: string; organizationId?: string };
+
+  try {
+    const orgId = organizationId || (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token));
+    if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+
+    const userClient = createScopedUserSupabaseClient(req.token);
+    const result = await runEvidenceAudit(userClient, articleId, brandId, versionId);
+
+    await saveEvidenceAudit(userClient, articleId, brandId, orgId, versionId ?? null, result);
+
+    res.json({ audit: result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ============================================================================
+// 16c. OR-P09: Generate Internal Link Suggestions
+// ============================================================================
+router.post("/:brandId/:articleId/internal-links", async (req: Request, res: Response) => {
+  const { brandId, articleId } = req.params;
+  const auth = await resolveAuth(req, brandId);
+  if (auth.error) return void res.status(auth.status).json({ error: auth.error });
+
+  try {
+    const orgId = await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token);
+    if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+
+    const userClient = createScopedUserSupabaseClient(req.token);
+    const suggestions = await generateInternalLinkSuggestions(userClient, articleId, brandId, orgId);
+    res.json({ suggestions });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -725,7 +911,7 @@ router.get("/:brandId/:articleId/audits", async (req: Request, res: Response) =>
   try {
     const userClient = createScopedUserSupabaseClient(req.token);
 
-    const [seoRes, geoRes, brandRes] = await Promise.all([
+    const [seoRes, geoRes, brandRes, evidenceRes] = await Promise.all([
       userClient
         .from("seo_audits")
         .select("*")
@@ -750,12 +936,21 @@ router.get("/:brandId/:articleId/audits", async (req: Request, res: Response) =>
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle(),
+      userClient
+        .from("evidence_audits")
+        .select("*")
+        .eq("article_id", articleId)
+        .eq("brand_id", brandId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
     ]);
 
     res.json({
       seo: seoRes.data ?? null,
       geo: geoRes.data ?? null,
       brand: brandRes.data ?? null,
+      evidence: evidenceRes.data ?? null,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -771,21 +966,25 @@ router.post("/:brandId/:articleId/versions/:versionId/approve-version", async (r
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
   try {
-    const userClient = createScopedUserSupabaseClient(req.token);
-    const { error: rpcError } = await userClient.rpc("approve_article_version", {
-      p_article_id: articleId,
-      p_version_id: versionId,
-    });
-
-    if (rpcError) {
-      const msg = rpcError.message;
-      const status = msg.includes("Forbidden") || msg.includes("Separation of duties") || msg.includes("blocking brand policy") ? 403 : 400;
-      return void res.status(status).json({ error: msg });
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!);
+    if (!caps.canApproveOrPublish) {
+      return void res.status(403).json({
+        error: "Forbidden: Only a strategist, reviewer, or org admin may approve an article version",
+      });
     }
 
+    await getRepo(req).reviewArticle(articleId, versionId, "approved", auth.userId!);
     res.json({ success: true, approvedVersionId: versionId });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
+    const msg = (err as Error).message;
+    const status =
+      msg.includes("Forbidden") ||
+      msg.includes("Unauthorized") ||
+      msg.includes("Separation of duties") ||
+      msg.includes("blocking")
+        ? 403
+        : 400;
+    res.status(status).json({ error: msg });
   }
 });
 

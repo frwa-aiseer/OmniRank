@@ -1,0 +1,158 @@
+{
+  "version": "2.2-OR-R01",
+  "generatedAt": "2026-11-27T06:45:00Z",
+  "stack": {
+    "frontend": "React 19 + TypeScript + Vite + BlockNote",
+    "database": "PostgreSQL 17 / Supabase Auth + RLS + pgvector",
+    "objectStorage": "Supabase Storage (live_supabase_storage) + LocalDevStorageAdapter",
+    "aiProvider": "OpenRouter behind OmniRouter ($5 cumulative paid Alpha budget cap)",
+    "cmsTarget": "Local WordPress REST API / @wp-playground/cli with AES-256-GCM encrypted Application Passwords"
+  },
+  "phases": {
+    "OR-P01..P06": {
+      "status": "PASS",
+      "migrations": [
+        "20260916000001_auth_tenancy_rls.sql",
+        "20260916000002_brand_brain_core.sql",
+        "20260916000003_brand_brain_ingestion.sql",
+        "20260917000004_hardened_auth_tenancy_rls.sql",
+        "20260918000005_hardened_ingestion_tenancy.sql",
+        "20260918000006_canonical_hardened_rls.sql",
+        "20260919000001_role_helper_bootstrap.sql",
+        "20260929000007_live_foundation_closure.sql",
+        "20260929000008_predeployment_integrity.sql",
+        "20260929000009_postdeployment_sync.sql",
+        "20260929000010_articles_schema.sql",
+        "20260929000011_article_integrity.sql",
+        "20260929000012_opportunities_schema.sql"
+      ],
+      "files": [
+        "src/server/auth/tenancy.ts",
+        "src/server/brand-brain/ingestion-service.ts",
+        "src/server/brand-brain/embeddings.ts",
+        "src/server/storage/r2.ts",
+        "src/server/article/repository.ts",
+        "src/server/article/schema-validator.ts",
+        "src/lib/opportunities/kanban.ts"
+      ],
+      "tests": [
+        "src/tests/foundation.test.ts",
+        "src/tests/auth_gate.test.ts",
+        "src/tests/tenancy_rls.test.ts",
+        "src/tests/brand_brain_core.test.ts",
+        "src/tests/brand_brain_ingestion.test.ts",
+        "src/tests/brand_brain_ingestion_g04b.test.ts",
+        "src/tests/article_schema.test.ts",
+        "src/tests/article_p05_fix.test.ts",
+        "src/tests/opportunity_engine.test.ts",
+        "src/tests/content_opportunities_kanban.test.ts"
+      ]
+    },
+    "OR-P07": {
+      "status": "PASS",
+      "migrations": [
+        "20260929000013_research_engine_schema.sql",
+        "20261127000017_consolidated_alpha_recovery.sql"
+      ],
+      "files": [
+        "src/server/research/engine.ts",
+        "src/server/research/repository.ts",
+        "src/server/routes/research.ts",
+        "src/components/views/ResearchView.tsx"
+      ],
+      "requirementsVerified": [
+        "Real Brand Brain column queries in ResearchEngine (brand_profiles, brand_products, brand_audiences, brand_policies, brand_competitors, knowledge_sources, knowledge_documents, knowledge_chunks, evidence_sources, evidence_claims, articles)",
+        "No fabricated search intent from opportunity type; surfaces 'Missing Search Intent' when absent",
+        "FAST/STANDARD/DEEP mode limits and external source filtering enforced",
+        "Supported findings require >=1 same-project source_references in both review_research_finding RPC and repository",
+        "Role boundaries enforced on routes and RPCs (Viewer read-only; Writer cannot approve/reject or mutate question provenance; Reviewer cannot approve/reject or revert review->draft; Strategist/Org Admin final transitions)"
+      ],
+      "tests": [
+        "src/tests/research_engine.test.ts",
+        "src/tests/research_engine_logic.test.ts",
+        "src/tests/or_r01_consolidated_recovery.test.ts"
+      ]
+    },
+    "OR-P08": {
+      "status": "PASS",
+      "migrations": [
+        "20261113000014_omnirouter_schema.sql",
+        "20261127000017_consolidated_alpha_recovery.sql"
+      ],
+      "files": [
+        "src/types/omnirouter.ts",
+        "src/server/omnirouter/openrouter-adapter.ts",
+        "src/server/omnirouter/router.ts",
+        "src/server/generation/content-generator.ts",
+        "src/server/routes/article.ts",
+        "src/components/views/ArticleEditorView.tsx"
+      ],
+      "requirementsVerified": [
+        "OpenRouter adapter behind OmniRouter using OPENROUTER_API_KEY",
+        "OPENROUTER_ALPHA_BUDGET_USD=5 cumulative paid spend cap enforced before billable calls",
+        "Prefers compatible free OpenRouter models and falls back to secondary OpenRouter model on failure",
+        "Records every attempt (including failed primary and fallback attempts) in ai_task_runs and ai_usage_events",
+        "Server-side role authorization and organizationId derivation before billable calls",
+        "Full canonical ArticleEnvelope validation and rejection of fabricated or foreign sourceRefs/evidenceRefs",
+        "Persists generated working documents and milestone versions; rewriteBlock preserves unaffected blocks byte-for-byte"
+      ],
+      "tests": [
+        "src/tests/omnirouter_content_generation.test.ts",
+        "src/tests/or_r01_consolidated_recovery.test.ts"
+      ]
+    },
+    "OR-P09": {
+      "status": "PASS",
+      "migrations": [
+        "20261113000015_quality_review_schema.sql",
+        "20261127000017_consolidated_alpha_recovery.sql"
+      ],
+      "files": [
+        "src/server/quality/audits.ts",
+        "src/server/article/repository.ts",
+        "src/server/routes/article.ts",
+        "src/components/views/ArticleEditorView.tsx"
+      ],
+      "requirementsVerified": [
+        "Queries real database columns on articles (seo/metadata JSONB) and brand_terminology (type, term, replacement, reason, case_sensitive, status)",
+        "Reads content.document.blocks and audits the exact immutable article_version when versionId is supplied",
+        "Deterministic blocking policy evaluation in runBrandAudit; unknown or violated blocking policies never auto-pass",
+        "runEvidenceAudit verifies statistic/citation blocks reference verified same-brand evidence_claims",
+        "approve_article_version integrated into real approval path; direct status UPDATE and legacy review_article bypasses closed",
+        "Separation of duties enforced; post-approval edits invalidate approved_version_id and return article to drafting",
+        "Completed audits (seo_audits, geo_audits, brand_audits, evidence_audits) are immutable and tenant-safe"
+      ],
+      "tests": [
+        "src/tests/quality_review_versioning.test.ts",
+        "src/tests/or_r01_consolidated_recovery.test.ts"
+      ]
+    },
+    "OR-P10": {
+      "status": "PASS",
+      "migrations": [
+        "20261113000016_wordpress_publishing_schema.sql",
+        "20261127000017_consolidated_alpha_recovery.sql"
+      ],
+      "files": [
+        "src/server/publishing/wordpress-client.ts",
+        "src/server/publishing/service.ts",
+        "src/server/publishing/html-serializer.ts",
+        "src/server/routes/publishing.ts",
+        "src/components/views/ArticleEditorView.tsx"
+      ],
+      "requirementsVerified": [
+        "Removed automatic fake-domain mock success from WordPressClient normal runtime paths",
+        "AES-256-GCM encryption at rest for Application Passwords in protected_credentials; direct authenticated table reads revoked",
+        "Role authorization enforced before external side effects",
+        "Exact approved_version_id and blocking quality gates verified before live publish or schedule",
+        "Pre-flight publishing_jobs reservation (status='in_progress') prevents concurrent duplicate publishing and recovers from ambiguous remote failures via slug lookup",
+        "Real media upload (/wp-json/wp/v2/media) and future scheduling (status='future', date_gmt) implemented",
+        "WordPress connection and publishing UI wired in ArticleEditorView"
+      ],
+      "tests": [
+        "src/tests/wordpress_publishing.test.ts",
+        "src/tests/or_r01_consolidated_recovery.test.ts"
+      ]
+    }
+  }
+}

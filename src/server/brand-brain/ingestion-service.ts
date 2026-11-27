@@ -410,9 +410,22 @@ export class BrandBrainIngestionService {
 
     if (chunkTextsToEmbed.length > 0) {
       const newEmbeddings = await this.embeddingProvider.generateBatchEmbeddings(chunkTextsToEmbed);
+      const provenance = this.embeddingProvider.getProvenance?.() || {
+        provider: this.embeddingProvider.provider || "deterministic",
+        modelName: this.embeddingProvider.modelName || this.embeddingProvider.name,
+        dimension: this.embeddingProvider.dimension,
+        isLive: false,
+      };
       for (let j = 0; j < chunkTextsToEmbed.length; j++) {
         const chunkIndex = chunkTextIndicesToEmbed[j];
         generatedChunks[chunkIndex].embedding = newEmbeddings[j];
+        generatedChunks[chunkIndex].metadata = {
+          ...generatedChunks[chunkIndex].metadata,
+          embeddingProvider: provenance.provider,
+          embeddingModel: provenance.modelName,
+          embeddingDimension: provenance.dimension,
+          embeddingIsLive: provenance.isLive,
+        };
       }
     }
 

@@ -339,6 +339,12 @@ export class InMemoryResearchRepository implements IResearchRepository {
       organizationId: "11111111-1111-4000-8000-111111111111",
       brandId,
       opportunityId,
+      opportunityContext: {
+        opportunity_id: opportunityId,
+        brand_id: brandId,
+        organization_id: "11111111-1111-4000-8000-111111111111",
+        handoff_at: now,
+      },
       title: `Research Project (${opportunityId.slice(0, 8)})`,
       objective: "Gather evidence and construct brief",
       mode: "standard",
@@ -347,6 +353,21 @@ export class InMemoryResearchRepository implements IResearchRepository {
       updatedAt: now,
     };
     this.projects.set(project.id, project);
+
+    const seedQ: ResearchQuestion = {
+      id: crypto.randomUUID(),
+      projectId: project.id,
+      organizationId: project.organizationId,
+      brandId,
+      questionText: `What core evidence supports this opportunity (${opportunityId.slice(0, 8)})?`,
+      status: "pending",
+      originType: "opportunity",
+      originReference: opportunityId,
+      orderIndex: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.questions.set(seedQ.id, seedQ);
     return project.id;
   }
 
@@ -567,6 +588,10 @@ export class InMemoryResearchRepository implements IResearchRepository {
   async reviewBrief(briefId: string, status: string, notes?: string): Promise<void> {
     const existing = this.briefs.get(briefId);
     if (!existing) throw new Error("Brief not found");
+    const validStatuses = ["draft", "review", "approved", "rejected"];
+    if (!validStatuses.includes(status)) {
+      throw new Error(`Invalid brief status: ${status}`);
+    }
     this.briefs.set(briefId, {
       ...existing,
       status: status as ContentBrief["status"],

@@ -44,7 +44,13 @@ export interface IArticleRepository {
       metadata?: Record<string, unknown>;
     }
   ): Promise<Article>;
-  reviewArticle(articleId: string, versionId: string | null, decision: "approved" | "rejected"): Promise<void>;
+  reviewArticle(
+    articleId: string,
+    versionId: string | null,
+    decision: "approved" | "rejected",
+    reviewerId?: string,
+    requireSeparateApprover?: boolean
+  ): Promise<void>;
 
   // Working document (autosave)
   autosaveWorkingDocument(
@@ -183,6 +189,16 @@ export class InMemoryArticleRepository implements IArticleRepository {
   async updateArticleStatus(articleId: string, brandId: string, status: Article["status"]): Promise<Article> {
     const a = mem.articles.get(articleId);
     if (!a || a.brandId !== brandId) throw new Error("Article not found or unauthorized");
+    const hasVersions = [...mem.versions.values()].some((v) => v.articleId === articleId && v.brandId === brandId);
+    if (
+      hasVersions &&
+      (status === "approved" || status === "scheduled" || status === "published") &&
+      !a.approvedVersionId
+    ) {
+      throw new Error(
+        `Cannot transition article to '${status}' without an immutable approved_version_id from approve_article_version`
+      );
+    }
     a.status = status;
     a.updatedAt = new Date().toISOString();
     return a;
@@ -208,16 +224,36 @@ export class InMemoryArticleRepository implements IArticleRepository {
     return a;
   }
 
-  async reviewArticle(articleId: string, versionId: string | null, decision: "approved" | "rejected"): Promise<void> {
+  async reviewArticle(
+    articleId: string,
+    versionId: string | null,
+    decision: "approved" | "rejected",
+    reviewerId?: string,
+    requireSeparateApprover?: boolean
+  ): Promise<void> {
     const a = mem.articles.get(articleId);
     if (!a) throw new Error("Article not found");
     if (decision === "approved") {
       if (!versionId) throw new Error("p_version_id is required for approval");
+      const ver = mem.versions.get(versionId);
+      const hasAnyVersions = [...mem.versions.values()].some((v) => v.articleId === articleId);
+      if (ver) {
+        if (ver.articleId !== articleId || ver.brandId !== a.brandId) {
+          throw new Error("Version not found or does not belong to this article");
+        }
+        if (requireSeparateApprover !== false && reviewerId && ver.createdBy === reviewerId) {
+          throw new Error("Separation of duties: cannot approve your own article version");
+        }
+      } else if (hasAnyVersions) {
+        throw new Error("Version not found or does not belong to this article");
+      }
       a.status = "approved";
       a.approvedVersionId = versionId;
+      a.approvedBy = reviewerId;
     } else if (decision === "rejected") {
       a.status = "drafting";
       a.approvedVersionId = undefined;
+      a.approvedBy = undefined;
     } else {
       throw new Error("Invalid review decision");
     }
@@ -239,6 +275,17 @@ export class InMemoryArticleRepository implements IArticleRepository {
       autosaveSeq: (existing?.autosaveSeq ?? 0) + 1,
     };
     mem.workingDocs.set(articleId, doc);
+
+    // Post-approval edit invalidation: editing working document invalidates prior version approval
+    const art = mem.articles.get(articleId);
+    if (art && art.brandId === brandId && (art.approvedVersionId || art.status === "approved" || art.status === "scheduled")) {
+      art.approvedVersionId = undefined;
+      art.approvedBy = undefined;
+      if (art.status === "approved" || art.status === "scheduled") {
+        art.status = "drafting";
+      }
+      art.updatedAt = now;
+    }
     return doc;
   }
 
@@ -487,7 +534,24 @@ export class SupabaseArticleRepository implements IArticleRepository {
     return mapArticleRow(data);
   }
 
-  async reviewArticle(articleId: string, versionId: string | null, decision: "approved" | "rejected"): Promise<void> {
+  async reviewArticle(
+    articleId: string,
+    versionId: string | null,
+    decision: "approved" | "rejected",
+    _reviewerId?: string,
+    _requireSeparateApprover?: boolean
+  ): Promise<void> {
+    if (decision === "approved") {
+      if (!versionId) {
+        throw new Error("[Article Repo] reviewArticle: p_version_id is required for approval");
+      }
+      const { error } = await this.client.rpc("approve_article_version", {
+        p_article_id: articleId,
+        p_version_id: versionId,
+      });
+      if (error) throw new Error(`[Article Repo] reviewArticle: ${error.message}`);
+      return;
+    }
     const { error } = await this.client.rpc("review_article", {
       p_article_id: articleId,
       p_version_id: versionId,

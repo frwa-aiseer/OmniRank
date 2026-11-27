@@ -404,7 +404,7 @@ function omniBlockToBnPartial(block: ArticleBlock): Record<string, unknown> {
 // ============================================================================
 
 type LeftPanel = "outline" | "blocks" | "versions";
-type RightPanel = "ai" | "seo" | "geo" | "evidence" | "brand" | "links";
+type RightPanel = "ai" | "seo" | "geo" | "evidence" | "brand" | "links" | "publish";
 
 // ============================================================================
 // Sub-components
@@ -501,18 +501,34 @@ export function ArticleEditorView({
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  // OR-P08 / OR-P09 state
+  // OR-P08 / OR-P09 / OR-P10 state
   const [selectedBlockId, setSelectedBlockId] = useState<string>("");
   const [aiInstruction, setAiInstruction] = useState("");
+  const [aiQuality, setAiQuality] = useState<"economy" | "balanced" | "quality">("balanced");
   const [aiLoading, setAiLoading] = useState(false);
   const [briefIdInput, setBriefIdInput] = useState("");
   const [approvedVersionId, setApprovedVersionId] = useState<string | null>(null);
 
-  // Audits state
+  // Audits & internal links state
   const [seoAudit, setSeoAudit] = useState<any>(null);
   const [geoAudit, setGeoAudit] = useState<any>(null);
   const [brandAudit, setBrandAudit] = useState<any>(null);
+  const [evidenceAudit, setEvidenceAudit] = useState<any>(null);
+  const [linkSuggestions, setLinkSuggestions] = useState<any[]>([]);
   const [auditLoading, setAuditLoading] = useState<string | null>(null);
+
+  // WordPress Publishing state
+  const [wpIntegrations, setWpIntegrations] = useState<any[]>([]);
+  const [selectedIntegrationId, setSelectedIntegrationId] = useState<string>("");
+  const [wpSiteName, setWpSiteName] = useState("");
+  const [wpEndpointUrl, setWpEndpointUrl] = useState("");
+  const [wpUsername, setWpUsername] = useState("");
+  const [wpAppPassword, setWpAppPassword] = useState("");
+  const [wpPublishStatus, setWpPublishStatus] = useState<"draft" | "publish" | "future">("draft");
+  const [wpScheduledFor, setWpScheduledFor] = useState("");
+  const [wpLoading, setWpLoading] = useState(false);
+  const [wpTestMessage, setWpTestMessage] = useState<string | null>(null);
+  const [wpMappings, setWpMappings] = useState<any[]>([]);
 
   // Counter to trigger debounced autosave on editor document change
   const [docVersion, setDocVersion] = useState(0);
@@ -730,7 +746,7 @@ export function ArticleEditorView({
       const res = await fetch(`/api/articles/${brandId}/${articleId}/blocks/${selectedBlockId}/rewrite`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ instruction: aiInstruction, organizationId }),
+        body: JSON.stringify({ instruction: aiInstruction, organizationId, quality: aiQuality }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Rewrite failed");
@@ -740,7 +756,7 @@ export function ArticleEditorView({
         const bnPartial = omniBlockToBnPartial(updatedBlock);
         editor.updateBlock(selectedBlockId, bnPartial as any);
       }
-      setStatusMessage(`Block rewritten (${data.modelUsed})`);
+      setStatusMessage("Block rewritten via OmniRouter");
       setAiInstruction("");
     } catch (err: any) {
       alert(err.message);
@@ -759,7 +775,7 @@ export function ArticleEditorView({
       const res = await fetch(`/api/articles/${brandId}/generate-from-brief`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ briefId: briefIdInput, organizationId }),
+        body: JSON.stringify({ briefId: briefIdInput, articleId, organizationId, quality: aiQuality }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Generation failed");
@@ -772,7 +788,10 @@ export function ArticleEditorView({
           blockMapRef.current.set(b.id, b);
         });
       }
-      setStatusMessage(`Generated ${blocks.length} blocks (${data.modelUsed})`);
+      if (data.version) {
+        setVersions((prev) => [data.version, ...prev]);
+      }
+      setStatusMessage(`Generated ${blocks.length} blocks via OmniRouter`);
     } catch (err: any) {
       alert(err.message);
       setStatusMessage(null);
@@ -854,6 +873,160 @@ export function ArticleEditorView({
     }
   };
 
+  const handleRunEvidenceAudit = async () => {
+    setAuditLoading("evidence");
+    try {
+      const token = await getAuthToken();
+      const res = await fetch(`/api/articles/${brandId}/${articleId}/audits/evidence`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ organizationId, versionId: approvedVersionId || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setEvidenceAudit(data.audit);
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setAuditLoading(null);
+    }
+  };
+
+  const handleGenerateLinks = async () => {
+    setAuditLoading("links");
+    try {
+      const token = await getAuthToken();
+      const res = await fetch(`/api/articles/${brandId}/${articleId}/internal-links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setLinkSuggestions(data.suggestions ?? []);
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setAuditLoading(null);
+    }
+  };
+
+  const loadWpPublishingData = useCallback(async () => {
+    try {
+      const token = await getAuthToken();
+      const [intRes, mapRes] = await Promise.all([
+        fetch(`/api/publishing/${brandId}/integrations`, {
+          headers: { Authorization: `Bearer ${token || "demo-token"}` },
+        }),
+        fetch(`/api/publishing/${brandId}/articles/${articleId}/mappings`, {
+          headers: { Authorization: `Bearer ${token || "demo-token"}` },
+        }),
+      ]);
+      if (intRes.ok) {
+        const intData = await intRes.json();
+        const list = intData.integrations ?? [];
+        setWpIntegrations(list);
+        if (list.length > 0 && !selectedIntegrationId) {
+          setSelectedIntegrationId(list[0].id);
+        }
+      }
+      if (mapRes.ok) {
+        const mapData = await mapRes.json();
+        setWpMappings(mapData.mappings ?? []);
+      }
+    } catch {
+      // Non-blocking initial load
+    }
+  }, [brandId, articleId, selectedIntegrationId]);
+
+  useEffect(() => {
+    if (rightPanel === "publish") {
+      loadWpPublishingData();
+    }
+  }, [rightPanel, loadWpPublishingData]);
+
+  const handleConnectWordPress = async () => {
+    if (!wpEndpointUrl || !wpUsername || !wpAppPassword) return;
+    setWpLoading(true);
+    setWpTestMessage(null);
+    try {
+      const token = await getAuthToken();
+      const res = await fetch(`/api/publishing/${brandId}/integrations/wordpress`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token || "demo-token"}` },
+        body: JSON.stringify({
+          name: wpSiteName || "WordPress Site",
+          endpointUrl: wpEndpointUrl,
+          username: wpUsername,
+          appPassword: wpAppPassword,
+          organizationId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to save WordPress integration");
+      setWpAppPassword("");
+      setSelectedIntegrationId(data.integration.id);
+      setWpTestMessage(`Saved connection for ${data.integration.endpointUrl} (${data.integration.maskedUsername})`);
+      await loadWpPublishingData();
+    } catch (err: any) {
+      setWpTestMessage(`Error: ${err.message}`);
+    } finally {
+      setWpLoading(false);
+    }
+  };
+
+  const handleTestWordPress = async () => {
+    if (!selectedIntegrationId) return;
+    setWpLoading(true);
+    setWpTestMessage(null);
+    try {
+      const token = await getAuthToken();
+      const res = await fetch(`/api/publishing/${brandId}/integrations/${selectedIntegrationId}/test`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token || "demo-token"}` },
+      });
+      const data = await res.json();
+      setWpTestMessage(data.message || (data.success ? "Connection verified" : "Connection failed"));
+    } catch (err: any) {
+      setWpTestMessage(`Error: ${err.message}`);
+    } finally {
+      setWpLoading(false);
+    }
+  };
+
+  const handlePublishToWordPress = async () => {
+    const targetVersionId = approvedVersionId || versions[0]?.id;
+    if (!selectedIntegrationId || !targetVersionId) {
+      setWpTestMessage("Save and approve a version and select a WordPress integration first.");
+      return;
+    }
+    setWpLoading(true);
+    setWpTestMessage(null);
+    try {
+      const token = await getAuthToken();
+      const res = await fetch(`/api/publishing/${brandId}/articles/${articleId}/publish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token || "demo-token"}` },
+        body: JSON.stringify({
+          versionId: targetVersionId,
+          integrationId: selectedIntegrationId,
+          status: wpPublishStatus,
+          scheduledFor: wpPublishStatus === "future" ? wpScheduledFor : undefined,
+          organizationId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Publishing failed");
+      setWpTestMessage(
+        `WordPress ${data.status} synced (#${data.remotePostId})${data.idempotent ? " [Idempotent]" : ""}`
+      );
+      await loadWpPublishingData();
+    } catch (err: any) {
+      setWpTestMessage(`Error: ${err.message}`);
+    } finally {
+      setWpLoading(false);
+    }
+  };
+
   // ---- Left tabs ----
   const leftTabs: Array<{ id: LeftPanel; label: string; icon: typeof FileText }> = [
     { id: "outline", label: "Outline", icon: FileText },
@@ -869,6 +1042,7 @@ export function ArticleEditorView({
     { id: "evidence", label: "Evidence", icon: Shield },
     { id: "brand", label: "Brand", icon: Tag },
     { id: "links", label: "Links", icon: Link2 },
+    { id: "publish", label: "Publish", icon: ExternalLink },
   ];
 
   return (
@@ -1070,6 +1244,18 @@ export function ArticleEditorView({
               {rightPanel === "ai" && (
                 <div className="space-y-4">
                   <div>
+                    <label className="block mb-2">
+                      <span className="text-[10px] font-semibold text-neutral-500 uppercase">Quality & Cost Tier</span>
+                      <select
+                        value={aiQuality}
+                        onChange={(e) => setAiQuality(e.target.value as "economy" | "balanced" | "quality")}
+                        className="mt-1 w-full text-xs border border-neutral-200 rounded px-2 py-1.5 bg-white"
+                      >
+                        <option value="economy">Fast (Free / Low Cost)</option>
+                        <option value="balanced">Standard (Balanced)</option>
+                        <option value="quality">High Quality (Deep Synthesis)</option>
+                      </select>
+                    </label>
                     <p className="text-xs font-semibold text-neutral-800 flex items-center gap-1.5 mb-1">
                       <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
                       Block Rewrite (OmniRouter)
@@ -1251,11 +1437,41 @@ export function ArticleEditorView({
               )}
 
               {rightPanel === "evidence" && (
-                <div className="space-y-2">
-                  <p className="text-xs font-medium text-neutral-700">Evidence</p>
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-semibold text-neutral-800">Evidence Verification</p>
+                    <button
+                      onClick={handleRunEvidenceAudit}
+                      disabled={auditLoading === "evidence"}
+                      className="text-[11px] px-2 py-1 bg-indigo-50 text-indigo-600 hover:bg-indigo-100 rounded font-medium cursor-pointer"
+                    >
+                      {auditLoading === "evidence" ? "Checking..." : "Verify Claims"}
+                    </button>
+                  </div>
+
+                  {evidenceAudit && (
+                    <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-neutral-700">Evidence Status</span>
+                        <span className={cn(
+                          "text-xs font-bold px-1.5 py-0.5 rounded",
+                          evidenceAudit.score === 100 ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"
+                        )}>
+                          {evidenceAudit.score === 100 ? "Verified" : "Blocked"}
+                        </span>
+                      </div>
+                      {evidenceAudit.unsupportedClaims?.length > 0 && (
+                        <div className="text-[11px] text-red-600 space-y-1 pt-1">
+                          {evidenceAudit.unsupportedClaims.map((uc: any, i: number) => (
+                            <div key={i}>• [{uc.blockType}] {uc.reason}</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <p className="text-[11px] text-neutral-400">
-                    Attach evidence claims to statistic and citation blocks via evidenceRefs.
-                    Use the block API to update block.evidenceRefs after selecting from Brand Brain.
+                    Statistic and citation blocks must reference verified same-brand evidence claims before version approval.
                   </p>
                 </div>
               )}
@@ -1321,12 +1537,152 @@ export function ArticleEditorView({
               )}
 
               {rightPanel === "links" && (
-                <div className="space-y-2">
-                  <p className="text-xs font-medium text-neutral-700">Links</p>
-                  <p className="text-[11px] text-neutral-400">
-                    Internal links: http/https and relative paths only.
-                    javascript: and data: URIs are rejected by the schema validator.
-                  </p>
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-semibold text-neutral-800">Internal Links</p>
+                    <button
+                      onClick={handleGenerateLinks}
+                      disabled={auditLoading === "links"}
+                      className="text-[11px] px-2 py-1 bg-indigo-50 text-indigo-600 hover:bg-indigo-100 rounded font-medium cursor-pointer"
+                    >
+                      {auditLoading === "links" ? "Scanning..." : "Suggest Links"}
+                    </button>
+                  </div>
+                  {linkSuggestions.length > 0 ? (
+                    <div className="space-y-2">
+                      {linkSuggestions.map((s, idx) => (
+                        <div key={idx} className="p-2 rounded bg-neutral-50 border border-neutral-200 text-[11px] space-y-0.5">
+                          <div className="font-semibold text-indigo-700">{s.anchorText}</div>
+                          <div className="text-neutral-500 truncate">{s.destinationUrl}</div>
+                          <div className="text-neutral-400">{s.reason}</div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-neutral-400">
+                      Generate internal link suggestions from real brand articles and destination URLs.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {rightPanel === "publish" && (
+                <div className="space-y-3">
+                  <p className="text-xs font-semibold text-neutral-800">WordPress Publishing</p>
+
+                  {wpTestMessage && (
+                    <div className="p-2 rounded bg-neutral-100 border border-neutral-200 text-[11px] text-neutral-700">
+                      {wpTestMessage}
+                    </div>
+                  )}
+
+                  {wpIntegrations.length > 0 && (
+                    <div className="space-y-2 border-b border-neutral-100 pb-3">
+                      <label className="block">
+                        <span className="text-[10px] text-neutral-500">Connected Site</span>
+                        <select
+                          value={selectedIntegrationId}
+                          onChange={(e) => setSelectedIntegrationId(e.target.value)}
+                          className="mt-0.5 w-full text-xs border border-neutral-200 rounded px-2 py-1 bg-white"
+                        >
+                          {wpIntegrations.map((integ: any) => (
+                            <option key={integ.id} value={integ.id}>
+                              {integ.name} ({integ.config?.site_url || "WordPress"})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button
+                        onClick={handleTestWordPress}
+                        disabled={wpLoading || !selectedIntegrationId}
+                        className="w-full text-[11px] border border-neutral-200 hover:bg-neutral-50 rounded px-2 py-1 font-medium cursor-pointer"
+                      >
+                        Test Connection
+                      </button>
+
+                      <label className="block">
+                        <span className="text-[10px] text-neutral-500">Publish Action</span>
+                        <select
+                          value={wpPublishStatus}
+                          onChange={(e) => setWpPublishStatus(e.target.value as "draft" | "publish" | "future")}
+                          className="mt-0.5 w-full text-xs border border-neutral-200 rounded px-2 py-1 bg-white"
+                        >
+                          <option value="draft">Send as Draft</option>
+                          <option value="publish">Publish Live (Requires Approved Version)</option>
+                          <option value="future">Schedule Future Post</option>
+                        </select>
+                      </label>
+
+                      {wpPublishStatus === "future" && (
+                        <input
+                          type="datetime-local"
+                          value={wpScheduledFor}
+                          onChange={(e) => setWpScheduledFor(e.target.value)}
+                          className="w-full text-xs border border-neutral-200 rounded px-2 py-1"
+                        />
+                      )}
+
+                      <button
+                        onClick={handlePublishToWordPress}
+                        disabled={wpLoading || !selectedIntegrationId}
+                        className="w-full text-xs bg-indigo-600 text-white rounded px-2 py-1.5 hover:bg-indigo-700 disabled:opacity-50 font-medium cursor-pointer"
+                      >
+                        {wpLoading ? "Syncing to WordPress..." : "Sync to WordPress"}
+                      </button>
+                    </div>
+                  )}
+
+                  {wpMappings.length > 0 && (
+                    <div className="space-y-1 border-b border-neutral-100 pb-2">
+                      <span className="text-[10px] font-semibold text-neutral-500 uppercase">Remote Mapping</span>
+                      {wpMappings.map((m: any) => (
+                        <div key={m.id || m.remotePostId} className="text-[11px] text-neutral-600">
+                          Post #{m.remote_post_id || m.remotePostId} ({m.remote_status || m.remoteStatus})
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-semibold text-neutral-500 uppercase">
+                      Connect WordPress Site
+                    </span>
+                    <input
+                      type="text"
+                      value={wpSiteName}
+                      onChange={(e) => setWpSiteName(e.target.value)}
+                      placeholder="Site label (e.g. Local WP Playground)"
+                      className="w-full text-xs border border-neutral-200 rounded px-2 py-1"
+                    />
+                    <input
+                      type="text"
+                      value={wpEndpointUrl}
+                      onChange={(e) => setWpEndpointUrl(e.target.value)}
+                      placeholder="https://site.local or http://127.0.0.1:9400"
+                      className="w-full text-xs border border-neutral-200 rounded px-2 py-1"
+                    />
+                    <input
+                      type="text"
+                      value={wpUsername}
+                      onChange={(e) => setWpUsername(e.target.value)}
+                      placeholder="WP Username"
+                      className="w-full text-xs border border-neutral-200 rounded px-2 py-1"
+                    />
+                    <input
+                      type="password"
+                      value={wpAppPassword}
+                      onChange={(e) => setWpAppPassword(e.target.value)}
+                      placeholder="Application Password (encrypted at rest)"
+                      className="w-full text-xs border border-neutral-200 rounded px-2 py-1"
+                    />
+                    <button
+                      onClick={handleConnectWordPress}
+                      disabled={wpLoading || !wpEndpointUrl || !wpUsername || !wpAppPassword}
+                      className="w-full text-xs bg-neutral-900 text-white rounded px-2 py-1.5 hover:bg-neutral-800 disabled:opacity-50 font-medium cursor-pointer"
+                    >
+                      Save Encrypted Connection
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

@@ -42,6 +42,8 @@ const serverEnvSchema = z.object({
   R2_BUCKET_NAME: z.string().optional().default("omnirank-private-assets"),
   INNGEST_EVENT_KEY: z.string().optional(),
   INNGEST_SIGNING_KEY: z.string().optional(),
+  OPENROUTER_API_KEY: z.string().optional().transform(sanitizeApiKey),
+  OPENROUTER_ALPHA_BUDGET_USD: z.coerce.number().optional().default(5),
   GEMINI_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
   ANTHROPIC_API_KEY: z.string().optional(),

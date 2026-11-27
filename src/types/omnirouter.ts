@@ -18,7 +18,20 @@ export type AiTaskCode =
   | 'seo_audit'
   | 'geo_audit'
   | 'brand_audit'
-  | 'evidence_check';
+  | 'evidence_check'
+  | 'embedding'
+  | 'BRAND_EXTRACTION'
+  | 'CLASSIFICATION'
+  | 'KEYWORD_CLUSTERING'
+  | 'RESEARCH_SYNTHESIS'
+  | 'CONTENT_BRIEF_ASSIST'
+  | 'ARTICLE_DRAFT'
+  | 'BLOCK_REWRITE'
+  | 'FACT_CHECK'
+  | 'SEO_REVIEW'
+  | 'GEO_REVIEW'
+  | 'BRAND_REVIEW'
+  | 'EVIDENCE_CHECK';
 
 export type QualityTier = 'economy' | 'balanced' | 'quality';
 
@@ -48,21 +61,40 @@ export interface RouterRequest {
   };
 }
 
+export interface RouterAttemptRecord {
+  attemptNumber: number;
+  provider: 'openrouter' | 'gemini' | 'local';
+  modelId: string;
+  isFallback: boolean;
+  success: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  cacheTokens: number;
+  latencyMs: number;
+  costUsd: number;
+  error?: string;
+}
+
 export interface RouterResponse {
   success: boolean;
   text?: string;
   structured?: Record<string, unknown>;
   inputTokens: number;
   outputTokens: number;
+  cacheTokens?: number;
   latencyMs: number;
+  costUsd?: number;
+  provider?: 'openrouter' | 'gemini' | 'local';
   modelUsed: string;   // display name only — not an API key
   taskCode: AiTaskCode;
+  taskRunId?: string;
+  attempts?: RouterAttemptRecord[];
   error?: string;
 }
 
 export interface AiModel {
   id: string;
-  provider: 'gemini' | 'openai' | 'anthropic' | 'local';
+  provider: 'openrouter' | 'gemini' | 'openai' | 'anthropic' | 'local';
   modelId: string;
   displayName: string;
   qualityTier: QualityTier;
