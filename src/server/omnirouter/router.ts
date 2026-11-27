@@ -46,64 +46,64 @@ export function normalizeTaskCode(taskCode: AiTaskCode | string): string {
 // ---------------------------------------------------------------------------
 export const OPENROUTER_ROUTING: Record<string, Record<QualityTier, { primary: string; fallback: string }>> = {
   brand_extraction: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "google/gemini-2.0-flash-exp:free", fallback: "google/gemini-2.0-flash-001" },
-    quality: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   classification: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    quality: { primary: "google/gemini-2.0-flash-exp:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   keyword_clustering: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "google/gemini-2.0-flash-exp:free", fallback: "google/gemini-2.0-flash-001" },
-    quality: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   research_synthesis: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
-    quality: { primary: "qwen/qwen-2.5-72b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   content_brief: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
-    quality: { primary: "qwen/qwen-2.5-72b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   article_draft: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    quality: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   block_rewrite: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    quality: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   fact_check: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
-    quality: { primary: "qwen/qwen-2.5-72b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   seo_audit: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    quality: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   geo_audit: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    quality: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   brand_audit: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    quality: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
   evidence_check: {
-    economy: { primary: "google/gemini-2.0-flash-exp:free", fallback: "meta-llama/llama-3.3-70b-instruct:free" },
-    balanced: { primary: "meta-llama/llama-3.3-70b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
-    quality: { primary: "qwen/qwen-2.5-72b-instruct:free", fallback: "google/gemini-2.0-flash-001" },
+    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
+    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
   },
 };
 
@@ -532,7 +532,7 @@ export class OmniRouter {
   }
 
   public estimateCost(modelId: string, inputTokens: number, outputTokens: number): number {
-    if (modelId.endsWith(":free")) return 0;
+    if (modelId === "openrouter/free" || modelId.endsWith(":free")) return 0;
     const pricing: Record<string, { in: number; out: number }> = {
       "google/gemini-2.0-flash-exp:free":       { in: 0, out: 0 },
       "meta-llama/llama-3.3-70b-instruct:free": { in: 0, out: 0 },

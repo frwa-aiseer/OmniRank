@@ -63,6 +63,7 @@ describe("OR-P08 — OmniRouter and Content Generation", () => {
 
     beforeEach(() => {
       vi.restoreAllMocks();
+      delete process.env.OPENROUTER_API_KEY;
     });
 
     it("should route by task code and quality without requiring specific model in request", async () => {
