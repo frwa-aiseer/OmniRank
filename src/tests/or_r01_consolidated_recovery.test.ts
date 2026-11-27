@@ -1020,6 +1020,27 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
         FROM public.articles
         WHERE id = '33333333-3333-4000-8000-000000000a01';
 
+        -- 4b. Edit working document while approved -> trigger must invalidate approved_version_id and reset status to drafting
+        INSERT INTO public.article_working_documents (article_id, organization_id, brand_id, content, last_saved_by, autosave_seq)
+        VALUES (
+          '33333333-3333-4000-8000-000000000a01',
+          '11111111-1111-4000-8000-000000000a01',
+          '22222222-2222-4000-8000-000000000a01',
+          '{"schemaVersion":"1.0","document":{"blocks":[]}}'::jsonb,
+          '00000000-0000-4000-8000-000000000a02',
+          1
+        );
+
+        SELECT status || ':' || COALESCE(approved_version_id::text, 'NULL')
+        FROM public.articles
+        WHERE id = '33333333-3333-4000-8000-000000000a01';
+
+        -- Re-approve version as strategist (owner) before testing atomic publish claim
+        SELECT public.approve_article_version(
+          '33333333-3333-4000-8000-000000000a01',
+          '44444444-4444-4000-8000-000000000a01'
+        );
+
         -- 5. Verify atomic claim_publishing_job -> concurrent rejection -> complete_publishing_job -> idempotent replay
         DO $$
         DECLARE
@@ -1108,21 +1129,6 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
           PERFORM public.reconcile_ai_budget((v_res->>'reservation_id')::uuid, 'reconciled', 0.02, 'req-pg-1', NULL);
         END $$;
         SELECT 'AI_BUDGET_LEDGER_VERIFIED';
-
-        -- 7. Edit working document -> trigger must invalidate approved_version_id and reset status to drafting
-        INSERT INTO public.article_working_documents (article_id, organization_id, brand_id, content, last_saved_by, autosave_seq)
-        VALUES (
-          '33333333-3333-4000-8000-000000000a01',
-          '11111111-1111-4000-8000-000000000a01',
-          '22222222-2222-4000-8000-000000000a01',
-          '{"schemaVersion":"1.0","document":{"blocks":[]}}'::jsonb,
-          '00000000-0000-4000-8000-000000000a02',
-          1
-        );
-
-        SELECT status || ':' || COALESCE(approved_version_id::text, 'NULL')
-        FROM public.articles
-        WHERE id = '33333333-3333-4000-8000-000000000a01';
 
         ROLLBACK;
       `);

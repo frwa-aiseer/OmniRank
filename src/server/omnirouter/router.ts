@@ -209,6 +209,28 @@ export class OmniRouter {
     const privacy = resolveOpenRouterPrivacyPolicy(request);
     const attempts: RouterAttemptRecord[] = [];
 
+    // 0. Never silently switch to direct Gemini in live Alpha mode when OpenRouter is unconfigured
+    const useOpenRouter = isOpenRouterConfigured();
+    if (!useOpenRouter && this.isLiveAlphaMode()) {
+      const noProviderRes: RouterResponse = {
+        success: false,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheTokens: 0,
+        latencyMs: 0,
+        costUsd: 0,
+        provider: "openrouter",
+        modelUsed: "unconfigured",
+        taskCode: request.taskCode,
+        taskRunId,
+        zdrEnforced: privacy.requireZdr,
+        attempts: [],
+        error: "OPENROUTER_API_KEY is required in live Alpha mode; refusing to silently switch to direct Gemini",
+      };
+      await this.recordTaskRun(request, taskRunId, "openrouter", "unconfigured", false, "failed", noProviderRes).catch(() => {});
+      return noProviderRes;
+    }
+
     // 1. Fail closed if budget ledger itself is unavailable OR already exhausted
     let budgetStatus: Awaited<ReturnType<OmniRouter["getRemainingAlphaBudgetUsd"]>>;
     try {
@@ -255,8 +277,6 @@ export class OmniRouter {
       await this.recordTaskRun(request, taskRunId, "openrouter", "budget-gate", false, "budget_blocked", budgetErr).catch(() => {});
       return budgetErr;
     }
-
-    const useOpenRouter = isOpenRouterConfigured();
 
     if (useOpenRouter) {
       const routeConfig = OPENROUTER_ROUTING[normalizedTask]?.[quality] ?? DEFAULT_FREE_ROUTE;
