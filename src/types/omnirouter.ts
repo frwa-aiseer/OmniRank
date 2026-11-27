@@ -35,6 +35,13 @@ export type AiTaskCode =
 
 export type QualityTier = 'economy' | 'balanced' | 'quality';
 
+export interface RouterPrivacyPolicy {
+  /** Require Zero Data Retention (ZDR) endpoints on OpenRouter (defaults to true in Alpha) */
+  requireZdr?: boolean;
+  /** OpenRouter data_collection directive ('deny' prevents provider training/logging) */
+  dataCollection?: 'deny' | 'allow';
+}
+
 export interface RouterRequest {
   /** Task code — the only thing app code specifies */
   taskCode: AiTaskCode;
@@ -48,6 +55,12 @@ export interface RouterRequest {
   structuredOutput?: boolean;
   /** JSON schema for structured output validation */
   outputSchema?: Record<string, unknown>;
+  /** Explicit opt-in authorization for bounded paid model fallback (defaults to false) */
+  allowPaidFallback?: boolean;
+  /** Maximum estimated cost USD allowed for this single request when paid fallback is authorized */
+  maxCostUsd?: number;
+  /** Privacy / ZDR routing enforcement (defaults to strict ZDR in Alpha) */
+  privacy?: RouterPrivacyPolicy;
   /** Override timeout in ms */
   timeoutMs?: number;
   /** Context references for cost tracking */
@@ -65,7 +78,12 @@ export interface RouterAttemptRecord {
   attemptNumber: number;
   provider: 'openrouter' | 'gemini' | 'local';
   modelId: string;
+  actualModel?: string;
   isFallback: boolean;
+  isPaidRoute?: boolean;
+  zdrEnforced?: boolean;
+  budgetReservationId?: string;
+  providerRequestId?: string;
   success: boolean;
   inputTokens: number;
   outputTokens: number;
@@ -88,6 +106,8 @@ export interface RouterResponse {
   modelUsed: string;   // display name only — not an API key
   taskCode: AiTaskCode;
   taskRunId?: string;
+  zdrEnforced?: boolean;
+  providerRequestId?: string;
   attempts?: RouterAttemptRecord[];
   error?: string;
 }

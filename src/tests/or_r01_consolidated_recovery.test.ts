@@ -39,12 +39,11 @@ import {
 import { InMemoryArticleRepository } from "../server/article/repository.ts";
 import { ARTICLE_SCHEMA_VERSION } from "../types/article.ts";
 
-function runPsql(sql: string, db = "omnirank_test"): string {
-  return execFileSync(
-    "psql",
-    ["-v", "ON_ERROR_STOP=1", "-X", "-q", "-t", "-A", "-d", db, "-c", sql],
-    { encoding: "utf-8" }
-  ).trim();
+function runPsql(sql: string, db = process.env.PGDATABASE || "omnirank_test"): string {
+  const args = process.env.TEST_DATABASE_URL
+    ? ["-v", "ON_ERROR_STOP=1", "-X", "-q", "-t", "-A", process.env.TEST_DATABASE_URL, "-c", sql]
+    : ["-v", "ON_ERROR_STOP=1", "-X", "-q", "-t", "-A", "-d", db, "-c", sql];
+  return execFileSync("psql", args, { encoding: "utf-8", env: process.env }).trim();
 }
 
 describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () => {
@@ -52,17 +51,18 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
   // PART A & G: Requirements Matrix & Lockfile / Schema Verification
   // ==========================================================================
   describe("A & G. Requirements Matrix & Frozen Lockfile Integrity", () => {
-    it("should provide docs/alpha-requirements-matrix.json and docs/alpha-gap-summary.md", () => {
+    it("should provide docs/alpha-requirements-matrix.json and docs/alpha-gap-summary.md with honest live-pending tracking", () => {
       const matrixPath = path.resolve(process.cwd(), "docs/alpha-requirements-matrix.json");
       const summaryPath = path.resolve(process.cwd(), "docs/alpha-gap-summary.md");
       expect(fs.existsSync(matrixPath)).toBe(true);
       expect(fs.existsSync(summaryPath)).toBe(true);
 
       const matrix = JSON.parse(fs.readFileSync(matrixPath, "utf-8"));
-      expect(matrix.phases["OR-P07"].status).toBe("PASS");
-      expect(matrix.phases["OR-P08"].status).toBe("PASS");
-      expect(matrix.phases["OR-P09"].status).toBe("PASS");
-      expect(matrix.phases["OR-P10"].status).toBe("PASS");
+      expect(matrix.phases["OR-P07"].codeStatus).toBe("VERIFIED");
+      expect(matrix.phases["OR-P08"].codeStatus).toBe("VERIFIED");
+      expect(matrix.phases["OR-P09"].codeStatus).toBe("VERIFIED");
+      expect(matrix.phases["OR-P10"].codeStatus).toBe("VERIFIED");
+      expect(Array.isArray(matrix.liveExternalChecksPending)).toBe(true);
     });
   });
 
@@ -489,7 +489,8 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
       expect(res.attempts?.[1].isFallback).toBe(true);
       expect(router.getInMemoryUsageEvents().length).toBe(2);
       expect(router.getInMemoryTaskRuns().length).toBe(1);
-      expect(router.getInMemoryTaskRuns()[0].status).toBe("fallback_completed");
+      expect(router.getInMemoryTaskRuns()[0].status).toBe("completed");
+      expect((router.getInMemoryTaskRuns()[0].error_metadata as any)?.is_fallback).toBe(true);
     });
 
     it("enforces OPENROUTER_ALPHA_BUDGET_USD=5 cumulative paid spend cap", async () => {
@@ -819,14 +820,14 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
   // ==========================================================================
   // PART G: Real PostgreSQL (`omnirank_test`) Integration & Trigger Verification
   // ==========================================================================
-  describe("G. Real PostgreSQL Database Verification (Migrations 00001..00017 on omnirank_test)", () => {
-    it("verifies all 48 tables exist with RLS enabled in real PostgreSQL", () => {
+  describe("G. Real PostgreSQL Database Verification (Migrations 00001..00018 on omnirank_test)", () => {
+    it("verifies all 49+ tables exist with RLS enabled in real PostgreSQL", () => {
       const countStr = runPsql(`
         SELECT count(*)
         FROM pg_tables
         WHERE schemaname = 'public';
       `);
-      expect(Number(countStr)).toBeGreaterThanOrEqual(48);
+      expect(Number(countStr)).toBeGreaterThanOrEqual(49);
 
       const nonRlsStr = runPsql(`
         SELECT count(*)
@@ -836,35 +837,49 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
       expect(Number(nonRlsStr)).toBe(0);
     });
 
-    it("enforces protected_credentials table privilege revocation from authenticated and anon roles", () => {
-      const hasSelectAuth = runPsql(`
+    it("enforces privilege revocations on protected_credentials, brand_audits, evidence_audits, and ai_budget_reservations", () => {
+      const hasSelectCredAuth = runPsql(`
         SELECT has_table_privilege('authenticated', 'public.protected_credentials', 'SELECT');
       `);
-      const hasSelectAnon = runPsql(`
+      const hasSelectCredAnon = runPsql(`
         SELECT has_table_privilege('anon', 'public.protected_credentials', 'SELECT');
       `);
-      const hasSelectService = runPsql(`
+      const hasSelectCredService = runPsql(`
         SELECT has_table_privilege('service_role', 'public.protected_credentials', 'SELECT');
       `);
+      const hasInsertBrandAuditAuth = runPsql(`
+        SELECT has_table_privilege('authenticated', 'public.brand_audits', 'INSERT');
+      `);
+      const hasInsertEvidenceAuditAuth = runPsql(`
+        SELECT has_table_privilege('authenticated', 'public.evidence_audits', 'INSERT');
+      `);
+      const hasInsertBudgetAuth = runPsql(`
+        SELECT has_table_privilege('authenticated', 'public.ai_budget_reservations', 'INSERT');
+      `);
 
-      expect(hasSelectAuth).toBe("f");
-      expect(hasSelectAnon).toBe("f");
-      expect(hasSelectService).toBe("t");
+      expect(hasSelectCredAuth).toBe("f");
+      expect(hasSelectCredAnon).toBe("f");
+      expect(hasSelectCredService).toBe("t");
+      expect(hasInsertBrandAuditAuth).toBe("f");
+      expect(hasInsertEvidenceAuditAuth).toBe("f");
+      expect(hasInsertBudgetAuth).toBe("f");
     });
 
-    it("enforces real SQL triggers for audit immutability, direct approval gate, post-approval edit invalidation, and research finding provenance", () => {
+    it("enforces real SQL triggers, server-trusted audit gates, role bypass rejection, budget RPCs, and atomic publishing job claims", () => {
       const sqlResult = runPsql(`
         BEGIN;
 
-        -- Seed test user, organization, brand, and memberships
+        -- Seed test users (owner/strategist, reviewer, writer), org, brand, and memberships
         INSERT INTO auth.users (id, email) VALUES
           ('00000000-0000-4000-8000-000000000a01', 'owner@omnirank.test'),
-          ('00000000-0000-4000-8000-000000000a02', 'writer@omnirank.test')
+          ('00000000-0000-4000-8000-000000000a02', 'writer@omnirank.test'),
+          ('00000000-0000-4000-8000-000000000a03', 'reviewer@omnirank.test')
         ON CONFLICT (id) DO NOTHING;
 
         INSERT INTO public.profiles (id, email, full_name) VALUES
           ('00000000-0000-4000-8000-000000000a01', 'owner@omnirank.test', 'Test Owner'),
-          ('00000000-0000-4000-8000-000000000a02', 'writer@omnirank.test', 'Test Writer')
+          ('00000000-0000-4000-8000-000000000a02', 'writer@omnirank.test', 'Test Writer'),
+          ('00000000-0000-4000-8000-000000000a03', 'reviewer@omnirank.test', 'Test Reviewer')
         ON CONFLICT (id) DO NOTHING;
 
         INSERT INTO public.organizations (id, name, slug) VALUES
@@ -873,7 +888,8 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
 
         INSERT INTO public.organization_members (organization_id, user_id, role) VALUES
           ('11111111-1111-4000-8000-000000000a01', '00000000-0000-4000-8000-000000000a01', 'owner'),
-          ('11111111-1111-4000-8000-000000000a01', '00000000-0000-4000-8000-000000000a02', 'member')
+          ('11111111-1111-4000-8000-000000000a01', '00000000-0000-4000-8000-000000000a02', 'member'),
+          ('11111111-1111-4000-8000-000000000a01', '00000000-0000-4000-8000-000000000a03', 'member')
         ON CONFLICT (organization_id, user_id) DO NOTHING;
 
         INSERT INTO public.brands (id, organization_id, name, slug, primary_domain) VALUES
@@ -882,10 +898,11 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
 
         INSERT INTO public.brand_members (brand_id, user_id, role) VALUES
           ('22222222-2222-4000-8000-000000000a01', '00000000-0000-4000-8000-000000000a01', 'strategist'),
-          ('22222222-2222-4000-8000-000000000a01', '00000000-0000-4000-8000-000000000a02', 'writer')
+          ('22222222-2222-4000-8000-000000000a01', '00000000-0000-4000-8000-000000000a02', 'writer'),
+          ('22222222-2222-4000-8000-000000000a01', '00000000-0000-4000-8000-000000000a03', 'reviewer')
         ON CONFLICT (brand_id, user_id) DO NOTHING;
 
-        -- Create article and version by writer
+        -- Create article, version, and active WordPress integration
         INSERT INTO public.articles (id, organization_id, brand_id, title, slug, status, created_by)
         VALUES (
           '33333333-3333-4000-8000-000000000a01',
@@ -909,7 +926,89 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
           '00000000-0000-4000-8000-000000000a02'
         );
 
-        -- Approve version as strategist (owner)
+        INSERT INTO public.integrations (id, organization_id, brand_id, type, name, status)
+        VALUES (
+          '55555555-5555-4000-8000-000000000a01',
+          '11111111-1111-4000-8000-000000000a01',
+          '22222222-2222-4000-8000-000000000a01',
+          'wordpress',
+          'PG WP Site',
+          'active'
+        );
+
+        -- 1. Verify authenticated Writer, Reviewer, and Strategist CANNOT directly INSERT into brand_audits or evidence_audits
+        DO $$
+        DECLARE
+          v_uid TEXT;
+          v_blocked INT := 0;
+        BEGIN
+          FOREACH v_uid IN ARRAY ARRAY[
+            '00000000-0000-4000-8000-000000000a02',
+            '00000000-0000-4000-8000-000000000a03',
+            '00000000-0000-4000-8000-000000000a01'
+          ] LOOP
+            EXECUTE 'SET LOCAL ROLE authenticated';
+            PERFORM set_config('request.jwt.claim.sub', v_uid, true);
+            BEGIN
+              INSERT INTO public.brand_audits (organization_id, brand_id, article_id, version_id, score, checks)
+              VALUES ('11111111-1111-4000-8000-000000000a01', '22222222-2222-4000-8000-000000000a01', '33333333-3333-4000-8000-000000000a01', '44444444-4444-4000-8000-000000000a01', 100, '{"blocking_policies":"pass"}'::jsonb);
+              RAISE EXCEPTION 'Direct brand_audits insert should have failed for %', v_uid;
+            EXCEPTION WHEN insufficient_privilege THEN
+              v_blocked := v_blocked + 1;
+            END;
+            BEGIN
+              INSERT INTO public.evidence_audits (organization_id, brand_id, article_id, version_id, score, checks)
+              VALUES ('11111111-1111-4000-8000-000000000a01', '22222222-2222-4000-8000-000000000a01', '33333333-3333-4000-8000-000000000a01', '44444444-4444-4000-8000-000000000a01', 100, '{"evidence_verified":"pass"}'::jsonb);
+              RAISE EXCEPTION 'Direct evidence_audits insert should have failed for %', v_uid;
+            EXCEPTION WHEN insufficient_privilege THEN
+              v_blocked := v_blocked + 1;
+            END;
+            EXECUTE 'RESET ROLE';
+          END LOOP;
+          IF v_blocked <> 6 THEN
+            RAISE EXCEPTION 'Expected all 6 direct client audit inserts to fail, got %', v_blocked;
+          END IF;
+        END $$;
+        SELECT 'DIRECT_AUDIT_FORGERY_BLOCKED:6';
+
+        -- 2. Verify approve_article_version fails closed without server_trusted Brand & Evidence audits
+        DO $$
+        BEGIN
+          PERFORM set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000a01', true);
+          BEGIN
+            PERFORM public.approve_article_version(
+              '33333333-3333-4000-8000-000000000a01',
+              '44444444-4444-4000-8000-000000000a01'
+            );
+            RAISE EXCEPTION 'Approval should have failed without server_trusted audits';
+          EXCEPTION WHEN OTHERS THEN
+            IF position('missing server-trusted Brand Audit' IN SQLERRM) = 0 THEN
+              RAISE;
+            END IF;
+          END;
+        END $$;
+        SELECT 'MISSING_TRUSTED_AUDIT_BLOCKED';
+
+        -- 3. Record server-trusted Brand & Evidence audits via service_role RPCs
+        SELECT public.record_trusted_brand_audit(
+          '33333333-3333-4000-8000-000000000a01',
+          '22222222-2222-4000-8000-000000000a01',
+          '11111111-1111-4000-8000-000000000a01',
+          '44444444-4444-4000-8000-000000000a01',
+          '00000000-0000-4000-8000-000000000a03',
+          100, '[]'::jsonb, '{"blocking_policies":"pass"}'::jsonb, '[]'::jsonb, '[]'::jsonb
+        ) IS NOT NULL;
+
+        SELECT public.record_trusted_evidence_audit(
+          '33333333-3333-4000-8000-000000000a01',
+          '22222222-2222-4000-8000-000000000a01',
+          '11111111-1111-4000-8000-000000000a01',
+          '44444444-4444-4000-8000-000000000a01',
+          '00000000-0000-4000-8000-000000000a03',
+          100, '[]'::jsonb, '[]'::jsonb, '{"evidence_verified":"pass"}'::jsonb, '[]'::jsonb, '[]'::jsonb
+        ) IS NOT NULL;
+
+        -- 4. Approve version as strategist (owner)
         SET LOCAL request.jwt.claim.sub = '00000000-0000-4000-8000-000000000a01';
         SELECT public.approve_article_version(
           '33333333-3333-4000-8000-000000000a01',
@@ -921,7 +1020,96 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
         FROM public.articles
         WHERE id = '33333333-3333-4000-8000-000000000a01';
 
-        -- Edit working document -> trigger must invalidate approved_version_id and reset status to drafting
+        -- 5. Verify atomic claim_publishing_job -> concurrent rejection -> complete_publishing_job -> idempotent replay
+        DO $$
+        DECLARE
+          v_claim1 JSONB;
+          v_claim3 JSONB;
+        BEGIN
+          v_claim1 := public.claim_publishing_job(
+            '33333333-3333-4000-8000-000000000a01',
+            '44444444-4444-4000-8000-000000000a01',
+            '55555555-5555-4000-8000-000000000a01',
+            'publish',
+            'pg-test-idem-key-1',
+            NULL
+          );
+          IF v_claim1->>'outcome' <> 'claimed' THEN
+            RAISE EXCEPTION 'Expected claimed outcome, got %', v_claim1;
+          END IF;
+
+          -- Second concurrent claim must fail with CONCURRENT_JOB_IN_PROGRESS
+          BEGIN
+            PERFORM public.claim_publishing_job(
+              '33333333-3333-4000-8000-000000000a01',
+              '44444444-4444-4000-8000-000000000a01',
+              '55555555-5555-4000-8000-000000000a01',
+              'publish',
+              'pg-test-idem-key-1',
+              NULL
+            );
+            RAISE EXCEPTION 'Concurrent claim should have failed';
+          EXCEPTION WHEN OTHERS THEN
+            IF position('CONCURRENT_JOB_IN_PROGRESS' IN SQLERRM) = 0 THEN
+              RAISE;
+            END IF;
+          END;
+
+          -- Complete job atomically
+          PERFORM public.complete_publishing_job(
+            (v_claim1->>'job_id')::uuid,
+            'wp-post-901',
+            'https://pgtest.local/pg-verified-article',
+            'publish',
+            '{}'::jsonb
+          );
+
+          -- Replay returns already_completed idempotently
+          v_claim3 := public.claim_publishing_job(
+            '33333333-3333-4000-8000-000000000a01',
+            '44444444-4444-4000-8000-000000000a01',
+            '55555555-5555-4000-8000-000000000a01',
+            'publish',
+            'pg-test-idem-key-1',
+            NULL
+          );
+          IF v_claim3->>'outcome' <> 'already_completed' OR v_claim3->>'remote_post_id' <> 'wp-post-901' THEN
+            RAISE EXCEPTION 'Expected already_completed with wp-post-901, got %', v_claim3;
+          END IF;
+        END $$;
+        SELECT 'ATOMIC_PUBLISH_CLAIM_VERIFIED';
+
+        -- 6. Verify reserve_ai_budget and reconcile_ai_budget enforce cap atomically
+        DO $$
+        DECLARE
+          v_res JSONB;
+        BEGIN
+          v_res := public.reserve_ai_budget(
+            '11111111-1111-4000-8000-000000000a01',
+            '22222222-2222-4000-8000-000000000a01',
+            '00000000-0000-4000-8000-000000000a01',
+            'ARTICLE_DRAFT', 'generation', 'google/gemini-2.0-flash-001',
+            4.50, 5.00, true
+          );
+          BEGIN
+            PERFORM public.reserve_ai_budget(
+              '11111111-1111-4000-8000-000000000a01',
+              '22222222-2222-4000-8000-000000000a01',
+              '00000000-0000-4000-8000-000000000a01',
+              'embedding', 'embedding', 'openai/text-embedding-3-small',
+              0.75, 5.00, true
+            );
+            RAISE EXCEPTION 'Over-budget reservation should have failed';
+          EXCEPTION WHEN OTHERS THEN
+            IF position('BUDGET_EXCEEDED' IN SQLERRM) = 0 THEN
+              RAISE;
+            END IF;
+          END;
+          PERFORM public.reconcile_ai_budget((v_res->>'reservation_id')::uuid, 'reconciled', 0.02, 'req-pg-1', NULL);
+        END $$;
+        SELECT 'AI_BUDGET_LEDGER_VERIFIED';
+
+        -- 7. Edit working document -> trigger must invalidate approved_version_id and reset status to drafting
         INSERT INTO public.article_working_documents (article_id, organization_id, brand_id, content, last_saved_by, autosave_seq)
         VALUES (
           '33333333-3333-4000-8000-000000000a01',
@@ -939,7 +1127,11 @@ describe("OR-R01 — Consolidated Recovery & Free-First Alpha Verification", () 
         ROLLBACK;
       `);
 
+      expect(sqlResult).toContain("DIRECT_AUDIT_FORGERY_BLOCKED:6");
+      expect(sqlResult).toContain("MISSING_TRUSTED_AUDIT_BLOCKED");
       expect(sqlResult).toContain("approved:44444444-4444-4000-8000-000000000a01");
+      expect(sqlResult).toContain("ATOMIC_PUBLISH_CLAIM_VERIFIED");
+      expect(sqlResult).toContain("AI_BUDGET_LEDGER_VERIFIED");
       expect(sqlResult).toContain("drafting:NULL");
     });
   });

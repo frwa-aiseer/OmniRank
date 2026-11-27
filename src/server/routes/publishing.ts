@@ -12,6 +12,7 @@ import { tenancyRepo } from "../auth/tenancy.ts";
 import { createScopedUserSupabaseClient, getAdminSupabaseClient, isLiveSupabaseConfigured } from "../supabase/client.ts";
 import { PublishingService, maskUsername } from "../publishing/service.ts";
 import { WordPressClient } from "../publishing/wordpress-client.ts";
+import { validateWordPressEndpointUrl, UnsafeCmsEndpointError } from "../publishing/endpoint-security.ts";
 import { getArticleRepository } from "../article/repository.ts";
 import { serializeDocumentToWordPressHtml } from "../publishing/html-serializer.ts";
 
@@ -162,10 +163,12 @@ publishingRouter.post("/:brandId/integrations/wordpress", async (req: Request, r
       return void res.status(403).json({ error: "Forbidden: Cross-tenant organizationId mismatch" });
     }
 
+    const validatedUrl = await validateWordPressEndpointUrl(endpointUrl);
+    const cleanEndpoint = validatedUrl.toString().replace(/\/+$/, "");
+
     if (!isLiveSupabaseConfigured()) {
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
-      const cleanEndpoint = endpointUrl.trim().replace(/\/+$/, "");
       const masked = maskUsername(username);
       demoIntegrations.set(id, {
         id,
@@ -202,14 +205,15 @@ publishingRouter.post("/:brandId/integrations/wordpress", async (req: Request, r
       organizationId: orgId,
       websiteId,
       name: name || "WordPress Site",
-      endpointUrl,
+      endpointUrl: cleanEndpoint,
       username,
       appPassword,
     });
 
     res.json({ integration });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
+    const statusCode = err instanceof UnsafeCmsEndpointError || (err as Error).message.includes("SSRF_BLOCKED") ? 400 : 500;
+    res.status(statusCode).json({ error: (err as Error).message });
   }
 });
 
@@ -411,9 +415,11 @@ publishingRouter.post("/:brandId/articles/:articleId/publish", async (req: Reque
   } catch (err: unknown) {
     const msg = (err as Error).message;
     const statusCode =
-      msg.includes("Publishing denied") || msg.includes("Forbidden") || msg.includes("Cross-")
+      err instanceof UnsafeCmsEndpointError || msg.includes("SSRF_BLOCKED")
+        ? 400
+        : msg.includes("Publishing denied") || msg.includes("Forbidden") || msg.includes("Cross-")
         ? 403
-        : msg.includes("Concurrent")
+        : msg.includes("Concurrent") || msg.includes("CONCURRENT_JOB_IN_PROGRESS")
         ? 409
         : 500;
     res.status(statusCode).json({ error: msg });

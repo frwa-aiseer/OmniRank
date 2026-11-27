@@ -259,65 +259,60 @@ export async function runBrandAudit(
 ): Promise<BrandAuditResult> {
   const { blocks } = await loadTargetContentSnapshot(userClient, articleId, brandId, versionId);
 
-  // Fetch active brand policies using REAL columns from migration 00002
-  const { data: policies } = await userClient
+  // Fetch active brand policies using REAL columns from migration 00002 (fail closed on DB error)
+  const { data: policies, error: polErr } = await userClient
     .from("brand_policies")
     .select("id, title, description, category, severity, enforcement_action, status")
     .eq("brand_id", brandId)
     .eq("status", "active");
 
-  // Fetch brand terminology using REAL columns from migration 00002:
-  // type ('preferred' | 'avoided'), term, replacement, reason, case_sensitive, status
-  const { data: terminology } = await userClient
+  if (polErr) {
+    throw new Error(`Failed to load brand policies for brand audit: ${polErr.message}`);
+  }
+
+  // Fetch brand terminology using REAL columns from migration 00002 (fail closed on DB error)
+  const { data: terminology, error: termErr } = await userClient
     .from("brand_terminology")
     .select("id, type, term, replacement, reason, case_sensitive, status")
     .eq("brand_id", brandId);
 
-  // Optionally fetch brand competitors for competitor_reference policies
+  if (termErr) {
+    throw new Error(`Failed to load brand terminology for brand audit: ${termErr.message}`);
+  }
+
+  // Fetch brand competitors when competitor_reference blocking policy exists (fail closed on DB error)
   let competitors: any[] = [];
   const hasCompetitorPolicy = (policies ?? []).some(
     (p: any) => p.severity === "blocking" && p.category === "competitor_reference"
   );
   if (hasCompetitorPolicy) {
-    try {
-      const compQuery = userClient
-        .from("brand_competitors")
-        .select("id, name, domain, status")
-        .eq("brand_id", brandId);
-      if (compQuery && typeof (compQuery as any).then === "function") {
-        const compRes = await (compQuery as any);
-        if (Array.isArray(compRes?.data)) {
-          competitors = compRes.data;
-        }
-      }
-    } catch {
-      competitors = [];
+    const compRes = await userClient
+      .from("brand_competitors")
+      .select("id, name, domain, status")
+      .eq("brand_id", brandId);
+    if (compRes?.error) {
+      throw new Error(`Failed to load brand competitors for brand audit: ${compRes.error.message}`);
     }
+    competitors = Array.isArray(compRes?.data) ? compRes.data : [];
   }
 
-  // Optionally fetch verified evidence claims for factual_claim policies
+  // Fetch verified evidence claims when factual_claim blocking policy exists (fail closed on DB error)
   const verifiedClaims = new Set<string>();
   const hasFactualPolicy = (policies ?? []).some(
     (p: any) => p.severity === "blocking" && p.category === "factual_claim"
   );
   if (hasFactualPolicy) {
-    try {
-      const evQuery = userClient
-        .from("evidence_claims")
-        .select("id, verification_status")
-        .eq("brand_id", brandId);
-      if (evQuery && typeof (evQuery as any).then === "function") {
-        const evRes = await (evQuery as any);
-        if (Array.isArray(evRes?.data)) {
-          for (const c of evRes.data) {
-            if (c.verification_status === "verified" && c.id) {
-              verifiedClaims.add(c.id);
-            }
-          }
-        }
+    const evRes = await userClient
+      .from("evidence_claims")
+      .select("id, verification_status")
+      .eq("brand_id", brandId);
+    if (evRes?.error) {
+      throw new Error(`Failed to load evidence claims for brand audit: ${evRes.error.message}`);
+    }
+    for (const c of evRes?.data ?? []) {
+      if (c.verification_status === "verified" && c.id) {
+        verifiedClaims.add(c.id);
       }
-    } catch {
-      // Allow minimal unit test mocks
     }
   }
 
@@ -496,10 +491,14 @@ export async function runEvidenceAudit(
 ): Promise<EvidenceAuditResult> {
   const { blocks } = await loadTargetContentSnapshot(userClient, articleId, brandId, versionId);
 
-  const { data: claims } = await userClient
+  const { data: claims, error: claimsErr } = await userClient
     .from("evidence_claims")
     .select("id, claim_text, verification_status")
     .eq("brand_id", brandId);
+
+  if (claimsErr) {
+    throw new Error(`Failed to load evidence claims for evidence audit: ${claimsErr.message}`);
+  }
 
   const claimStatusMap = new Map<string, string>();
   for (const c of claims ?? []) {
@@ -640,7 +639,7 @@ export async function generateInternalLinkSuggestions(
 }
 
 // ---------------------------------------------------------------------------
-// Save audit results to DB
+// Save audit results to DB (fail closed on every DB error)
 // ---------------------------------------------------------------------------
 export async function saveSeoAudit(
   userClient: SupabaseClient,
@@ -651,14 +650,19 @@ export async function saveSeoAudit(
   result: AuditResult,
   targetKeyword?: string
 ): Promise<void> {
-  const { data: article } = await userClient
+  const { data: article, error: artErr } = await userClient
     .from("articles")
     .select("brand_id, organization_id")
     .eq("id", articleId)
+    .eq("brand_id", brandId)
     .single();
 
-  await userClient.from("seo_audits").insert({
-    organization_id: article?.organization_id ?? orgId,
+  if (artErr || !article) {
+    throw new Error(`Cannot persist SEO audit: article '${articleId}' not found (${artErr?.message ?? "not found"})`);
+  }
+
+  const { error: insertErr } = await userClient.from("seo_audits").insert({
+    organization_id: article.organization_id ?? orgId,
     brand_id: brandId,
     article_id: articleId,
     version_id: versionId,
@@ -668,6 +672,10 @@ export async function saveSeoAudit(
     issues: result.issues,
     recommendations: result.recommendations,
   });
+
+  if (insertErr) {
+    throw new Error(`Failed to persist SEO audit: ${insertErr.message}`);
+  }
 }
 
 export async function saveGeoAudit(
@@ -678,14 +686,19 @@ export async function saveGeoAudit(
   versionId: string | null,
   result: AuditResult
 ): Promise<void> {
-  const { data: article } = await userClient
+  const { data: article, error: artErr } = await userClient
     .from("articles")
     .select("organization_id")
     .eq("id", articleId)
+    .eq("brand_id", brandId)
     .single();
 
-  await userClient.from("geo_audits").insert({
-    organization_id: article?.organization_id ?? orgId,
+  if (artErr || !article) {
+    throw new Error(`Cannot persist GEO audit: article '${articleId}' not found (${artErr?.message ?? "not found"})`);
+  }
+
+  const { error: insertErr } = await userClient.from("geo_audits").insert({
+    organization_id: article.organization_id ?? orgId,
     brand_id: brandId,
     article_id: articleId,
     version_id: versionId,
@@ -694,61 +707,166 @@ export async function saveGeoAudit(
     issues: result.issues,
     recommendations: result.recommendations,
   });
+
+  if (insertErr) {
+    throw new Error(`Failed to persist GEO audit: ${insertErr.message}`);
+  }
 }
 
-export async function saveBrandAudit(
-  userClient: SupabaseClient,
+/**
+ * Persists an authoritative server-trusted Brand Audit via service_role RPC
+ * (`record_trusted_brand_audit`), which independently verifies caller role,
+ * tenant consistency, and exact version ownership in PostgreSQL.
+ */
+export async function saveTrustedBrandAudit(
+  adminClient: SupabaseClient,
   articleId: string,
   brandId: string,
   orgId: string,
   versionId: string | null,
+  executedBy: string,
   result: BrandAuditResult
-): Promise<void> {
-  const { data: article } = await userClient
-    .from("articles")
-    .select("organization_id")
-    .eq("id", articleId)
+): Promise<string> {
+  if (!executedBy) {
+    throw new Error("executedBy user ID is required to record a trusted Brand Audit");
+  }
+
+  if (typeof (adminClient as any).rpc === "function") {
+    const { data, error } = await adminClient.rpc("record_trusted_brand_audit", {
+      p_article_id: articleId,
+      p_brand_id: brandId,
+      p_organization_id: orgId,
+      p_version_id: versionId,
+      p_executed_by: executedBy,
+      p_score: result.score,
+      p_blocking_policy_violations: result.blockingPolicyViolations,
+      p_checks: result.checks,
+      p_issues: result.issues,
+      p_recommendations: result.recommendations,
+    });
+    if (error) {
+      throw new Error(`Failed to persist trusted Brand Audit: ${error.message}`);
+    }
+    return String(data ?? "");
+  }
+
+  const { data, error } = await adminClient
+    .from("brand_audits")
+    .insert({
+      organization_id: orgId,
+      brand_id: brandId,
+      article_id: articleId,
+      version_id: versionId,
+      score: result.score,
+      blocking_policy_violations: result.blockingPolicyViolations,
+      checks: result.checks,
+      issues: result.issues,
+      recommendations: result.recommendations,
+      audit_source: "server_trusted",
+      executed_by: executedBy,
+    })
+    .select("id")
     .single();
 
-  await userClient.from("brand_audits").insert({
-    organization_id: article?.organization_id ?? orgId,
-    brand_id: brandId,
-    article_id: articleId,
-    version_id: versionId,
-    score: result.score,
-    blocking_policy_violations: result.blockingPolicyViolations,
-    checks: result.checks,
-    issues: result.issues,
-    recommendations: result.recommendations,
-  });
+  if (error) {
+    throw new Error(`Failed to persist trusted Brand Audit: ${error.message}`);
+  }
+  return String(data?.id ?? "");
 }
 
-export async function saveEvidenceAudit(
-  userClient: SupabaseClient,
+/**
+ * Persists an authoritative server-trusted Evidence Audit via service_role RPC
+ * (`record_trusted_evidence_audit`), which independently verifies caller role,
+ * tenant consistency, and exact version ownership in PostgreSQL.
+ */
+export async function saveTrustedEvidenceAudit(
+  adminClient: SupabaseClient,
   articleId: string,
   brandId: string,
   orgId: string,
   versionId: string | null,
+  executedBy: string,
   result: EvidenceAuditResult
-): Promise<void> {
-  const { data: article } = await userClient
-    .from("articles")
-    .select("organization_id")
-    .eq("id", articleId)
+): Promise<string> {
+  if (!executedBy) {
+    throw new Error("executedBy user ID is required to record a trusted Evidence Audit");
+  }
+
+  if (typeof (adminClient as any).rpc === "function") {
+    const { data, error } = await adminClient.rpc("record_trusted_evidence_audit", {
+      p_article_id: articleId,
+      p_brand_id: brandId,
+      p_organization_id: orgId,
+      p_version_id: versionId,
+      p_executed_by: executedBy,
+      p_score: result.score,
+      p_unsupported_claims: result.unsupportedClaims,
+      p_verified_claim_ids: result.verifiedClaimIds,
+      p_checks: result.checks,
+      p_issues: result.issues,
+      p_recommendations: result.recommendations,
+    });
+    if (error) {
+      throw new Error(`Failed to persist trusted Evidence Audit: ${error.message}`);
+    }
+    return String(data ?? "");
+  }
+
+  const { data, error } = await adminClient
+    .from("evidence_audits")
+    .insert({
+      organization_id: orgId,
+      brand_id: brandId,
+      article_id: articleId,
+      version_id: versionId,
+      score: result.score,
+      unsupported_claims: result.unsupportedClaims,
+      verified_claim_ids: result.verifiedClaimIds,
+      checks: result.checks,
+      issues: result.issues,
+      recommendations: result.recommendations,
+      audit_source: "server_trusted",
+      executed_by: executedBy,
+    })
+    .select("id")
     .single();
 
-  await userClient.from("evidence_audits").insert({
-    organization_id: article?.organization_id ?? orgId,
-    brand_id: brandId,
-    article_id: articleId,
-    version_id: versionId,
-    score: result.score,
-    unsupported_claims: result.unsupportedClaims,
-    verified_claim_ids: result.verifiedClaimIds,
-    checks: result.checks,
-    issues: result.issues,
-    recommendations: result.recommendations,
-  });
+  if (error) {
+    throw new Error(`Failed to persist trusted Evidence Audit: ${error.message}`);
+  }
+  return String(data?.id ?? "");
+}
+
+/** @deprecated Use saveTrustedBrandAudit with service-role adminClient and authenticated executedBy */
+export async function saveBrandAudit(
+  adminClient: SupabaseClient,
+  articleId: string,
+  brandId: string,
+  orgId: string,
+  versionId: string | null,
+  result: BrandAuditResult,
+  executedBy?: string
+): Promise<void> {
+  if (!executedBy) {
+    throw new Error("Direct untrusted client writes to brand_audits are prohibited; use saveTrustedBrandAudit");
+  }
+  await saveTrustedBrandAudit(adminClient, articleId, brandId, orgId, versionId, executedBy, result);
+}
+
+/** @deprecated Use saveTrustedEvidenceAudit with service-role adminClient and authenticated executedBy */
+export async function saveEvidenceAudit(
+  adminClient: SupabaseClient,
+  articleId: string,
+  brandId: string,
+  orgId: string,
+  versionId: string | null,
+  result: EvidenceAuditResult,
+  executedBy?: string
+): Promise<void> {
+  if (!executedBy) {
+    throw new Error("Direct untrusted client writes to evidence_audits are prohibited; use saveTrustedEvidenceAudit");
+  }
+  await saveTrustedEvidenceAudit(adminClient, articleId, brandId, orgId, versionId, executedBy, result);
 }
 
 // ---------------------------------------------------------------------------

@@ -1,16 +1,26 @@
 {
-  "version": "2.2-OR-R01",
-  "generatedAt": "2026-11-27T06:45:00Z",
+  "version": "2.2-OR-R01-ACCEPTANCE",
+  "generatedAt": "2026-11-28T00:00:00Z",
+  "overallStatus": "CODE_AND_CI_READY_LIVE_EXTERNAL_PENDING",
   "stack": {
     "frontend": "React 19 + TypeScript + Vite + BlockNote",
-    "database": "PostgreSQL 17 / Supabase Auth + RLS + pgvector",
+    "database": "PostgreSQL 17 / Supabase Auth + RLS + pgvector (isolated CI container: pgvector/pgvector:pg17)",
     "objectStorage": "Supabase Storage (live_supabase_storage) + LocalDevStorageAdapter",
-    "aiProvider": "OpenRouter behind OmniRouter ($5 cumulative paid Alpha budget cap)",
-    "cmsTarget": "Local WordPress REST API / @wp-playground/cli with AES-256-GCM encrypted Application Passwords"
+    "aiProvider": "OpenRouter behind OmniRouter (free-first default, opt-in bounded paid fallback, strict ZDR, persistent DB budget ledger)",
+    "cmsTarget": "WordPress REST API (SSRF + redirect hardened; local @wp-playground/cli loopback allowed only in explicit test mode)"
   },
+  "liveExternalChecksPending": [
+    "GitHub Actions CI execution with pgvector/pgvector:pg17 service container against omnirank_test",
+    "Hosted Supabase migration deployment (00001..00018) and live private Storage isolation verification",
+    "Live OpenRouter API call verification within existing $5 credit cap (OPENROUTER_API_KEY not configured in sandbox)",
+    "Authenticated end-to-end browser journey against live Supabase + OpenRouter + local WordPress",
+    "OR-P11 (GSC + GA4), OR-P12 (Supabase Queues/Cron + Stripe Sandbox), OR-P13 (Full Alpha Acceptance)"
+  ],
   "phases": {
     "OR-P01..P06": {
-      "status": "PASS",
+      "status": "CODE_VERIFIED_LIVE_PENDING",
+      "codeStatus": "VERIFIED",
+      "liveExternalStatus": "PENDING_CREDENTIALS",
       "migrations": [
         "20260916000001_auth_tenancy_rls.sql",
         "20260916000002_brand_brain_core.sql",
@@ -49,7 +59,9 @@
       ]
     },
     "OR-P07": {
-      "status": "PASS",
+      "status": "CODE_VERIFIED_LIVE_PENDING",
+      "codeStatus": "VERIFIED",
+      "liveExternalStatus": "PENDING_CI_AND_HOSTED_DB",
       "migrations": [
         "20260929000013_research_engine_schema.sql",
         "20261127000017_consolidated_alpha_recovery.sql"
@@ -61,11 +73,11 @@
         "src/components/views/ResearchView.tsx"
       ],
       "requirementsVerified": [
-        "Real Brand Brain column queries in ResearchEngine (brand_profiles, brand_products, brand_audiences, brand_policies, brand_competitors, knowledge_sources, knowledge_documents, knowledge_chunks, evidence_sources, evidence_claims, articles)",
+        "Real Brand Brain column queries in ResearchEngine",
         "No fabricated search intent from opportunity type; surfaces 'Missing Search Intent' when absent",
         "FAST/STANDARD/DEEP mode limits and external source filtering enforced",
-        "Supported findings require >=1 same-project source_references in both review_research_finding RPC and repository",
-        "Role boundaries enforced on routes and RPCs (Viewer read-only; Writer cannot approve/reject or mutate question provenance; Reviewer cannot approve/reject or revert review->draft; Strategist/Org Admin final transitions)"
+        "Supported findings require >=1 same-project source_references in review_research_finding RPC and repository",
+        "Role boundaries enforced on routes and RPCs"
       ],
       "tests": [
         "src/tests/research_engine.test.ts",
@@ -74,84 +86,103 @@
       ]
     },
     "OR-P08": {
-      "status": "PASS",
+      "status": "CODE_VERIFIED_LIVE_PENDING",
+      "codeStatus": "VERIFIED",
+      "liveExternalStatus": "PENDING_OPENROUTER_KEY",
       "migrations": [
         "20261113000014_omnirouter_schema.sql",
-        "20261127000017_consolidated_alpha_recovery.sql"
+        "20261127000017_consolidated_alpha_recovery.sql",
+        "20261128000018_or_r01_acceptance_hardening.sql"
       ],
       "files": [
         "src/types/omnirouter.ts",
+        "src/server/omnirouter/budget-ledger.ts",
         "src/server/omnirouter/openrouter-adapter.ts",
         "src/server/omnirouter/router.ts",
+        "src/server/brand-brain/embeddings.ts",
         "src/server/generation/content-generator.ts",
-        "src/server/routes/article.ts",
-        "src/components/views/ArticleEditorView.tsx"
+        "src/server/routes/article.ts"
       ],
       "requirementsVerified": [
-        "OpenRouter adapter behind OmniRouter using OPENROUTER_API_KEY",
-        "OPENROUTER_ALPHA_BUDGET_USD=5 cumulative paid spend cap enforced before billable calls",
-        "Prefers compatible free OpenRouter models and falls back to secondary OpenRouter model on failure",
-        "Records every attempt (including failed primary and fallback attempts) in ai_task_runs and ai_usage_events",
-        "Server-side role authorization and organizationId derivation before billable calls",
-        "Full canonical ArticleEnvelope validation and rejection of fabricated or foreign sourceRefs/evidenceRefs",
-        "Persists generated working documents and milestone versions; rewriteBlock preserves unaffected blocks byte-for-byte"
+        "OpenRouter free-first routing by default; paid fallback strictly opt-in (allowPaidFallback) and bounded",
+        "Persistent concurrency-safe DB budget reservation (reserve_ai_budget) and reconciliation (reconcile_ai_budget) fail closed on ledger unavailability",
+        "Equivalent budget accounting and ZDR enforcement applied to OpenRouterEmbeddingProvider; no silent direct Gemini switch in live Alpha mode",
+        "Explicit ZDR / data_collection='deny' privacy headers enforced without silent bypass",
+        "Invalid or schema-mismatched structured JSON responses rejected and trigger controlled fallback while logging actual usage"
       ],
       "tests": [
         "src/tests/omnirouter_content_generation.test.ts",
-        "src/tests/or_r01_consolidated_recovery.test.ts"
+        "src/tests/or_r01_consolidated_recovery.test.ts",
+        "src/tests/or_r01_acceptance_hardening.test.ts"
       ]
     },
     "OR-P09": {
-      "status": "PASS",
+      "status": "CODE_VERIFIED_LIVE_PENDING",
+      "codeStatus": "VERIFIED",
+      "liveExternalStatus": "PENDING_CI_AND_HOSTED_DB",
       "migrations": [
         "20261113000015_quality_review_schema.sql",
-        "20261127000017_consolidated_alpha_recovery.sql"
+        "20261127000017_consolidated_alpha_recovery.sql",
+        "20261128000018_or_r01_acceptance_hardening.sql"
       ],
       "files": [
         "src/server/quality/audits.ts",
         "src/server/article/repository.ts",
-        "src/server/routes/article.ts",
-        "src/components/views/ArticleEditorView.tsx"
+        "src/server/routes/article.ts"
       ],
       "requirementsVerified": [
-        "Queries real database columns on articles (seo/metadata JSONB) and brand_terminology (type, term, replacement, reason, case_sensitive, status)",
-        "Reads content.document.blocks and audits the exact immutable article_version when versionId is supplied",
-        "Deterministic blocking policy evaluation in runBrandAudit; unknown or violated blocking policies never auto-pass",
-        "runEvidenceAudit verifies statistic/citation blocks reference verified same-brand evidence_claims",
-        "approve_article_version integrated into real approval path; direct status UPDATE and legacy review_article bypasses closed",
-        "Separation of duties enforced; post-approval edits invalidate approved_version_id and return article to drafting",
-        "Completed audits (seo_audits, geo_audits, brand_audits, evidence_audits) are immutable and tenant-safe"
+        "Direct authenticated INSERT revoked on brand_audits and evidence_audits in migration 00018",
+        "Authoritative Brand and Evidence audits persisted exclusively via role-checked service_role RPCs (record_trusted_brand_audit, record_trusted_evidence_audit) with audit_source='server_trusted'",
+        "approve_article_version fails closed unless exact-version server_trusted Brand and Evidence audits exist with zero blocking violations or unsupported claims",
+        "runBrandAudit and runEvidenceAudit fail closed on DB read errors",
+        "Direct DB/API bypass attempts tested across Writer, Reviewer, Viewer, and Strategist roles"
       ],
       "tests": [
         "src/tests/quality_review_versioning.test.ts",
-        "src/tests/or_r01_consolidated_recovery.test.ts"
+        "src/tests/or_r01_consolidated_recovery.test.ts",
+        "src/tests/or_r01_acceptance_hardening.test.ts"
       ]
     },
     "OR-P10": {
-      "status": "PASS",
+      "status": "CODE_VERIFIED_LIVE_PENDING",
+      "codeStatus": "VERIFIED",
+      "liveExternalStatus": "PENDING_CI_AND_HOSTED_DB",
       "migrations": [
         "20261113000016_wordpress_publishing_schema.sql",
-        "20261127000017_consolidated_alpha_recovery.sql"
+        "20261127000017_consolidated_alpha_recovery.sql",
+        "20261128000018_or_r01_acceptance_hardening.sql"
       ],
       "files": [
+        "src/server/publishing/endpoint-security.ts",
         "src/server/publishing/wordpress-client.ts",
         "src/server/publishing/service.ts",
         "src/server/publishing/html-serializer.ts",
-        "src/server/routes/publishing.ts",
-        "src/components/views/ArticleEditorView.tsx"
+        "src/server/routes/publishing.ts"
       ],
       "requirementsVerified": [
-        "Removed automatic fake-domain mock success from WordPressClient normal runtime paths",
-        "AES-256-GCM encryption at rest for Application Passwords in protected_credentials; direct authenticated table reads revoked",
-        "Role authorization enforced before external side effects",
-        "Exact approved_version_id and blocking quality gates verified before live publish or schedule",
-        "Pre-flight publishing_jobs reservation (status='in_progress') prevents concurrent duplicate publishing and recovers from ambiguous remote failures via slug lookup",
-        "Real media upload (/wp-json/wp/v2/media) and future scheduling (status='future', date_gmt) implemented",
-        "WordPress connection and publishing UI wired in ArticleEditorView"
+        "Removed all mock-accommodating production authorization branches from PublishingService; every DB read and write fails closed on error or missing record",
+        "Atomic DB-authoritative publishing job claiming (claim_publishing_job RPC) prevents cross-process duplicate publication before external WordPress side effects",
+        "Checked atomic completion (complete_publishing_job) and failure/ambiguous tracking (fail_publishing_job) with deterministic slug-based retry recovery",
+        "Strict SSRF and manual redirect validation blocks metadata/private IPs, non-HTTPS public endpoints, DNS rebinding, and cross-origin redirects; local WordPress loopback allowed only in explicit test mode",
+        "Local WordPress REST API lifecycle verified for connection test, draft create/update, media upload, scheduling, publishing, retry recovery, and concurrency safety"
       ],
       "tests": [
         "src/tests/wordpress_publishing.test.ts",
-        "src/tests/or_r01_consolidated_recovery.test.ts"
+        "src/tests/or_r01_consolidated_recovery.test.ts",
+        "src/tests/or_r01_acceptance_hardening.test.ts"
+      ]
+    },
+    "OR-R01-CI-DB": {
+      "status": "CONFIGURED_PENDING_GITHUB_CI_RUN",
+      "files": [
+        ".github/workflows/ci.yml",
+        "scripts/ci-bootstrap-postgres.sql",
+        "scripts/ci-init-test-db.mjs"
+      ],
+      "requirementsVerified": [
+        "Provisioned pgvector/pgvector:pg17 service container in GitHub Actions CI",
+        "Reproducible Supabase-compatible bootstrap SQL (extensions, auth/storage schemas, roles, functions) and ordered migration replay (00001..00018) into omnirank_test",
+        "Real PostgreSQL SQL tests preserved without skipping or weakening and configured for PG*/TEST_DATABASE_URL"
       ]
     }
   }

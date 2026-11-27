@@ -1,17 +1,25 @@
 /**
- * OR-P10 — WordPress REST API Client
+ * OR-P10 / OR-R01 — WordPress REST API Client
  *
  * Interacts with a real WordPress REST API (including local WordPress Playground
- * via @wp-playground/cli or local WordPress instances) using revocable Application Passwords.
+ * via @wp-playground/cli in explicit test environments) using revocable Application Passwords.
  *
  * RULES:
  * - Credentials are kept strictly on the server and never returned to the client.
  * - Normal runtime paths NEVER return automatic mock success for fake domains.
+ * - Every outbound request is validated against SSRF and unsafe redirects via
+ *   `safeWordPressFetch` (local loopback allowed ONLY in explicit test environments).
  * - Supports idempotent post lookup by slug before creation, media upload, and future scheduling.
  */
 
+import {
+  EndpointValidationOptions,
+  safeWordPressFetch,
+  validateWordPressEndpointUrl,
+} from "./endpoint-security.ts";
+
 export interface WordPressCredentials {
-  endpointUrl: string;    // e.g. http://127.0.0.1:9400
+  endpointUrl: string;    // e.g. https://blog.example.com or http://127.0.0.1:9400 (test only)
   username: string;
   appPassword: string;
 }
@@ -55,7 +63,10 @@ export interface WordPressMediaResponse {
 }
 
 export class WordPressClient {
-  constructor(private creds: WordPressCredentials) {}
+  constructor(
+    private creds: WordPressCredentials,
+    private securityOptions?: EndpointValidationOptions
+  ) {}
 
   private getAuthHeader(): string {
     const cleanPass = this.creds.appPassword.replace(/\s+/g, "");
@@ -67,20 +78,28 @@ export class WordPressClient {
     return this.creds.endpointUrl.trim().replace(/\/+$/, "");
   }
 
+  async validateEndpoint(): Promise<URL> {
+    return validateWordPressEndpointUrl(this.cleanEndpoint(), this.securityOptions);
+  }
+
   async testConnection(): Promise<{ success: boolean; user?: { id: number; name: string }; error?: string }> {
     const url = `${this.cleanEndpoint()}/wp-json/wp/v2/users/me`;
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10000);
 
-      const res = await fetch(url, {
-        method: "GET",
-        headers: {
-          Authorization: this.getAuthHeader(),
-          Accept: "application/json",
+      const res = await safeWordPressFetch(
+        url,
+        {
+          method: "GET",
+          headers: {
+            Authorization: this.getAuthHeader(),
+            Accept: "application/json",
+          },
+          signal: controller.signal,
         },
-        signal: controller.signal,
-      }).finally(() => clearTimeout(timer));
+        this.securityOptions
+      ).finally(() => clearTimeout(timer));
 
       if (!res.ok) {
         const text = await res.text();
@@ -94,24 +113,37 @@ export class WordPressClient {
     }
   }
 
-  async findPostBySlug(slug: string): Promise<WordPressPostResponse | null> {
+  async findPostBySlug(slug: string, options?: { strict?: boolean }): Promise<WordPressPostResponse | null> {
     if (!slug) return null;
     const url = `${this.cleanEndpoint()}/wp-json/wp/v2/posts?slug=${encodeURIComponent(slug)}&status=any`;
     try {
-      const res = await fetch(url, {
-        method: "GET",
-        headers: {
-          Authorization: this.getAuthHeader(),
-          Accept: "application/json",
+      const res = await safeWordPressFetch(
+        url,
+        {
+          method: "GET",
+          headers: {
+            Authorization: this.getAuthHeader(),
+            Accept: "application/json",
+          },
         },
-      });
-      if (!res.ok) return null;
+        this.securityOptions
+      );
+      if (!res.ok) {
+        if (options?.strict) {
+          const text = await res.text().catch(() => "");
+          throw new Error(`Failed to query WordPress posts by slug (${res.status}): ${text.slice(0, 200)}`);
+        }
+        return null;
+      }
       const posts = await res.json();
       if (Array.isArray(posts) && posts.length > 0) {
         return posts[0] as WordPressPostResponse;
       }
       return null;
-    } catch {
+    } catch (err: unknown) {
+      if (options?.strict) {
+        throw err;
+      }
       return null;
     }
   }
@@ -130,15 +162,19 @@ export class WordPressClient {
     const mediaId = payload.featured_media ?? payload.featuredMediaId;
     if (mediaId !== undefined) wpBody.featured_media = mediaId;
 
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: this.getAuthHeader(),
-        "Content-Type": "application/json",
-        Accept: "application/json",
+    const res = await safeWordPressFetch(
+      url,
+      {
+        method: "POST",
+        headers: {
+          Authorization: this.getAuthHeader(),
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(wpBody),
       },
-      body: JSON.stringify(wpBody),
-    });
+      this.securityOptions
+    );
 
     if (!res.ok) {
       const errText = await res.text();
@@ -161,15 +197,19 @@ export class WordPressClient {
     const mediaId = payload.featured_media ?? payload.featuredMediaId;
     if (mediaId !== undefined) wpBody.featured_media = mediaId;
 
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: this.getAuthHeader(),
-        "Content-Type": "application/json",
-        Accept: "application/json",
+    const res = await safeWordPressFetch(
+      url,
+      {
+        method: "POST",
+        headers: {
+          Authorization: this.getAuthHeader(),
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(wpBody),
       },
-      body: JSON.stringify(wpBody),
-    });
+      this.securityOptions
+    );
 
     if (!res.ok) {
       const errText = await res.text();
@@ -184,16 +224,20 @@ export class WordPressClient {
     const safeName = payload.filename.replace(/[^a-zA-Z0-9._-]/g, "_");
     const bodyBytes = Buffer.isBuffer(payload.buffer) ? payload.buffer : Buffer.from(payload.buffer);
 
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: this.getAuthHeader(),
-        "Content-Type": payload.mimeType || "application/octet-stream",
-        "Content-Disposition": `attachment; filename="${safeName}"`,
-        Accept: "application/json",
+    const res = await safeWordPressFetch(
+      url,
+      {
+        method: "POST",
+        headers: {
+          Authorization: this.getAuthHeader(),
+          "Content-Type": payload.mimeType || "application/octet-stream",
+          "Content-Disposition": `attachment; filename="${safeName}"`,
+          Accept: "application/json",
+        },
+        body: bodyBytes,
       },
-      body: bodyBytes,
-    });
+      this.securityOptions
+    );
 
     if (!res.ok) {
       const errText = await res.text();
@@ -204,18 +248,22 @@ export class WordPressClient {
 
     if (payload.altText || payload.caption) {
       try {
-        await fetch(`${this.cleanEndpoint()}/wp-json/wp/v2/media/${media.id}`, {
-          method: "POST",
-          headers: {
-            Authorization: this.getAuthHeader(),
-            "Content-Type": "application/json",
-            Accept: "application/json",
+        await safeWordPressFetch(
+          `${this.cleanEndpoint()}/wp-json/wp/v2/media/${media.id}`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: this.getAuthHeader(),
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body: JSON.stringify({
+              alt_text: payload.altText,
+              caption: payload.caption,
+            }),
           },
-          body: JSON.stringify({
-            alt_text: payload.altText,
-            caption: payload.caption,
-          }),
-        });
+          this.securityOptions
+        );
       } catch {
         // Best-effort metadata update after binary upload succeeds
       }
@@ -226,13 +274,17 @@ export class WordPressClient {
 
   async getPosts(page = 1, perPage = 10): Promise<Array<{ id: number; title: string; link: string; status: string }>> {
     const url = `${this.cleanEndpoint()}/wp-json/wp/v2/posts?page=${page}&per_page=${perPage}`;
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: this.getAuthHeader(),
-        Accept: "application/json",
+    const res = await safeWordPressFetch(
+      url,
+      {
+        method: "GET",
+        headers: {
+          Authorization: this.getAuthHeader(),
+          Accept: "application/json",
+        },
       },
-    });
+      this.securityOptions
+    );
 
     if (!res.ok) throw new Error(`Failed to fetch posts: ${res.status}`);
     const posts: any[] = await res.json();

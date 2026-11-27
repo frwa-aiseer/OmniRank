@@ -1,9 +1,17 @@
 /**
- * OR-P08 — OpenRouter Provider Adapter
+ * OR-P08 / OR-R01 — OpenRouter Provider Adapter
  *
  * Free-first live Alpha AI adapter behind OmniRouter.
  * Calls OpenRouter's /api/v1/chat/completions and /api/v1/auth/key endpoints.
- * API keys are read from server env only; never logged or exposed.
+ *
+ * SECURITY & INTEGRITY RULES:
+ * - API keys are read from server env only; never logged or exposed.
+ * - Explicitly enforces configured ZDR / data_collection privacy settings on
+ *   every request (`provider: { data_collection: "deny", zdr: true }`) and
+ *   NEVER silently strips or bypasses them.
+ * - Rejects malformed or schema-invalid structured outputs (`success: false`,
+ *   `INVALID_STRUCTURED_OUTPUT`) so OmniRouter can trigger controlled fallback
+ *   while still returning exact token/cost usage for budget reconciliation.
  */
 
 import { getServerEnv } from "../env.ts";
@@ -51,6 +59,72 @@ export function isOpenRouterConfigured(): boolean {
       !env.OPENROUTER_API_KEY.includes("placeholder") &&
       !env.OPENROUTER_API_KEY.includes("your-openrouter")
   );
+}
+
+export function resolveOpenRouterPrivacyPolicy(request?: Pick<RouterRequest, "privacy">): {
+  requireZdr: boolean;
+  dataCollection: "deny" | "allow";
+} {
+  const env = getServerEnv();
+  const requireZdr = request?.privacy?.requireZdr ?? env.OPENROUTER_REQUIRE_ZDR ?? true;
+  const dataCollection: "deny" | "allow" = requireZdr
+    ? "deny"
+    : request?.privacy?.dataCollection ?? "deny";
+  return { requireZdr, dataCollection };
+}
+
+/**
+ * Validates parsed structured JSON against an optional JSON-schema-like object
+ * (`required` fields and top-level `properties` types).
+ */
+export function validateStructuredPayload(
+  parsed: unknown,
+  outputSchema?: Record<string, unknown>
+): { valid: boolean; reason?: string; data?: Record<string, unknown> } {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { valid: false, reason: "Structured output must be a JSON object" };
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (outputSchema && typeof outputSchema === "object") {
+    const required = Array.isArray(outputSchema.required)
+      ? (outputSchema.required as unknown[]).filter((k): k is string => typeof k === "string")
+      : [];
+    for (const key of required) {
+      if (!(key in obj) || obj[key] === undefined || obj[key] === null) {
+        return { valid: false, reason: `Missing required structured field '${key}'` };
+      }
+    }
+
+    const properties =
+      outputSchema.properties && typeof outputSchema.properties === "object"
+        ? (outputSchema.properties as Record<string, Record<string, unknown>>)
+        : null;
+    if (properties) {
+      for (const [key, propSchema] of Object.entries(properties)) {
+        if (!(key in obj) || obj[key] === undefined || obj[key] === null) continue;
+        const expectedType = propSchema?.type;
+        const val = obj[key];
+        if (expectedType === "array" && !Array.isArray(val)) {
+          return { valid: false, reason: `Field '${key}' must be an array` };
+        }
+        if (expectedType === "object" && (typeof val !== "object" || Array.isArray(val))) {
+          return { valid: false, reason: `Field '${key}' must be an object` };
+        }
+        if (expectedType === "string" && typeof val !== "string") {
+          return { valid: false, reason: `Field '${key}' must be a string` };
+        }
+        if (expectedType === "number" && typeof val !== "number") {
+          return { valid: false, reason: `Field '${key}' must be a number` };
+        }
+        if (expectedType === "boolean" && typeof val !== "boolean") {
+          return { valid: false, reason: `Field '${key}' must be a boolean` };
+        }
+      }
+    }
+  }
+
+  return { valid: true, data: obj };
 }
 
 /**
@@ -124,6 +198,7 @@ export async function callOpenRouter(
 ): Promise<RouterResponse> {
   const start = Date.now();
   const env = getServerEnv();
+  const privacy = resolveOpenRouterPrivacyPolicy(request);
 
   if (!isOpenRouterConfigured()) {
     return {
@@ -136,6 +211,7 @@ export async function callOpenRouter(
       provider: "openrouter",
       modelUsed: modelId,
       taskCode: request.taskCode,
+      zdrEnforced: privacy.requireZdr,
       error: "OPENROUTER_API_KEY not configured",
     };
   }
@@ -151,9 +227,14 @@ export async function callOpenRouter(
     messages,
     temperature: 0.4,
     max_tokens: 4096,
+    provider: {
+      data_collection: privacy.dataCollection,
+      ...(privacy.requireZdr ? { zdr: true } : {}),
+    },
   };
 
-  if (request.structuredOutput && !modelId.endsWith(":free")) {
+  const requiresStructured = Boolean(request.structuredOutput || request.outputSchema);
+  if (requiresStructured && !modelId.endsWith(":free") && modelId !== "openrouter/free") {
     body.response_format = { type: "json_object" };
   }
 
@@ -163,6 +244,7 @@ export async function callOpenRouter(
   let cacheTokens = 0;
   let reportedCost: number | undefined;
   let actualModel = modelId;
+  let providerRequestId: string | undefined;
 
   try {
     const controller = new AbortController();
@@ -189,17 +271,22 @@ export async function callOpenRouter(
     if (!raw.ok || json.error) {
       const errCode = json.error?.code ?? raw.status;
       const errMsg = json.error?.message || `OpenRouter HTTP ${raw.status}`;
+      const isPrivacyRejection = /data policy|zdr|zero data retention|data_collection/i.test(errMsg);
       return {
         success: false,
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheTokens: 0,
+        inputTokens: Number(json.usage?.prompt_tokens ?? 0),
+        outputTokens: Number(json.usage?.completion_tokens ?? 0),
+        cacheTokens: Number(json.usage?.prompt_tokens_details?.cached_tokens ?? 0),
         latencyMs: Date.now() - start,
-        costUsd: 0,
+        costUsd: typeof json.usage?.cost === "number" ? json.usage.cost : 0,
         provider: "openrouter",
-        modelUsed: modelId,
+        modelUsed: json.model || modelId,
+        providerRequestId: json.id,
+        zdrEnforced: privacy.requireZdr,
         taskCode: request.taskCode,
-        error: `OpenRouter API error ${errCode}: ${errMsg}`,
+        error: isPrivacyRejection
+          ? `ZDR_POLICY_UNAVAILABLE (${errCode}): ${errMsg}`
+          : `OpenRouter API error ${errCode}: ${errMsg}`,
       };
     }
 
@@ -207,6 +294,7 @@ export async function callOpenRouter(
     inputTokens = Number(json.usage?.prompt_tokens ?? 0);
     outputTokens = Number(json.usage?.completion_tokens ?? 0);
     cacheTokens = Number(json.usage?.prompt_tokens_details?.cached_tokens ?? 0);
+    providerRequestId = json.id;
     if (typeof json.usage?.cost === "number") {
       reportedCost = json.usage.cost;
     }
@@ -224,32 +312,92 @@ export async function callOpenRouter(
       costUsd: 0,
       provider: "openrouter",
       modelUsed: modelId,
+      zdrEnforced: privacy.requireZdr,
       taskCode: request.taskCode,
       error: msg.includes("abort") ? "Request timed out" : msg,
     };
   }
 
   let structured: Record<string, unknown> | undefined;
-  if (request.structuredOutput && responseText) {
+  if (requiresStructured) {
+    if (!responseText.trim()) {
+      return {
+        success: false,
+        text: responseText,
+        inputTokens,
+        outputTokens,
+        cacheTokens,
+        latencyMs: Date.now() - start,
+        costUsd: reportedCost,
+        provider: "openrouter",
+        modelUsed: actualModel,
+        providerRequestId,
+        zdrEnforced: privacy.requireZdr,
+        taskCode: request.taskCode,
+        error: "INVALID_STRUCTURED_OUTPUT: Empty response body when structured JSON was required",
+      };
+    }
+
+    let parsed: unknown;
+    let parseFailed = false;
     try {
       const cleaned = responseText
         .replace(/^```json\s*/i, "")
         .replace(/^```\s*/i, "")
         .replace(/```\s*$/i, "")
         .trim();
-      structured = JSON.parse(cleaned);
+      parsed = JSON.parse(cleaned);
     } catch {
-      // Attempt to locate outermost JSON object in responseText
       const firstBrace = responseText.indexOf("{");
       const lastBrace = responseText.lastIndexOf("}");
       if (firstBrace !== -1 && lastBrace > firstBrace) {
         try {
-          structured = JSON.parse(responseText.slice(firstBrace, lastBrace + 1));
+          parsed = JSON.parse(responseText.slice(firstBrace, lastBrace + 1));
         } catch {
-          // Leave structured undefined if parsing fails
+          parseFailed = true;
         }
+      } else {
+        parseFailed = true;
       }
     }
+
+    if (parseFailed) {
+      return {
+        success: false,
+        text: responseText,
+        inputTokens,
+        outputTokens,
+        cacheTokens,
+        latencyMs: Date.now() - start,
+        costUsd: reportedCost,
+        provider: "openrouter",
+        modelUsed: actualModel,
+        providerRequestId,
+        zdrEnforced: privacy.requireZdr,
+        taskCode: request.taskCode,
+        error: "INVALID_STRUCTURED_OUTPUT: Model response was not valid JSON",
+      };
+    }
+
+    const validation = validateStructuredPayload(parsed, request.outputSchema);
+    if (!validation.valid) {
+      return {
+        success: false,
+        text: responseText,
+        inputTokens,
+        outputTokens,
+        cacheTokens,
+        latencyMs: Date.now() - start,
+        costUsd: reportedCost,
+        provider: "openrouter",
+        modelUsed: actualModel,
+        providerRequestId,
+        zdrEnforced: privacy.requireZdr,
+        taskCode: request.taskCode,
+        error: `INVALID_STRUCTURED_OUTPUT: ${validation.reason}`,
+      };
+    }
+    structured = validation.data;
   }
 
   return {
@@ -263,6 +411,8 @@ export async function callOpenRouter(
     costUsd: reportedCost,
     provider: "openrouter",
     modelUsed: actualModel,
+    providerRequestId,
+    zdrEnforced: privacy.requireZdr,
     taskCode: request.taskCode,
   };
 }

@@ -1,12 +1,24 @@
 import { GoogleGenAI } from "@google/genai";
+import { SupabaseClient } from "@supabase/supabase-js";
 import { getServerEnv } from "../env.ts";
-import { isLiveSupabaseConfigured } from "../supabase/client.ts";
+import { isLiveSupabaseConfigured, getAdminSupabaseClient } from "../supabase/client.ts";
+import { AiBudgetError, AiBudgetLedger, BudgetReservationHandle, getSharedAiBudgetLedger } from "../omnirouter/budget-ledger.ts";
+import { resolveOpenRouterPrivacyPolicy } from "../omnirouter/openrouter-adapter.ts";
 
 export interface EmbeddingProvenance {
   provider: "openrouter" | "gemini" | "deterministic";
   modelName: string;
   dimension: number;
   isLive: boolean;
+  zdrEnforced?: boolean;
+  costUsd?: number;
+}
+
+export interface EmbeddingContext {
+  organizationId?: string | null;
+  brandId?: string | null;
+  userId?: string | null;
+  requireZdr?: boolean;
 }
 
 export interface EmbeddingProvider {
@@ -15,8 +27,8 @@ export interface EmbeddingProvider {
   modelName?: string;
   dimension: number;
   getProvenance?(): EmbeddingProvenance;
-  generateEmbedding(text: string): Promise<number[]>;
-  generateBatchEmbeddings(texts: string[]): Promise<number[][]>;
+  generateEmbedding(text: string, context?: EmbeddingContext): Promise<number[]>;
+  generateBatchEmbeddings(texts: string[], context?: EmbeddingContext): Promise<number[][]>;
 }
 
 /**
@@ -49,7 +61,7 @@ export function normalizeVectorDimension(raw: number[], targetDimension = 768): 
  * Deterministic semantic vector generator:
  * Produces 768-dimensional normalized unit vectors based on character n-grams,
  * word frequencies, and semantic tokens so that related concepts have high cosine similarity
- * in local demo/test environments.
+ * in local demo/test environments ONLY.
  */
 export class DeterministicEmbeddingProvider implements EmbeddingProvider {
   name = "deterministic-768";
@@ -85,7 +97,6 @@ export class DeterministicEmbeddingProvider implements EmbeddingProvider {
 
     const words = normalized.split(/\W+/).filter(Boolean);
 
-    // 1. Word hash projection
     words.forEach((word, wIdx) => {
       let hash = 0;
       for (let i = 0; i < word.length; i++) {
@@ -101,7 +112,6 @@ export class DeterministicEmbeddingProvider implements EmbeddingProvider {
       vector[idx3] += 0.3 * weight;
     });
 
-    // 2. Character 3-gram projection for morphological similarity
     for (let i = 0; i <= normalized.length - 3; i++) {
       const trigram = normalized.substring(i, i + 3);
       let triHash = 0;
@@ -112,7 +122,6 @@ export class DeterministicEmbeddingProvider implements EmbeddingProvider {
       vector[idx] += 0.15;
     }
 
-    // 3. Normalize vector to unit length (L2 norm)
     let norm = 0;
     for (let i = 0; i < this.dimension; i++) {
       norm += vector[i] * vector[i];
@@ -131,9 +140,14 @@ export class DeterministicEmbeddingProvider implements EmbeddingProvider {
 
 /**
  * OpenRouterEmbeddingProvider
- * Free-first Alpha embedding provider using OpenRouter's /api/v1/embeddings endpoint.
- * Tracks explicit provider/model provenance and NEVER silently substitutes synthetic
- * embeddings when running in live mode.
+ * Primary Alpha embedding provider using OpenRouter's /api/v1/embeddings endpoint.
+ *
+ * INVARIANTS:
+ * - Enforces equivalent persistent concurrency-safe budget reservation &
+ *   reconciliation via AiBudgetLedger BEFORE calling OpenRouter embeddings.
+ * - Explicitly enforces configured ZDR / data_collection privacy directives.
+ * - Records embedding usage events (cost, tokens, model, zdr_enforced).
+ * - NEVER silently substitutes synthetic embeddings or direct Gemini in live Alpha mode.
  */
 export class OpenRouterEmbeddingProvider implements EmbeddingProvider {
   name = "openrouter-embedding";
@@ -142,11 +156,20 @@ export class OpenRouterEmbeddingProvider implements EmbeddingProvider {
   dimension = 768;
   private fallback = new DeterministicEmbeddingProvider(768);
   private lastProvenance: EmbeddingProvenance;
+  private budgetLedger?: AiBudgetLedger;
+  private serviceClient?: SupabaseClient | null;
+  private usageLog: Array<Record<string, unknown>> = [];
 
-  constructor(modelName: string = "openai/text-embedding-3-small", dimension: number = 768) {
+  constructor(
+    modelName: string = "openai/text-embedding-3-small",
+    dimension: number = 768,
+    options?: { budgetLedger?: AiBudgetLedger; serviceClient?: SupabaseClient | null }
+  ) {
     this.modelName = modelName;
     this.dimension = dimension;
     this.fallback = new DeterministicEmbeddingProvider(dimension);
+    this.budgetLedger = options?.budgetLedger;
+    this.serviceClient = options?.serviceClient ?? null;
     this.lastProvenance = {
       provider: "openrouter",
       modelName,
@@ -155,41 +178,91 @@ export class OpenRouterEmbeddingProvider implements EmbeddingProvider {
     };
   }
 
+  public getUsageLog(): Array<Record<string, unknown>> {
+    return [...this.usageLog];
+  }
+
+  private getLedger(): AiBudgetLedger {
+    if (this.budgetLedger) return this.budgetLedger;
+    if (isLiveSupabaseConfigured()) {
+      return getSharedAiBudgetLedger(this.serviceClient ?? getAdminSupabaseClient());
+    }
+    return getSharedAiBudgetLedger(this.serviceClient ?? undefined);
+  }
+
   private isStrictLiveMode(): boolean {
     const env = getServerEnv();
-    return isLiveSupabaseConfigured() && !env.DEMO_MODE && env.NODE_ENV !== "test";
+    return env.NODE_ENV === "production" || (isLiveSupabaseConfigured() && !env.DEMO_MODE && env.NODE_ENV !== "test");
+  }
+
+  private estimateEmbeddingCostUsd(texts: string[]): number {
+    // text-embedding-3-small ~$0.00002 per 1k tokens; reserve conservatively with a $0.0001 floor
+    const totalChars = texts.reduce((sum, t) => sum + (t?.length ?? 0), 0);
+    const estTokens = Math.max(100, Math.ceil(totalChars / 3.5));
+    return Math.max(0.0001, (estTokens / 1000) * 0.00004);
   }
 
   getProvenance(): EmbeddingProvenance {
     const env = getServerEnv();
-    const hasOpenRouterKey = Boolean(env.OPENROUTER_API_KEY && !env.OPENROUTER_API_KEY.includes("placeholder"));
+    const hasOpenRouterKey = Boolean(
+      env.OPENROUTER_API_KEY &&
+        !env.OPENROUTER_API_KEY.includes("placeholder") &&
+        !env.OPENROUTER_API_KEY.includes("your-openrouter")
+    );
     if (!hasOpenRouterKey && !this.isStrictLiveMode()) {
       return this.fallback.getProvenance();
     }
     return this.lastProvenance;
   }
 
-  async generateEmbedding(text: string): Promise<number[]> {
-    const batch = await this.generateBatchEmbeddings([text]);
+  async generateEmbedding(text: string, context?: EmbeddingContext): Promise<number[]> {
+    const batch = await this.generateBatchEmbeddings([text], context);
     return batch[0];
   }
 
-  async generateBatchEmbeddings(texts: string[]): Promise<number[][]> {
+  async generateBatchEmbeddings(texts: string[], context?: EmbeddingContext): Promise<number[][]> {
     if (texts.length === 0) return [];
     const env = getServerEnv();
     const apiKey = env.OPENROUTER_API_KEY;
-    const hasOpenRouterKey = Boolean(apiKey && !apiKey.includes("placeholder"));
+    const hasOpenRouterKey = Boolean(
+      apiKey && !apiKey.includes("placeholder") && !apiKey.includes("your-openrouter")
+    );
 
     if (!hasOpenRouterKey) {
       if (this.isStrictLiveMode()) {
         throw new Error(
-          "Live embedding generation failed: OPENROUTER_API_KEY is required in live mode. Refusing to silently substitute synthetic embeddings."
+          "Live embedding generation failed: OPENROUTER_API_KEY is required in live mode. Refusing to silently substitute synthetic embeddings or direct Gemini."
         );
       }
       this.lastProvenance = this.fallback.getProvenance();
       return this.fallback.generateBatchEmbeddings(texts);
     }
 
+    const privacy = resolveOpenRouterPrivacyPolicy(
+      context?.requireZdr !== undefined ? { privacy: { requireZdr: context.requireZdr } } : undefined
+    );
+    const ledger = this.getLedger();
+    const estimatedCostUsd = this.estimateEmbeddingCostUsd(texts);
+
+    // Pre-flight persistent concurrency-safe budget reservation BEFORE outbound embedding request
+    let reservation: BudgetReservationHandle;
+    try {
+      reservation = await ledger.reserve({
+        organizationId: context?.organizationId ?? null,
+        brandId: context?.brandId ?? null,
+        userId: context?.userId ?? null,
+        taskCode: "embedding",
+        requestType: "embedding",
+        modelId: this.modelName,
+        estimatedCostUsd,
+        zdrEnforced: privacy.requireZdr,
+      });
+    } catch (budgetErr: unknown) {
+      // NEVER bypass budget/ledger blocks by falling back to synthetic vectors!
+      throw budgetErr instanceof Error ? budgetErr : new Error(String(budgetErr));
+    }
+
+    const start = Date.now();
     try {
       const response = await fetch("https://openrouter.ai/api/v1/embeddings", {
         method: "POST",
@@ -203,47 +276,148 @@ export class OpenRouterEmbeddingProvider implements EmbeddingProvider {
           model: this.modelName,
           input: texts,
           dimensions: this.dimension,
+          provider: {
+            data_collection: privacy.dataCollection,
+            ...(privacy.requireZdr ? { zdr: true } : {}),
+          },
         }),
       });
 
       if (!response.ok) {
         const errBody = await response.text().catch(() => "");
-        throw new Error(`OpenRouter embeddings HTTP ${response.status}: ${errBody}`);
+        const isPrivacyRejection = /data policy|zdr|zero data retention|data_collection/i.test(errBody);
+        const errMsg = isPrivacyRejection
+          ? `ZDR_POLICY_UNAVAILABLE (${response.status}): ${errBody}`
+          : `OpenRouter embeddings HTTP ${response.status}: ${errBody}`;
+
+        await ledger.reconcile(reservation, {
+          status: "released",
+          actualCostUsd: 0,
+          errorMessage: errMsg,
+        });
+        this.recordEmbeddingUsage(context, reservation.reservationId, this.modelName, 0, 0, Date.now() - start, false, privacy.requireZdr, errMsg);
+        throw new Error(errMsg);
       }
 
       const json = (await response.json()) as any;
       if (!Array.isArray(json?.data) || json.data.length !== texts.length) {
-        throw new Error("OpenRouter embeddings returned invalid vector array.");
+        const errMsg = "OpenRouter embeddings returned invalid vector array.";
+        await ledger.reconcile(reservation, {
+          status: "released",
+          actualCostUsd: 0,
+          errorMessage: errMsg,
+        });
+        this.recordEmbeddingUsage(context, reservation.reservationId, this.modelName, 0, 0, Date.now() - start, false, privacy.requireZdr, errMsg);
+        throw new Error(errMsg);
       }
+
+      const actualModel = json.model || this.modelName;
+      const inputTokens = Number(json.usage?.prompt_tokens ?? json.usage?.total_tokens ?? 0);
+      const actualCostUsd =
+        typeof json.usage?.cost === "number"
+          ? Math.max(0, json.usage.cost)
+          : inputTokens > 0
+          ? (inputTokens / 1000) * 0.00002
+          : estimatedCostUsd;
+
+      await ledger.reconcile(reservation, {
+        status: "reconciled",
+        actualCostUsd,
+        providerRequestId: json.id,
+      });
+
+      this.recordEmbeddingUsage(
+        context,
+        reservation.reservationId,
+        actualModel,
+        inputTokens,
+        actualCostUsd,
+        Date.now() - start,
+        true,
+        privacy.requireZdr
+      );
 
       this.lastProvenance = {
         provider: "openrouter",
-        modelName: json.model || this.modelName,
+        modelName: actualModel,
         dimension: this.dimension,
         isLive: true,
+        zdrEnforced: privacy.requireZdr,
+        costUsd: actualCostUsd,
       };
 
       return json.data.map((item: any) => normalizeVectorDimension(item.embedding, this.dimension));
     } catch (err: any) {
-      if (this.isStrictLiveMode()) {
+      if (err instanceof AiBudgetError) {
+        throw err;
+      }
+      // Release reservation if still open (e.g. network exception)
+      await ledger
+        .reconcile(reservation, {
+          status: "released",
+          actualCostUsd: 0,
+          errorMessage: err?.message ?? String(err),
+        })
+        .catch(() => {});
+
+      const isPrivacyErr = String(err?.message || "").includes("ZDR_POLICY_UNAVAILABLE");
+      if (this.isStrictLiveMode() || isPrivacyErr) {
         throw new Error(
-          `Live OpenRouter embedding generation failed (${err.message}). Refusing to silently substitute synthetic embeddings in live mode.`
+          `Live OpenRouter embedding generation failed (${err.message}). Refusing to silently substitute synthetic embeddings or direct Gemini.`
         );
       }
       this.lastProvenance = this.fallback.getProvenance();
       return this.fallback.generateBatchEmbeddings(texts);
     }
   }
+
+  private recordEmbeddingUsage(
+    context: EmbeddingContext | undefined,
+    reservationId: string,
+    modelName: string,
+    inputTokens: number,
+    costUsd: number,
+    latencyMs: number,
+    success: boolean,
+    zdrEnforced: boolean,
+    errorMessage?: string
+  ): void {
+    const record = {
+      organization_id: context?.organizationId ?? null,
+      brand_id: context?.brandId ?? null,
+      user_id: context?.userId ?? null,
+      task_code: "embedding",
+      provider: "openrouter",
+      model_name: modelName,
+      budget_reservation_id: reservationId,
+      zdr_enforced: zdrEnforced,
+      input_tokens: inputTokens,
+      output_tokens: 0,
+      cache_tokens: 0,
+      latency_ms: latencyMs,
+      cost_usd: costUsd,
+      success,
+      error_message: errorMessage ?? null,
+      created_at: new Date().toISOString(),
+    };
+    this.usageLog.push(record);
+
+    const client = this.serviceClient ?? (isLiveSupabaseConfigured() ? getAdminSupabaseClient() : null);
+    if (client && context?.organizationId) {
+      void client.from("ai_usage_events").insert(record);
+    }
+  }
 }
 
 /**
- * Google GenAI / Gemini Embedding Provider (gemini-embedding-2)
- * Centralized model configuration with configurable 768 output dimensionality.
- * Fails closed in live mode if neither OpenRouter nor Gemini is configured.
+ * Google GenAI / Gemini Embedding Provider (legacy optional Beta adapter)
+ *
+ * In live Alpha mode, NEVER silently switches to direct Gemini; delegates to
+ * OpenRouterEmbeddingProvider and fails closed if OPENROUTER_API_KEY is absent.
  */
 export class GeminiEmbeddingProvider implements EmbeddingProvider {
   name = "gemini-embedding-2";
-  provider: "gemini" | "openrouter" | "deterministic" = "gemini";
+  provider: "gemini" | "openrouter" | "deterministic" = "openrouter";
   modelName = "gemini-embedding-2";
   dimension = 768;
   private openRouterProvider = new OpenRouterEmbeddingProvider("openai/text-embedding-3-small", 768);
@@ -256,8 +430,8 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
     this.openRouterProvider = new OpenRouterEmbeddingProvider("openai/text-embedding-3-small", dimension);
     this.fallback = new DeterministicEmbeddingProvider(dimension);
     this.lastProvenance = {
-      provider: "gemini",
-      modelName,
+      provider: "openrouter",
+      modelName: "openai/text-embedding-3-small",
       dimension,
       isLive: false,
     };
@@ -265,28 +439,36 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
 
   private isStrictLiveMode(): boolean {
     const env = getServerEnv();
-    return isLiveSupabaseConfigured() && !env.DEMO_MODE && env.NODE_ENV !== "test";
+    return env.NODE_ENV === "production" || (isLiveSupabaseConfigured() && !env.DEMO_MODE && env.NODE_ENV !== "test");
   }
 
   getProvenance(): EmbeddingProvenance {
     return this.lastProvenance;
   }
 
-  async generateEmbedding(text: string): Promise<number[]> {
+  async generateEmbedding(text: string, context?: EmbeddingContext): Promise<number[]> {
     const env = getServerEnv();
-    // Prefer OpenRouter in Alpha when OPENROUTER_API_KEY is configured and GEMINI_API_KEY is absent
-    if (env.OPENROUTER_API_KEY && !env.OPENROUTER_API_KEY.includes("placeholder") && !env.GEMINI_API_KEY) {
-      const vec = await this.openRouterProvider.generateEmbedding(text);
+    const hasOpenRouter = Boolean(
+      env.OPENROUTER_API_KEY &&
+        !env.OPENROUTER_API_KEY.includes("placeholder") &&
+        !env.OPENROUTER_API_KEY.includes("your-openrouter")
+    );
+
+    // Always prefer OpenRouter in Alpha
+    if (hasOpenRouter) {
+      const vec = await this.openRouterProvider.generateEmbedding(text, context);
       this.lastProvenance = this.openRouterProvider.getProvenance();
       return vec;
     }
 
+    // In live Alpha mode, NEVER silently switch to direct Gemini
+    if (this.isStrictLiveMode()) {
+      throw new Error(
+        "Live embedding generation failed: OPENROUTER_API_KEY is required in live Alpha mode. Refusing to silently substitute synthetic embeddings or direct Gemini."
+      );
+    }
+
     if (!env.GEMINI_API_KEY || env.GEMINI_API_KEY.includes("placeholder")) {
-      if (this.isStrictLiveMode()) {
-        throw new Error(
-          "Live embedding generation failed: No live embedding provider (OPENROUTER_API_KEY) configured. Refusing to silently substitute synthetic embeddings."
-        );
-      }
       this.lastProvenance = this.fallback.getProvenance();
       return this.fallback.generateEmbedding(text);
     }
@@ -297,8 +479,8 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
         model: this.modelName,
         contents: text,
         config: {
-          outputDimensionality: this.dimension
-        }
+          outputDimensionality: this.dimension,
+        },
       });
 
       const resAny = response as any;
@@ -320,30 +502,32 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
         };
         return resAny.embeddings[0].values;
       }
-      if (this.isStrictLiveMode()) {
-        throw new Error("Live embedding response did not contain vector values.");
-      }
       this.lastProvenance = this.fallback.getProvenance();
       return this.fallback.generateEmbedding(text);
-    } catch (err: any) {
-      if (this.isStrictLiveMode()) {
-        throw new Error(
-          `Live embedding generation failed (${err.message}). Refusing to silently substitute synthetic embeddings in live mode.`
-        );
-      }
+    } catch {
       this.lastProvenance = this.fallback.getProvenance();
       return this.fallback.generateEmbedding(text);
     }
   }
 
-  async generateBatchEmbeddings(texts: string[]): Promise<number[][]> {
+  async generateBatchEmbeddings(texts: string[], context?: EmbeddingContext): Promise<number[][]> {
     const env = getServerEnv();
-    if (env.OPENROUTER_API_KEY && !env.OPENROUTER_API_KEY.includes("placeholder") && !env.GEMINI_API_KEY) {
-      const vecs = await this.openRouterProvider.generateBatchEmbeddings(texts);
+    const hasOpenRouter = Boolean(
+      env.OPENROUTER_API_KEY &&
+        !env.OPENROUTER_API_KEY.includes("placeholder") &&
+        !env.OPENROUTER_API_KEY.includes("your-openrouter")
+    );
+    if (hasOpenRouter) {
+      const vecs = await this.openRouterProvider.generateBatchEmbeddings(texts, context);
       this.lastProvenance = this.openRouterProvider.getProvenance();
       return vecs;
     }
-    return Promise.all(texts.map((t) => this.generateEmbedding(t)));
+    if (this.isStrictLiveMode()) {
+      throw new Error(
+        "Live embedding generation failed: OPENROUTER_API_KEY is required in live Alpha mode. Refusing to silently substitute synthetic embeddings or direct Gemini."
+      );
+    }
+    return Promise.all(texts.map((t) => this.generateEmbedding(t, context)));
   }
 }
 
@@ -367,5 +551,5 @@ export function cosineSimilarity(a: number[], b: number[]): number {
   return Math.max(-1, Math.min(1, dotProduct / denominator));
 }
 
-// Export singleton default embedding service
-export const defaultEmbeddingProvider: EmbeddingProvider = new GeminiEmbeddingProvider();
+// Export singleton default embedding service — OpenRouter is the required Alpha provider
+export const defaultEmbeddingProvider: EmbeddingProvider = new OpenRouterEmbeddingProvider();

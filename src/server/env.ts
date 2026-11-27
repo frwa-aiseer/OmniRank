@@ -44,6 +44,34 @@ const serverEnvSchema = z.object({
   INNGEST_SIGNING_KEY: z.string().optional(),
   OPENROUTER_API_KEY: z.string().optional().transform(sanitizeApiKey),
   OPENROUTER_ALPHA_BUDGET_USD: z.coerce.number().optional().default(5),
+  OPENROUTER_MAX_REQUEST_COST_USD: z.coerce.number().optional().default(0.25),
+  OPENROUTER_ALLOW_PAID_FALLBACK: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform((val) => {
+      if (val === undefined) return false;
+      if (typeof val === "boolean") return val;
+      const lower = val.toLowerCase().trim();
+      return lower === "true" || lower === "1";
+    }),
+  OPENROUTER_REQUIRE_ZDR: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform((val) => {
+      if (val === undefined) return true;
+      if (typeof val === "boolean") return val;
+      const lower = val.toLowerCase().trim();
+      return !(lower === "false" || lower === "0");
+    }),
+  ALLOW_LOCAL_WORDPRESS_TEST: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform((val) => {
+      if (val === undefined) return false;
+      if (typeof val === "boolean") return val;
+      const lower = val.toLowerCase().trim();
+      return lower === "true" || lower === "1";
+    }),
   GEMINI_API_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
   ANTHROPIC_API_KEY: z.string().optional(),
@@ -71,7 +99,9 @@ export function getServerEnv() {
   return {
     ...parsed,
     SUPABASE_SECRET_KEY: parsed.SUPABASE_SECRET_KEY || parsed.SUPABASE_SERVICE_ROLE_KEY,
-    // Demo mode is STRICTLY disabled in production
+    // Demo mode and local WordPress test loopback are STRICTLY disabled in production
     DEMO_MODE: isProduction ? false : (parsed.DEMO_MODE ?? true),
+    ALLOW_LOCAL_WORDPRESS_TEST: isProduction ? false : Boolean(parsed.ALLOW_LOCAL_WORDPRESS_TEST),
   };
 }
+

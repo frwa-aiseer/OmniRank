@@ -1,46 +1,47 @@
-# OmniRank Alpha Consolidated Recovery & Gap Summary (`OR-R01`)
+# OmniRank Alpha Consolidated Recovery & Acceptance Gap Summary (`OR-R01-ACCEPTANCE`)
 
 ## 1. Executive Summary
 
-All audit items identified in `OR-R01` across CI lockfile synchronization, Free-First Storage & Embeddings, `OR-P07` Research Engine, `OR-P08` OmniRouter & Content Generation, `OR-P09` Quality Audits & Version Approval Gate, and `OR-P10` WordPress Publishing have been resolved and verified against a real PostgreSQL 17 database (`omnirank_test`) with all 18 migrations applied cleanly.
+All code, forward migration (`20261128000018_or_r01_acceptance_hardening.sql`), CI database infrastructure, and automated behavioral/security test requirements for `OR-R01-ACCEPTANCE` have been implemented while preserving all existing working subsystems (BlockNote editor, Content Opportunities Kanban UI, Research Engine, OpenRouter, Quality Audits, and WordPress Publishing).
+
+Because this sandbox environment does not have live external credentials (`OPENROUTER_API_KEY`, hosted Supabase keys, GSC/GA4 OAuth, Stripe Sandbox keys), `psql`, or git remote push configured, **live external checks and GitHub Actions execution remain explicitly marked pending** in `docs/alpha-requirements-matrix.json` until executed in CI and against live credentials.
 
 ---
 
-## 2. Reconciled Gaps & Closure Matrix
+## 2. Hardened Acceptance Pillars
 
-### A. CI & Lockfile Synchronization
-- **Defect**: Commit `454d951` modified `bun.lock` without retaining `@blocknote/*` and `@mantine/*` workspace entries required by `package.json` and `ArticleEditorView.tsx`, causing `bun install --frozen-lockfile` to fail in GitHub CI.
-- **Resolution**: Reconciled `bun.lock` with `package.json` while preserving all BlockNote dependencies and today's Kanban UI (`OpportunitiesView.tsx`, `CreateDraftModal.tsx`, `DraftCard.tsx`, `DraftDetailDrawer.tsx`, `src/lib/opportunities/kanban.ts`). Verified `bun install --frozen-lockfile` exits `0` with no changes.
+### 1. CI Database Infrastructure (`.github/workflows/ci.yml`, `scripts/ci-bootstrap-postgres.sql`, `scripts/ci-init-test-db.mjs`)
+- Provisioned a `pgvector/pgvector:pg17` service container in GitHub Actions with health checks and `postgresql-client`.
+- Created reproducible `scripts/ci-bootstrap-postgres.sql` (extensions `uuid-ossp`, `pgcrypto`, `vector`; Supabase-compatible `anon`/`authenticated`/`service_role` roles; `auth` schema/tables/`uid()`/`role()`/`jwt()`; `storage` schema/tables/`foldername()`).
+- Created `scripts/ci-init-test-db.mjs` to recreate `omnirank_test`, apply the bootstrap SQL, and replay all ordered migrations (`supabase/migrations/*.sql`) with `ON_ERROR_STOP=1`.
+- Preserved all real PostgreSQL SQL tests without skipping or weakening them and expanded them to assert migration `00018` privileges, role bypass rejections, budget RPCs, and atomic publishing job claims.
 
-### B. Free-First Architecture (Storage & Embeddings)
-- **Defect**: `src/server/storage/r2.ts` only supported Cloudflare R2 or local memory; `src/server/brand-brain/embeddings.ts` called `@google/genai` directly and silently substituted deterministic embeddings on failure.
-- **Resolution**:
-  - Added `SupabaseStorageAdapter` and `validateTenantStorageKey` in `src/server/storage/r2.ts`, making Supabase Storage (`live_supabase_storage`) the primary live Alpha storage adapter when R2 credentials are not configured, with strict `tenants/{orgId}/brands/{brandId}/...` path isolation and signed download URLs.
-  - Added `OpenRouterEmbeddingProvider` in `src/server/brand-brain/embeddings.ts` with explicit provider/model provenance (`embeddingProvider`, `embeddingModel`, `embeddingDimension`, `embeddingIsLive` stored on chunk metadata) and fail-closed enforcement in strict live mode so synthetic vectors are never silently substituted.
+### 2. OpenRouter Budget, Structured Validation, ZDR Privacy & Embeddings
+- Added `public.ai_budget_reservations` and advisory-locked `reserve_ai_budget` / `reconcile_ai_budget` RPCs (`service_role` only) in migration `00018`.
+- Added shared `src/server/omnirouter/budget-ledger.ts` used by both `OmniRouter` and `OpenRouterEmbeddingProvider` to enforce concurrency-safe pre-flight reservations, post-call reconciliation against actual provider spend, and fail-closed behavior whenever budget/ledger data is unavailable.
+- Configured free OpenRouter routes by default (`openrouter/free` -> `meta-llama/llama-3.3-70b-instruct:free`); bounded paid fallback requires explicit opt-in (`allowPaidFallback: true`).
+- Enforced strict ZDR (`provider: { data_collection: "deny", zdr: true }`) on every OpenRouter chat and embedding call without silent bypass (`ZDR_POLICY_UNAVAILABLE`).
+- Hardened `openrouter-adapter.ts` to reject malformed or schema-invalid structured outputs (`INVALID_STRUCTURED_OUTPUT`) so OmniRouter logs the failed attempt and triggers controlled fallback.
+- Made `OpenRouterEmbeddingProvider` the default Alpha embedding provider and prohibited silent fallback to direct Gemini in live Alpha mode for both chat and embeddings.
 
-### C. `OR-P07` Closure (Research Engine)
-- **Defect**: `src/server/routes/research.ts` trusted client-supplied `req.body.orgId` without verifying it against the brand's actual organization and lacked role guards on mutation routes; `review_research_finding` allowed marking findings `supported` with empty `source_references`.
-- **Resolution**:
-  - Enforced organization resolution against `tenancyRepo.resolveBrandOrganizationAsync(brandId)` and rejected cross-tenant `orgId` mismatches with `403`.
-  - Enforced role boundaries across all Research mutation endpoints (`viewer` read-only; `writer` cannot review findings, approve/reject briefs, or alter question `originType`/`originReference`; `reviewer` can review findings and transition briefs `draft -> review` or `review -> review`, but cannot revert `review -> draft`, cannot `approve`/`reject`, and cannot modify finalized briefs).
-  - Hardened `public.review_research_finding` in migration `00017` to require `jsonb_array_length(source_references) > 0` for `supported` and `partially_supported` findings.
+### 3. Trusted Quality Audits (`brand_audits`, `evidence_audits`, `approve_article_version`)
+- Revoked direct `INSERT` on `brand_audits` and `evidence_audits` from `PUBLIC`, `anon`, and `authenticated` in migration `00018`.
+- Added `audit_source` (`server_trusted` | `legacy_client`), `executed_by`, and `evidence_audits.verified_claim_ids`.
+- Added narrow role-checked `service_role` RPCs (`record_trusted_brand_audit`, `record_trusted_evidence_audit`) invoked exclusively by Express routes after verifying caller JWT, server-derived `organizationId`, and brand role.
+- Tightened `approve_article_version` to fail closed unless exact-version `server_trusted` Brand and Evidence audits exist with zero blocking policy violations and zero unsupported claims.
 
-### D. `OR-P08` Closure (OmniRouter & Content Generation)
-- **Defect**: OmniRouter only implemented `gemini-adapter.ts` without an OpenRouter adapter, $5 budget enforcement, or failed-attempt logging; `generate-from-brief` did not enforce caller role before billable calls or validate/persist full `ArticleEnvelope` documents.
-- **Resolution**:
-  - Implemented `src/server/omnirouter/openrouter-adapter.ts` (`callOpenRouter`, `checkOpenRouterCredits`) and updated `src/server/omnirouter/router.ts` to prefer free OpenRouter models, fall back to a secondary OpenRouter model, enforce `OPENROUTER_ALPHA_BUDGET_USD=5`, and record every attempt (including failed primary and fallback attempts) in `ai_task_runs` and `ai_usage_events`.
-  - Updated `src/server/generation/content-generator.ts` and `src/server/routes/article.ts` to authorize roles (`writer`, `strategist`, Org Admin) and derive `organizationId` before billable AI calls, validate full canonical `ArticleEnvelope` JSON, reject fabricated or cross-brand `sourceRefs`/`evidenceRefs`, persist generated working documents + milestone versions, and preserve unaffected blocks byte-for-byte during single-block rewrite.
+### 4. WordPress Publishing Integrity & SSRF Protection
+- Removed all mock-accommodating `try/catch` and optional-method authorization skips from `PublishingService`; every DB read (`articles`, `article_versions`, `integrations`, `approval_requirements`, `brand_audits`, `evidence_audits`, `protected_credentials`) fails closed on missing rows or DB errors.
+- Added atomic DB-authoritative `claim_publishing_job`, `complete_publishing_job`, and `fail_publishing_job` RPCs in migration `00018` with PostgreSQL advisory locking (`pg_advisory_xact_lock(hashtext(p_idempotency_key))`), eliminating cross-process duplicate publication and checking every write result.
+- Classified ambiguous remote network/5xx errors as `ambiguous` and enforced strict slug-based remote reconciliation on retry so retries update existing posts instead of creating duplicates.
+- Added `src/server/publishing/endpoint-security.ts` enforcing HTTPS for public hosts, blocking private/RFC1918/loopback/metadata/CGNAT/IPv6-ULA ranges and DNS rebinding, using `redirect: "manual"` to reject unsafe/cross-origin redirects, and permitting local WordPress loopback only in explicit test environments (`ALLOW_LOCAL_WORDPRESS_TEST=true` / non-production test mode).
 
-### E. `OR-P09` Closure (Quality Audits & Immutable Version Approval)
-- **Defect**: `src/server/quality/audits.ts` queried nonexistent `articles.target_keyword`/`meta_description` and `brand_terminology.is_preferred`/`notes`, read `content.blocks` instead of `content.document.blocks`, audited working documents instead of the exact `version_id`, and automatically passed all `blocking` brand policies.
-- **Resolution**:
-  - Rewrote `src/server/quality/audits.ts` to query only real schema columns (`articles.seo`, `articles.metadata`, `brand_terminology.type/term/replacement/reason/case_sensitive/status`), read `content.document.blocks`, load the exact immutable `article_versions` snapshot when `versionId` is provided, and deterministically evaluate active `blocking` policies and `evidence_claims` (`runEvidenceAudit`, `generateInternalLinkSuggestions`).
-  - Added database triggers and RPC hardening in migration `00017` (`fn_enforce_audit_immutability_and_tenancy`, `fn_check_content_review_invariants`, `fn_invalidate_approval_on_working_doc_edit`, `fn_enforce_article_approval_gate`, and updated `approve_article_version` / `review_article`) so audits are append-only, direct status updates cannot bypass version approval, separation of duties is enforced, and post-approval edits automatically clear `approved_version_id` and reset status to `drafting`.
+---
 
-### F. `OR-P10` Closure (WordPress Publishing)
-- **Defect**: `WordPressClient` returned automatic mock success for `mock.local` / `example.com`; `protected_credentials` stored plaintext passwords and granted `SELECT` to `authenticated`; `publishArticle` did not verify `approved_version_id` or reserve `publishing_jobs` before external HTTP calls.
-- **Resolution**:
-  - Removed automatic fake-domain mock success from `WordPressClient` and added `uploadMedia`, `findPostBySlug`, and `date_gmt` future scheduling.
-  - Added AES-256-GCM encryption at rest (`encryptCredentialSecret` / `decryptCredentialSecret`) in `PublishingService`, revoked all direct access on `public.protected_credentials` from `PUBLIC, anon, authenticated` in migration `00017`, and exposed only masked metadata via `get_integration_credential_metadata`.
-  - Enforced role authorization, exact `approved_version_id` and blocking quality-gate verification, pre-flight `publishing_jobs` reservation (`status = 'in_progress'`), and slug-based recovery on retry.
-  - Wired WordPress connection, connection test, and draft/live/scheduled publishing controls in `ArticleEditorView.tsx`.
+## 3. Pending Live External Checks & Next Phases
+
+Before marking `OR-R01` `PASS` and automatically continuing to `OR-P11` (GSC & GA4), `OR-P12` (Supabase Queues/Cron & Stripe Sandbox), and `OR-P13` (Full Alpha Acceptance):
+1. Push to GitHub and confirm the `OmniRank CI` workflow passes on `ubuntu-latest` with `pgvector/pgvector:pg17` executing all SQL tests in `omnirank_test`.
+2. Provide authorized hosted Supabase access and deploy migrations `00001..00018`, then verify private Supabase Storage isolation live.
+3. Provide `OPENROUTER_API_KEY` to verify minimal live OpenRouter spend within the existing $5 credit cap.
+4. Execute the authenticated browser journey (Brand Brain -> Opportunity -> Research -> Brief -> OpenRouter -> Quality -> Approval -> WordPress).

@@ -10,9 +10,35 @@ jobs:
   validate:
     name: Lint, Test & Build
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: omnirank_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: omnirank_ci_password
+      PGDATABASE: omnirank_test
+      ALLOW_LOCAL_WORDPRESS_TEST: "true"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install PostgreSQL Client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -22,13 +48,17 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
 
+      - name: Initialize isolated omnirank_test DB from migrations
+        run: node scripts/ci-init-test-db.mjs
+
       - name: Run TypeScript Lint / Typecheck
         run: bun run lint
 
-      - name: Run Unit & Tenancy Tests
+      - name: Run Unit, Tenancy & Real PostgreSQL Integration Tests
         run: bun run test
 
       - name: Production Build
         run: bun run build
         env:
           NODE_ENV: production
+

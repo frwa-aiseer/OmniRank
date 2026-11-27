@@ -1,0 +1,96 @@
+name: Database Integration Tests (pgvector)
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "supabase/migrations/**"
+      - "scripts/ci-bootstrap-postgres.sql"
+      - "scripts/ci-init-test-db.mjs"
+      - "src/server/**"
+      - "src/tests/**"
+      - ".github/workflows/db-integration.yml"
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "supabase/migrations/**"
+      - "scripts/ci-bootstrap-postgres.sql"
+      - "scripts/ci-init-test-db.mjs"
+      - "src/server/**"
+      - "src/tests/**"
+      - ".github/workflows/db-integration.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: db-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres-pgvector-integration:
+    name: PostgreSQL + pgvector Migrations & DB Integration Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: omnirank_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: omnirank_ci_password
+      PGDATABASE: omnirank_test
+      TEST_DATABASE_URL: postgresql://postgres:omnirank_ci_password@127.0.0.1:5432/omnirank_test
+      ALLOW_LOCAL_WORDPRESS_TEST: "true"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client (psql)
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Wait for PostgreSQL service readiness
+        run: |
+          until pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d postgres; do
+            echo "Waiting for PostgreSQL..."
+            sleep 2
+          done
+
+      - name: Provision omnirank_test and execute all SQL migrations
+        run: node scripts/ci-init-test-db.mjs
+
+      - name: Verify pgvector extension and migrated schema
+        run: |
+          psql -v ON_ERROR_STOP=1 -X -c "SELECT extname, extversion FROM pg_extension WHERE extname IN ('vector', 'pgcrypto', 'uuid-ossp') ORDER BY extname;"
+          psql -v ON_ERROR_STOP=1 -X -c "SELECT COUNT(*) AS public_tables_with_rls FROM pg_tables WHERE schemaname = 'public' AND rowsecurity = true;"
+
+      - name: Run core database-level integration tests
+        run: >-
+          bun x vitest run
+          src/tests/or_r01_consolidated_recovery.test.ts
+          src/tests/or_r01_acceptance_hardening.test.ts
+          src/tests/tenancy_rls.test.ts
+          src/tests/article_review_auth.test.ts
+          src/tests/deployment_readiness_g04e.test.ts
+          src/tests/deployment_readiness_g04f.test.ts
+          src/tests/deployment_readiness_g04g.test.ts

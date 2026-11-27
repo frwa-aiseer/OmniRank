@@ -1,18 +1,13 @@
 /**
- * OR-P08 — OmniRouter
+ * OR-P08 / OR-R01 — OmniRouter
  *
  * Provider-neutral AI abstraction layer. Applications request task codes
- * and quality/cost constraints; OmniRouter selects the model, calls the
- * provider (OpenRouter as the required live Alpha adapter), enforces the
- * $5 cumulative paid Alpha budget, records every attempt (including
- * primary failures and fallback calls) in ai_task_runs and ai_usage_events,
- * and returns structured or text output.
- *
- * RULES:
- * - App code never imports provider adapters directly.
- * - App code never references model IDs, provider names, or API keys.
- * - Cost tracking uses service-role Supabase client (never user-scoped).
- * - All provider-specific logic stays inside adapters.
+ * and quality/cost/privacy constraints; OmniRouter selects compatible free
+ * OpenRouter routes by default, restricts paid fallback to explicitly authorized
+ * bounded calls, enforces concurrency-safe persistent budget reservations via
+ * AiBudgetLedger, enforces ZDR privacy without silent bypass, rejects invalid
+ * structured outputs with controlled fallback, and NEVER silently switches to
+ * direct Gemini in live Alpha mode.
  */
 
 import { SupabaseClient } from "@supabase/supabase-js";
@@ -23,9 +18,16 @@ import type {
   QualityTier,
   AiTaskCode,
 } from "../../types/omnirouter.ts";
-import { callOpenRouter, checkOpenRouterCredits, isOpenRouterConfigured } from "./openrouter-adapter.ts";
+import {
+  callOpenRouter,
+  checkOpenRouterCredits,
+  isOpenRouterConfigured,
+  resolveOpenRouterPrivacyPolicy,
+} from "./openrouter-adapter.ts";
 import { callGemini } from "./gemini-adapter.ts";
+import { AiBudgetError, AiBudgetLedger, BudgetReservationHandle } from "./budget-ledger.ts";
 import { getServerEnv } from "../env.ts";
+import { isLiveSupabaseConfigured } from "../supabase/client.ts";
 
 // ---------------------------------------------------------------------------
 // Task code normalization (supports both lowercase and uppercase canonical codes)
@@ -41,73 +43,39 @@ export function normalizeTaskCode(taskCode: AiTaskCode | string): string {
   return aliasMap[raw] || raw;
 }
 
-// ---------------------------------------------------------------------------
-// OpenRouter Free-First Routing Table (primary free model -> secondary OpenRouter fallback)
-// ---------------------------------------------------------------------------
-export const OPENROUTER_ROUTING: Record<string, Record<QualityTier, { primary: string; fallback: string }>> = {
-  brand_extraction: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  classification: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  keyword_clustering: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  research_synthesis: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  content_brief: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  article_draft: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  block_rewrite: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  fact_check: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  seo_audit: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  geo_audit: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  brand_audit: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
-  evidence_check: {
-    economy: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    balanced: { primary: "openrouter/free", fallback: "openrouter/auto" },
-    quality: { primary: "openrouter/free", fallback: "openrouter/auto" },
-  },
+export interface OpenRouterRouteEntry {
+  primary: string;
+  freeFallback: string;
+  paidFallback: string;
+}
+
+const DEFAULT_FREE_ROUTE: OpenRouterRouteEntry = {
+  primary: "openrouter/free",
+  freeFallback: "meta-llama/llama-3.3-70b-instruct:free",
+  paidFallback: "google/gemini-2.0-flash-001",
 };
 
-// Legacy static routing table kept for Gemini adapter fallback compatibility
+// ---------------------------------------------------------------------------
+// OpenRouter Free-First Routing Table
+// Primary & default fallback are ALWAYS free routes.
+// `paidFallback` is strictly opt-in (requires explicit allowPaidFallback) and bounded.
+// ---------------------------------------------------------------------------
+export const OPENROUTER_ROUTING: Record<string, Record<QualityTier, OpenRouterRouteEntry>> = {
+  brand_extraction:   { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
+  classification:     { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
+  keyword_clustering: { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
+  research_synthesis: { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
+  content_brief:      { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
+  article_draft:      { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
+  block_rewrite:      { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
+  fact_check:         { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
+  seo_audit:          { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
+  geo_audit:          { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
+  brand_audit:        { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
+  evidence_check:     { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
+};
+
+// Legacy static routing table ONLY for isolated non-live unit tests
 const STATIC_ROUTING: Record<string, Record<QualityTier, string>> = {
   brand_extraction:   { economy: "gemini-2.0-flash-lite", balanced: "gemini-2.0-flash", quality: "gemini-2.5-flash" },
   classification:     { economy: "gemini-2.0-flash-lite", balanced: "gemini-2.0-flash-lite", quality: "gemini-2.0-flash" },
@@ -123,18 +91,25 @@ const STATIC_ROUTING: Record<string, Record<QualityTier, string>> = {
   evidence_check:     { economy: "gemini-2.0-flash",      balanced: "gemini-2.5-flash", quality: "gemini-2.5-pro" },
 };
 
+export function isFreeOpenRouterModel(modelId: string): boolean {
+  return modelId === "openrouter/free" || modelId.endsWith(":free");
+}
+
 // ---------------------------------------------------------------------------
 // OmniRouter class
 // ---------------------------------------------------------------------------
 export class OmniRouter {
-  private cumulativePaidSpendUsd = 0;
+  private budgetLedger: AiBudgetLedger;
   private inMemoryUsageEvents: Array<Record<string, unknown>> = [];
   private inMemoryTaskRuns: Array<Record<string, unknown>> = [];
 
   constructor(
-    /** Service-role client for cost event inserts. Never used for user data. */
-    private serviceClient: SupabaseClient
-  ) {}
+    /** Service-role client for cost event inserts and budget RPCs. Never used for user data. */
+    private serviceClient: SupabaseClient,
+    budgetLedger?: AiBudgetLedger
+  ) {
+    this.budgetLedger = budgetLedger ?? new AiBudgetLedger(serviceClient);
+  }
 
   public getInMemoryUsageEvents(): Array<Record<string, unknown>> {
     return [...this.inMemoryUsageEvents];
@@ -145,61 +120,44 @@ export class OmniRouter {
   }
 
   public getCumulativePaidSpendUsd(): number {
-    return this.cumulativePaidSpendUsd;
+    return this.budgetLedger.getInMemorySpentUsd();
   }
 
   public addSimulatedSpendForTest(amountUsd: number): void {
-    this.cumulativePaidSpendUsd += Math.max(0, amountUsd);
+    this.budgetLedger.addSimulatedSpendForTest(amountUsd);
   }
 
   public resetSpendForTest(): void {
-    this.cumulativePaidSpendUsd = 0;
+    this.budgetLedger.resetForTest();
     this.inMemoryUsageEvents = [];
     this.inMemoryTaskRuns = [];
   }
 
   /**
-   * Queries cumulative paid spend from DB + in-memory tracker and verifies against
-   * OPENROUTER_ALPHA_BUDGET_USD (default $5.00).
+   * Queries cumulative paid spend + active reservations from persistent ledger.
+   * Fails closed if budget/ledger data is unavailable.
    */
   public async getRemainingAlphaBudgetUsd(): Promise<{
     budgetUsd: number;
     spentUsd: number;
+    reservedUsd: number;
     remainingUsd: number;
     exceeded: boolean;
   }> {
-    const env = getServerEnv();
-    const budgetUsd = Number(env.OPENROUTER_ALPHA_BUDGET_USD ?? 5);
-    let dbSpent = 0;
-
-    try {
-      const fromFn = (this.serviceClient as any)?.from;
-      if (typeof fromFn === "function") {
-        const query = this.serviceClient.from("ai_usage_events").select("cost_usd");
-        if (query && typeof (query as any).then === "function") {
-          const { data } = await (query as any);
-          if (Array.isArray(data)) {
-            dbSpent = data.reduce((sum: number, row: any) => sum + Number(row?.cost_usd ?? 0), 0);
-          }
-        }
-      }
-    } catch {
-      // Fallback to in-memory spend tracking if DB query is unavailable in unit tests
-    }
-
-    const spentUsd = Math.max(this.cumulativePaidSpendUsd, dbSpent);
-    const remainingUsd = Math.max(0, budgetUsd - spentUsd);
+    const status = await this.budgetLedger.getBudgetStatus();
     return {
-      budgetUsd,
-      spentUsd,
-      remainingUsd,
-      exceeded: spentUsd >= budgetUsd,
+      budgetUsd: status.budgetUsd,
+      spentUsd: status.spentUsd,
+      reservedUsd: status.reservedUsd,
+      remainingUsd: status.remainingUsd,
+      exceeded: status.exceeded,
     };
   }
 
   public async checkBudgetAndCredits(): Promise<{
     budgetUsd: number;
     spentUsd: number;
+    reservedUsd: number;
     remainingUsd: number;
     exceeded: boolean;
     openRouterCredits?: Awaited<ReturnType<typeof checkOpenRouterCredits>>;
@@ -210,11 +168,12 @@ export class OmniRouter {
     }
     try {
       const credits = await checkOpenRouterCredits();
-      const totalSpent = Math.max(budget.spentUsd, credits.usageUsd);
+      const totalSpent = Math.max(budget.spentUsd + budget.reservedUsd, credits.usageUsd);
       const remaining = Math.max(0, budget.budgetUsd - totalSpent);
       return {
         budgetUsd: budget.budgetUsd,
         spentUsd: totalSpent,
+        reservedUsd: budget.reservedUsd,
         remainingUsd: remaining,
         exceeded:
           totalSpent >= budget.budgetUsd ||
@@ -226,15 +185,57 @@ export class OmniRouter {
     }
   }
 
+  public isLiveAlphaMode(): boolean {
+    const env = getServerEnv();
+    return env.NODE_ENV === "production" || (isLiveSupabaseConfigured() && !env.DEMO_MODE);
+  }
+
+  private estimatePreFlightCost(modelId: string, request: RouterRequest): number {
+    if (isFreeOpenRouterModel(modelId)) return 0;
+    const approxInputTokens = Math.max(
+      250,
+      Math.ceil(((request.systemPrompt?.length ?? 0) + (request.userPrompt?.length ?? 0)) / 3.5)
+    );
+    const approxMaxOutputTokens = 4096;
+    return Math.max(0.0005, this.estimateCost(modelId, approxInputTokens, approxMaxOutputTokens));
+  }
+
   async route(request: RouterRequest): Promise<RouterResponse> {
+    const env = getServerEnv();
     const quality: QualityTier = request.quality ?? "balanced";
     const normalizedTask = normalizeTaskCode(request.taskCode);
     const timeoutMs = request.timeoutMs ?? 30000;
     const taskRunId = crypto.randomUUID();
+    const privacy = resolveOpenRouterPrivacyPolicy(request);
     const attempts: RouterAttemptRecord[] = [];
 
-    // 1. Check cumulative paid Alpha budget ($5 max) before executing billable calls
-    const budgetStatus = await this.getRemainingAlphaBudgetUsd();
+    // 1. Fail closed if budget ledger itself is unavailable OR already exhausted
+    let budgetStatus: Awaited<ReturnType<OmniRouter["getRemainingAlphaBudgetUsd"]>>;
+    try {
+      budgetStatus = await this.getRemainingAlphaBudgetUsd();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const ledgerFailRes: RouterResponse = {
+        success: false,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheTokens: 0,
+        latencyMs: 0,
+        costUsd: 0,
+        provider: "openrouter",
+        modelUsed: "budget-gate",
+        taskCode: request.taskCode,
+        taskRunId,
+        zdrEnforced: privacy.requireZdr,
+        attempts: [],
+        error: msg.includes("BUDGET_LEDGER_UNAVAILABLE")
+          ? msg
+          : `BUDGET_LEDGER_UNAVAILABLE: ${msg}`,
+      };
+      await this.recordTaskRun(request, taskRunId, "openrouter", "budget-gate", false, "budget_blocked", ledgerFailRes).catch(() => {});
+      return ledgerFailRes;
+    }
+
     if (budgetStatus.exceeded) {
       const budgetErr: RouterResponse = {
         success: false,
@@ -247,122 +248,243 @@ export class OmniRouter {
         modelUsed: "budget-gate",
         taskCode: request.taskCode,
         taskRunId,
+        zdrEnforced: privacy.requireZdr,
         attempts: [],
-        error: `BUDGET_EXCEEDED: Cumulative paid Alpha AI spend ($${budgetStatus.spentUsd.toFixed(4)}) has reached OPENROUTER_ALPHA_BUDGET_USD ($${budgetStatus.budgetUsd.toFixed(2)}).`,
+        error: `BUDGET_EXCEEDED: Committed Alpha AI spend ($${(budgetStatus.spentUsd + budgetStatus.reservedUsd).toFixed(4)}) has reached OPENROUTER_ALPHA_BUDGET_USD ($${budgetStatus.budgetUsd.toFixed(2)}).`,
       };
-      await this.recordTaskRun(request, taskRunId, "openrouter", "budget-gate", false, "failed", budgetErr).catch(() => {});
+      await this.recordTaskRun(request, taskRunId, "openrouter", "budget-gate", false, "budget_blocked", budgetErr).catch(() => {});
       return budgetErr;
     }
 
     const useOpenRouter = isOpenRouterConfigured();
 
     if (useOpenRouter) {
-      const routeConfig = OPENROUTER_ROUTING[normalizedTask]?.[quality] ?? {
-        primary: "google/gemini-2.0-flash-exp:free",
-        fallback: "meta-llama/llama-3.3-70b-instruct:free",
-      };
+      const routeConfig = OPENROUTER_ROUTING[normalizedTask]?.[quality] ?? DEFAULT_FREE_ROUTE;
+      const allowPaidFallback =
+        request.allowPaidFallback !== undefined
+          ? Boolean(request.allowPaidFallback)
+          : Boolean(env.OPENROUTER_ALLOW_PAID_FALLBACK);
 
-      // Primary OpenRouter call (prefers compatible free model)
-      const primaryModel = routeConfig.primary;
-      const primaryRes = await callOpenRouter(primaryModel, request, timeoutMs);
-      const primaryCost =
-        typeof primaryRes.costUsd === "number"
-          ? primaryRes.costUsd
-          : this.estimateCost(primaryModel, primaryRes.inputTokens, primaryRes.outputTokens);
+      // Build ordered candidate chain:
+      //   1. primary free model
+      //   2. secondary free fallback model (distinct)
+      //   3. bounded paid fallback ONLY when explicitly authorized
+      const candidateModels: Array<{ modelId: string; isFallback: boolean; isPaid: boolean }> = [
+        { modelId: routeConfig.primary, isFallback: false, isPaid: !isFreeOpenRouterModel(routeConfig.primary) },
+      ];
+      if (routeConfig.freeFallback && routeConfig.freeFallback !== routeConfig.primary) {
+        candidateModels.push({
+          modelId: routeConfig.freeFallback,
+          isFallback: true,
+          isPaid: !isFreeOpenRouterModel(routeConfig.freeFallback),
+        });
+      }
+      if (allowPaidFallback && routeConfig.paidFallback && !candidateModels.some((c) => c.modelId === routeConfig.paidFallback)) {
+        candidateModels.push({
+          modelId: routeConfig.paidFallback,
+          isFallback: true,
+          isPaid: true,
+        });
+      }
 
-      const primaryAttempt: RouterAttemptRecord = {
-        attemptNumber: 1,
-        provider: "openrouter",
-        modelId: primaryModel,
-        isFallback: false,
-        success: primaryRes.success,
-        inputTokens: primaryRes.inputTokens,
-        outputTokens: primaryRes.outputTokens,
-        cacheTokens: primaryRes.cacheTokens ?? 0,
-        latencyMs: primaryRes.latencyMs,
-        costUsd: primaryCost,
-        error: primaryRes.error,
-      };
-      attempts.push(primaryAttempt);
-      this.cumulativePaidSpendUsd += primaryCost;
-      await this.recordAttemptUsage(request, taskRunId, primaryAttempt).catch(() => {});
+      let lastResponse: RouterResponse | null = null;
+      let totalCostUsd = 0;
 
-      if (primaryRes.success) {
-        const finalRes: RouterResponse = {
-          ...primaryRes,
-          costUsd: primaryCost,
+      for (let i = 0; i < candidateModels.length; i++) {
+        const candidate = candidateModels[i];
+        const attemptNumber = i + 1;
+
+        if (candidate.isPaid && !allowPaidFallback) {
+          continue;
+        }
+
+        // Pre-flight persistent concurrency-safe budget reservation BEFORE any potentially paid call
+        let reservation: BudgetReservationHandle | null = null;
+        if (candidate.isPaid) {
+          const estimatedPreFlight = this.estimatePreFlightCost(candidate.modelId, request);
+          try {
+            reservation = await this.budgetLedger.reserve({
+              organizationId: request.context?.organizationId ?? null,
+              brandId: request.context?.brandId ?? null,
+              userId: request.context?.userId ?? null,
+              taskCode: String(request.taskCode),
+              requestType: "generation",
+              modelId: candidate.modelId,
+              estimatedCostUsd: estimatedPreFlight,
+              maxRequestCostUsd: request.maxCostUsd,
+              zdrEnforced: privacy.requireZdr,
+            });
+          } catch (resErr: unknown) {
+            const errMsg = resErr instanceof Error ? resErr.message : String(resErr);
+            const blockedAttempt: RouterAttemptRecord = {
+              attemptNumber,
+              provider: "openrouter",
+              modelId: candidate.modelId,
+              isFallback: candidate.isFallback,
+              isPaidRoute: true,
+              zdrEnforced: privacy.requireZdr,
+              success: false,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheTokens: 0,
+              latencyMs: 0,
+              costUsd: 0,
+              error: errMsg,
+            };
+            attempts.push(blockedAttempt);
+            await this.recordAttemptUsage(request, taskRunId, blockedAttempt).catch(() => {});
+
+            const blockedRes: RouterResponse = {
+              success: false,
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheTokens: 0,
+              latencyMs: 0,
+              costUsd: totalCostUsd,
+              provider: "openrouter",
+              modelUsed: candidate.modelId,
+              taskCode: request.taskCode,
+              taskRunId,
+              zdrEnforced: privacy.requireZdr,
+              attempts,
+              error: errMsg,
+            };
+            const runStatus =
+              resErr instanceof AiBudgetError && resErr.code === "BUDGET_EXCEEDED"
+                ? "budget_blocked"
+                : "failed";
+            await this.recordTaskRun(request, taskRunId, "openrouter", candidate.modelId, candidate.isFallback, runStatus, blockedRes).catch(() => {});
+            return blockedRes;
+          }
+        }
+
+        const attemptRes = await callOpenRouter(candidate.modelId, request, timeoutMs);
+        const actualModel = attemptRes.modelUsed || candidate.modelId;
+        const reportedCost =
+          typeof attemptRes.costUsd === "number"
+            ? Math.max(0, attemptRes.costUsd)
+            : candidate.isPaid
+            ? this.estimateCost(actualModel, attemptRes.inputTokens, attemptRes.outputTokens)
+            : 0;
+
+        // Reconcile or release budget reservation against actual provider cost
+        if (reservation) {
+          const hadProviderBilling = attemptRes.success || reportedCost > 0 || attemptRes.inputTokens > 0 || attemptRes.outputTokens > 0;
+          await this.budgetLedger.reconcile(reservation, {
+            status: hadProviderBilling ? "reconciled" : "released",
+            actualCostUsd: hadProviderBilling ? reportedCost : 0,
+            providerRequestId: attemptRes.providerRequestId,
+            errorMessage: attemptRes.error,
+          });
+        } else if (reportedCost > 0) {
+          // Even if a supposedly free route reported unexpected non-zero spend, record it honestly
+          this.budgetLedger.addSimulatedSpendForTest(reportedCost);
+        }
+
+        totalCostUsd += reportedCost;
+
+        const attemptRecord: RouterAttemptRecord = {
+          attemptNumber,
           provider: "openrouter",
-          taskRunId,
-          attempts,
+          modelId: candidate.modelId,
+          actualModel,
+          isFallback: candidate.isFallback,
+          isPaidRoute: candidate.isPaid,
+          zdrEnforced: privacy.requireZdr,
+          budgetReservationId: reservation?.reservationId,
+          providerRequestId: attemptRes.providerRequestId,
+          success: attemptRes.success,
+          inputTokens: attemptRes.inputTokens,
+          outputTokens: attemptRes.outputTokens,
+          cacheTokens: attemptRes.cacheTokens ?? 0,
+          latencyMs: attemptRes.latencyMs,
+          costUsd: reportedCost,
+          error: attemptRes.error,
         };
-        await this.recordTaskRun(request, taskRunId, "openrouter", primaryModel, false, "completed", finalRes).catch(() => {});
-        return finalRes;
+        attempts.push(attemptRecord);
+        await this.recordAttemptUsage(request, taskRunId, attemptRecord).catch(() => {});
+
+        lastResponse = attemptRes;
+
+        if (attemptRes.success) {
+          const finalRes: RouterResponse = {
+            ...attemptRes,
+            costUsd: totalCostUsd,
+            provider: "openrouter",
+            modelUsed: candidate.isFallback ? `${actualModel} (fallback)` : actualModel,
+            taskRunId,
+            zdrEnforced: privacy.requireZdr,
+            attempts,
+          };
+          await this.recordTaskRun(
+            request,
+            taskRunId,
+            "openrouter",
+            actualModel,
+            candidate.isFallback,
+            "completed",
+            finalRes
+          ).catch(() => {});
+          return finalRes;
+        }
       }
 
-      // Fallback OpenRouter call on another OpenRouter model
-      const fallbackModel =
-        routeConfig.fallback !== primaryModel
-          ? routeConfig.fallback
-          : "meta-llama/llama-3.3-70b-instruct:free";
+      // All permitted routes failed (paid fallback was either not authorized or also failed)
+      const failError = !allowPaidFallback && routeConfig.paidFallback
+        ? `${lastResponse?.error || "All free OpenRouter routes failed"} (paid fallback disabled; set allowPaidFallback=true to authorize bounded paid fallback)`
+        : lastResponse?.error || "All OpenRouter routes failed";
 
-      // Check budget before fallback if fallback is a paid model
-      const postPrimaryBudget = await this.getRemainingAlphaBudgetUsd();
-      const isFallbackFree = fallbackModel.endsWith(":free");
-      if (!isFallbackFree && postPrimaryBudget.exceeded) {
-        const failRes: RouterResponse = {
-          ...primaryRes,
-          taskRunId,
-          attempts,
-          error: `${primaryRes.error || "Primary model failed"}; paid fallback blocked by OPENROUTER_ALPHA_BUDGET_USD`,
-        };
-        await this.recordTaskRun(request, taskRunId, "openrouter", primaryModel, false, "failed", failRes).catch(() => {});
-        return failRes;
-      }
-
-      const fallbackRes = await callOpenRouter(fallbackModel, request, timeoutMs);
-      const fallbackCost =
-        typeof fallbackRes.costUsd === "number"
-          ? fallbackRes.costUsd
-          : this.estimateCost(fallbackModel, fallbackRes.inputTokens, fallbackRes.outputTokens);
-
-      const fallbackAttempt: RouterAttemptRecord = {
-        attemptNumber: 2,
+      const failedRes: RouterResponse = {
+        success: false,
+        text: lastResponse?.text,
+        inputTokens: lastResponse?.inputTokens ?? 0,
+        outputTokens: lastResponse?.outputTokens ?? 0,
+        cacheTokens: lastResponse?.cacheTokens ?? 0,
+        latencyMs: lastResponse?.latencyMs ?? 0,
+        costUsd: totalCostUsd,
         provider: "openrouter",
-        modelId: fallbackModel,
-        isFallback: true,
-        success: fallbackRes.success,
-        inputTokens: fallbackRes.inputTokens,
-        outputTokens: fallbackRes.outputTokens,
-        cacheTokens: fallbackRes.cacheTokens ?? 0,
-        latencyMs: fallbackRes.latencyMs,
-        costUsd: fallbackCost,
-        error: fallbackRes.error,
-      };
-      attempts.push(fallbackAttempt);
-      this.cumulativePaidSpendUsd += fallbackCost;
-      await this.recordAttemptUsage(request, taskRunId, fallbackAttempt).catch(() => {});
-
-      const finalFallbackRes: RouterResponse = {
-        ...fallbackRes,
-        costUsd: primaryCost + fallbackCost,
-        provider: "openrouter",
-        modelUsed: fallbackRes.success ? `${fallbackModel} (fallback)` : fallbackModel,
+        modelUsed: lastResponse?.modelUsed ?? routeConfig.primary,
+        providerRequestId: lastResponse?.providerRequestId,
+        zdrEnforced: privacy.requireZdr,
+        taskCode: request.taskCode,
         taskRunId,
         attempts,
+        error: failError,
       };
       await this.recordTaskRun(
         request,
         taskRunId,
         "openrouter",
-        fallbackModel,
-        true,
-        fallbackRes.success ? "fallback_completed" : "failed",
-        finalFallbackRes
+        failedRes.modelUsed,
+        attempts.length > 1,
+        "failed",
+        failedRes
       ).catch(() => {});
-      return finalFallbackRes;
+      return failedRes;
     }
 
-    // Legacy / Mock Gemini Adapter Path (when OPENROUTER_API_KEY is not set in local/test)
+    // NEVER silently switch to direct Gemini in live Alpha mode!
+    if (this.isLiveAlphaMode()) {
+      const noProviderRes: RouterResponse = {
+        success: false,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheTokens: 0,
+        latencyMs: 0,
+        costUsd: 0,
+        provider: "openrouter",
+        modelUsed: "unconfigured",
+        taskCode: request.taskCode,
+        taskRunId,
+        zdrEnforced: privacy.requireZdr,
+        attempts: [],
+        error: "OPENROUTER_API_KEY is required in live Alpha mode; refusing to silently switch to direct Gemini",
+      };
+      await this.recordTaskRun(request, taskRunId, "openrouter", "unconfigured", false, "failed", noProviderRes).catch(() => {});
+      return noProviderRes;
+    }
+
+    // Isolated non-live unit-test / local demo compatibility path (when OPENROUTER_API_KEY is unset)
     const modelId = STATIC_ROUTING[normalizedTask]?.[quality] ?? "gemini-2.0-flash";
     let response = await callGemini(modelId, request, timeoutMs);
     const primaryCost = this.estimateCost(modelId, response.inputTokens, response.outputTokens);
@@ -371,7 +493,10 @@ export class OmniRouter {
       attemptNumber: 1,
       provider: "gemini",
       modelId,
+      actualModel: response.modelUsed || modelId,
       isFallback: false,
+      isPaidRoute: primaryCost > 0,
+      zdrEnforced: privacy.requireZdr,
       success: response.success,
       inputTokens: response.inputTokens,
       outputTokens: response.outputTokens,
@@ -381,10 +506,9 @@ export class OmniRouter {
       error: response.error,
     };
     attempts.push(primaryAttempt);
-    this.cumulativePaidSpendUsd += primaryCost;
+    this.budgetLedger.addSimulatedSpendForTest(primaryCost);
     await this.recordAttemptUsage(request, taskRunId, primaryAttempt).catch(() => {});
 
-    // Try fallback if primary failed (use economy model as fallback)
     if (!response.success && quality !== "economy") {
       const fallbackId = STATIC_ROUTING[normalizedTask]?.economy ?? "gemini-2.0-flash-lite";
       if (fallbackId !== modelId) {
@@ -394,7 +518,10 @@ export class OmniRouter {
           attemptNumber: 2,
           provider: "gemini",
           modelId: fallbackId,
+          actualModel: fbRes.modelUsed || fallbackId,
           isFallback: true,
+          isPaidRoute: fbCost > 0,
+          zdrEnforced: privacy.requireZdr,
           success: fbRes.success,
           inputTokens: fbRes.inputTokens,
           outputTokens: fbRes.outputTokens,
@@ -404,7 +531,7 @@ export class OmniRouter {
           error: fbRes.error,
         };
         attempts.push(fbAttempt);
-        this.cumulativePaidSpendUsd += fbCost;
+        this.budgetLedger.addSimulatedSpendForTest(fbCost);
         await this.recordAttemptUsage(request, taskRunId, fbAttempt).catch(() => {});
 
         response = fbRes;
@@ -416,13 +543,14 @@ export class OmniRouter {
 
     response.taskRunId = taskRunId;
     response.attempts = attempts;
+    response.zdrEnforced = privacy.requireZdr;
     await this.recordTaskRun(
       request,
       taskRunId,
       "gemini",
       response.modelUsed,
       attempts.length > 1,
-      response.success ? (attempts.length > 1 ? "fallback_completed" : "completed") : "failed",
+      response.success ? "completed" : "failed",
       response
     ).catch(() => {});
 
@@ -441,9 +569,11 @@ export class OmniRouter {
       task_code: request.taskCode,
       task_run_id: taskRunId,
       provider: attempt.provider,
-      model_name: attempt.modelId,
+      model_name: attempt.actualModel || attempt.modelId,
       attempt_number: attempt.attemptNumber,
       is_fallback: attempt.isFallback,
+      zdr_enforced: attempt.zdrEnforced ?? true,
+      budget_reservation_id: attempt.budgetReservationId ?? null,
       article_id: request.context?.articleId ?? null,
       research_project_id: request.context?.researchProjectId ?? null,
       brief_id: request.context?.briefId ?? null,
@@ -463,19 +593,22 @@ export class OmniRouter {
     const { data: model } = await this.serviceClient
       .from("ai_models")
       .select("id")
-      .eq("model_id", attempt.modelId)
-      .single();
+      .eq("model_id", attempt.actualModel || attempt.modelId)
+      .maybeSingle?.() ?? { data: null };
 
     await this.serviceClient.from("ai_usage_events").insert({
       organization_id: request.context.organizationId,
       brand_id: request.context.brandId ?? null,
       user_id: request.context.userId ?? null,
       task_code: request.taskCode,
+      task_run_id: taskRunId,
       model_id: model?.id ?? null,
       provider: attempt.provider,
-      model_name: attempt.modelId,
+      model_name: attempt.actualModel || attempt.modelId,
       attempt_number: attempt.attemptNumber,
       is_fallback: attempt.isFallback,
+      zdr_enforced: attempt.zdrEnforced ?? true,
+      budget_reservation_id: attempt.budgetReservationId ?? null,
       article_id: request.context.articleId ?? null,
       research_project_id: request.context.researchProjectId ?? null,
       brief_id: request.context.briefId ?? null,
@@ -495,9 +628,10 @@ export class OmniRouter {
     provider: string,
     modelName: string,
     isFallback: boolean,
-    status: "completed" | "failed" | "fallback_completed",
+    status: "completed" | "failed" | "budget_blocked",
     response: RouterResponse
   ): Promise<void> {
+    const privacy = resolveOpenRouterPrivacyPolicy(request);
     const runRecord = {
       id: taskRunId,
       organization_id: request.context?.organizationId ?? null,
@@ -505,20 +639,20 @@ export class OmniRouter {
       user_id: request.context?.userId ?? null,
       task_code: String(request.taskCode),
       quality_tier: request.quality ?? "balanced",
-      provider,
-      model_name: modelName,
-      is_fallback: isFallback,
-      attempt_count: response.attempts?.length ?? 1,
+      max_cost_usd: request.maxCostUsd ?? null,
+      privacy_mode: privacy.requireZdr ? "zdr_strict" : "standard",
       status,
+      attempt_count: response.attempts?.length ?? 0,
+      total_cost_usd: response.costUsd ?? 0,
       article_id: request.context?.articleId ?? null,
       research_project_id: request.context?.researchProjectId ?? null,
       brief_id: request.context?.briefId ?? null,
-      input_tokens: response.inputTokens,
-      output_tokens: response.outputTokens,
-      cache_tokens: response.cacheTokens ?? 0,
-      latency_ms: response.latencyMs,
-      estimated_cost_usd: response.costUsd ?? 0,
-      error_message: response.error ?? null,
+      error_metadata: {
+        provider,
+        model_name: modelName,
+        is_fallback: isFallback,
+        error: response.error ?? null,
+      },
       completed_at: new Date().toISOString(),
     };
     this.inMemoryTaskRuns.push(runRecord);
@@ -527,18 +661,19 @@ export class OmniRouter {
     try {
       await this.serviceClient.from("ai_task_runs").insert(runRecord);
     } catch {
-      // Best-effort DB persistence
+      // Best-effort DB persistence for task run metadata
     }
   }
 
   public estimateCost(modelId: string, inputTokens: number, outputTokens: number): number {
-    if (modelId === "openrouter/free" || modelId.endsWith(":free")) return 0;
+    if (isFreeOpenRouterModel(modelId)) return 0;
     const pricing: Record<string, { in: number; out: number }> = {
       "google/gemini-2.0-flash-exp:free":       { in: 0, out: 0 },
       "meta-llama/llama-3.3-70b-instruct:free": { in: 0, out: 0 },
       "qwen/qwen-2.5-72b-instruct:free":        { in: 0, out: 0 },
       "google/gemini-2.0-flash-001":            { in: 0.0001, out: 0.0004 },
       "openai/gpt-4o-mini":                     { in: 0.00015, out: 0.0006 },
+      "anthropic/claude-3.5-haiku":             { in: 0.0008, out: 0.004 },
       "gemini-2.0-flash-lite":                  { in: 0, out: 0 },
       "gemini-2.0-flash":                       { in: 0.000075, out: 0.0003 },
       "gemini-2.5-flash":                       { in: 0.000075, out: 0.0003 },

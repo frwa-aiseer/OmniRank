@@ -27,8 +27,8 @@ import {
   generateInternalLinkSuggestions,
   saveSeoAudit,
   saveGeoAudit,
-  saveBrandAudit,
-  saveEvidenceAudit,
+  saveTrustedBrandAudit,
+  saveTrustedEvidenceAudit,
 } from "../quality/audits.ts";
 
 const router = Router();
@@ -791,13 +791,26 @@ router.post("/:brandId/:articleId/audits/seo", async (req: Request, res: Respons
   const { versionId, organizationId } = req.body as { versionId?: string; organizationId?: string };
 
   try {
+    const actualOrgId = await tenancyRepo.resolveBrandOrganizationAsync(
+      brandId,
+      req.token,
+      req.securityContext?.isServiceRole
+    );
+    if (!actualOrgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+    if (organizationId && organizationId !== actualOrgId) {
+      return void res.status(403).json({ error: "Forbidden: Cross-tenant organizationId mismatch" });
+    }
+
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!, actualOrgId);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({
+        error: "Forbidden: Viewers cannot run and persist SEO audits",
+      });
+    }
+
     const userClient = createScopedUserSupabaseClient(req.token);
     const result = await runSeoAudit(userClient, articleId, brandId, versionId);
-
-    const orgId = organizationId || (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token));
-    if (orgId) {
-      await saveSeoAudit(userClient, articleId, brandId, orgId, versionId ?? null, result);
-    }
+    await saveSeoAudit(userClient, articleId, brandId, actualOrgId, versionId ?? null, result);
 
     res.json({ audit: result });
   } catch (err: unknown) {
@@ -816,13 +829,26 @@ router.post("/:brandId/:articleId/audits/geo", async (req: Request, res: Respons
   const { versionId, organizationId } = req.body as { versionId?: string; organizationId?: string };
 
   try {
+    const actualOrgId = await tenancyRepo.resolveBrandOrganizationAsync(
+      brandId,
+      req.token,
+      req.securityContext?.isServiceRole
+    );
+    if (!actualOrgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+    if (organizationId && organizationId !== actualOrgId) {
+      return void res.status(403).json({ error: "Forbidden: Cross-tenant organizationId mismatch" });
+    }
+
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!, actualOrgId);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({
+        error: "Forbidden: Viewers cannot run and persist GEO audits",
+      });
+    }
+
     const userClient = createScopedUserSupabaseClient(req.token);
     const result = await runGeoAudit(userClient, articleId, brandId, versionId);
-
-    const orgId = organizationId || (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token));
-    if (orgId) {
-      await saveGeoAudit(userClient, articleId, brandId, orgId, versionId ?? null, result);
-    }
+    await saveGeoAudit(userClient, articleId, brandId, actualOrgId, versionId ?? null, result);
 
     res.json({ audit: result });
   } catch (err: unknown) {
@@ -831,7 +857,7 @@ router.post("/:brandId/:articleId/audits/geo", async (req: Request, res: Respons
 });
 
 // ============================================================================
-// 16. OR-P09: Run Brand Compliance Audit
+// 16. OR-P09: Run Brand Compliance Audit (Server-Trusted Persistence Only)
 // ============================================================================
 router.post("/:brandId/:articleId/audits/brand", async (req: Request, res: Response) => {
   const { brandId, articleId } = req.params;
@@ -841,22 +867,47 @@ router.post("/:brandId/:articleId/audits/brand", async (req: Request, res: Respo
   const { versionId, organizationId } = req.body as { versionId?: string; organizationId?: string };
 
   try {
-    const orgId = organizationId || (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token));
-    if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+    const actualOrgId = await tenancyRepo.resolveBrandOrganizationAsync(
+      brandId,
+      req.token,
+      req.securityContext?.isServiceRole
+    );
+    if (!actualOrgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+    if (organizationId && organizationId !== actualOrgId) {
+      return void res.status(403).json({ error: "Forbidden: Cross-tenant organizationId mismatch" });
+    }
+
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!, actualOrgId);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({
+        error: "Forbidden: Only writer, reviewer, strategist, or org admin may run Brand Audits",
+      });
+    }
 
     const userClient = createScopedUserSupabaseClient(req.token);
-    const result = await runBrandAudit(userClient, articleId, brandId, orgId, versionId);
+    const result = await runBrandAudit(userClient, articleId, brandId, actualOrgId, versionId);
 
-    await saveBrandAudit(userClient, articleId, brandId, orgId, versionId ?? null, result);
+    const adminClient = getAdminSupabaseClient();
+    const auditId = await saveTrustedBrandAudit(
+      adminClient,
+      articleId,
+      brandId,
+      actualOrgId,
+      versionId ?? null,
+      auth.userId!,
+      result
+    );
 
-    res.json({ audit: result });
+    res.json({ auditId, auditSource: "server_trusted", audit: result });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
+    const msg = (err as Error).message;
+    const status = msg.includes("Forbidden") ? 403 : msg.includes("not found") ? 404 : 500;
+    res.status(status).json({ error: msg });
   }
 });
 
 // ============================================================================
-// 16b. OR-P09: Run Evidence Verification Audit
+// 16b. OR-P09: Run Evidence Verification Audit (Server-Trusted Persistence Only)
 // ============================================================================
 router.post("/:brandId/:articleId/audits/evidence", async (req: Request, res: Response) => {
   const { brandId, articleId } = req.params;
@@ -866,17 +917,42 @@ router.post("/:brandId/:articleId/audits/evidence", async (req: Request, res: Re
   const { versionId, organizationId } = req.body as { versionId?: string; organizationId?: string };
 
   try {
-    const orgId = organizationId || (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token));
-    if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+    const actualOrgId = await tenancyRepo.resolveBrandOrganizationAsync(
+      brandId,
+      req.token,
+      req.securityContext?.isServiceRole
+    );
+    if (!actualOrgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
+    if (organizationId && organizationId !== actualOrgId) {
+      return void res.status(403).json({ error: "Forbidden: Cross-tenant organizationId mismatch" });
+    }
+
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!, actualOrgId);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({
+        error: "Forbidden: Only writer, reviewer, strategist, or org admin may run Evidence Audits",
+      });
+    }
 
     const userClient = createScopedUserSupabaseClient(req.token);
     const result = await runEvidenceAudit(userClient, articleId, brandId, versionId);
 
-    await saveEvidenceAudit(userClient, articleId, brandId, orgId, versionId ?? null, result);
+    const adminClient = getAdminSupabaseClient();
+    const auditId = await saveTrustedEvidenceAudit(
+      adminClient,
+      articleId,
+      brandId,
+      actualOrgId,
+      versionId ?? null,
+      auth.userId!,
+      result
+    );
 
-    res.json({ audit: result });
+    res.json({ auditId, auditSource: "server_trusted", audit: result });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
+    const msg = (err as Error).message;
+    const status = msg.includes("Forbidden") ? 403 : msg.includes("not found") ? 404 : 500;
+    res.status(status).json({ error: msg });
   }
 });
 

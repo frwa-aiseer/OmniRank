@@ -301,41 +301,99 @@ describe("OR-P10 — WordPress Publishing", () => {
   });
 
   describe("4. Idempotent Publishing Service", () => {
-    it("should return existing mapping when idempotency key is already completed", async () => {
+    it("should return existing mapping when claim_publishing_job reports already_completed", async () => {
       const mockUserClient = {
+        rpc: vi.fn().mockImplementation(async (fnName: string) => {
+          if (fnName === "claim_publishing_job") {
+            return {
+              data: {
+                outcome: "already_completed",
+                job_id: "job-1",
+                attempts: 1,
+                remote_post_id: "456",
+                remote_url: "https://example.com/art-1",
+                remote_status: "publish",
+              },
+              error: null,
+            };
+          }
+          return { data: null, error: null };
+        }),
         from: vi.fn().mockImplementation((table: string) => {
-          if (table === "publishing_jobs") {
+          if (table === "articles") {
             return {
               select: vi.fn().mockReturnThis(),
               eq: vi.fn().mockReturnThis(),
-              maybeSingle: vi.fn().mockResolvedValue({
+              single: vi.fn().mockResolvedValue({
                 data: {
-                  id: "job-1",
-                  idempotency_key: "art-1:ver-1:int-1:draft",
-                  status: "completed",
+                  id: "art-1",
+                  brand_id: "brand-1",
+                  organization_id: "org-1",
+                  status: "approved",
+                  approved_version_id: "ver-1",
                 },
+                error: null,
               }),
             };
           }
-          if (table === "cms_content_mappings") {
+          if (table === "article_versions") {
             return {
               select: vi.fn().mockReturnThis(),
               eq: vi.fn().mockReturnThis(),
-              maybeSingle: vi.fn().mockResolvedValue({
+              single: vi.fn().mockResolvedValue({
                 data: {
-                  remote_post_id: "456",
-                  remote_url: "https://example.com/art-1",
-                  remote_status: "publish",
+                  id: "ver-1",
+                  article_id: "art-1",
+                  brand_id: "brand-1",
+                  organization_id: "org-1",
+                  content: { title: "Art 1", slug: "art-1", document: { blocks: [] } },
                 },
+                error: null,
               }),
             };
           }
-          return {};
+          if (table === "integrations") {
+            return {
+              select: vi.fn().mockReturnThis(),
+              eq: vi.fn().mockReturnThis(),
+              single: vi.fn().mockResolvedValue({
+                data: {
+                  id: "int-1",
+                  brand_id: "brand-1",
+                  organization_id: "org-1",
+                  status: "active",
+                  type: "wordpress",
+                },
+                error: null,
+              }),
+            };
+          }
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          };
         }),
       } as any;
 
-      const mockAdminClient = {} as any;
-      const service = new PublishingService(mockUserClient, mockAdminClient);
+      const mockAdminClient = {
+        from: vi.fn().mockReturnValue({
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          single: vi.fn().mockResolvedValue({
+            data: {
+              endpoint_url: "http://127.0.0.1:9400",
+              username: "editor",
+              app_password: "xxxx-yyyy-zzzz",
+              brand_id: "brand-1",
+              organization_id: "org-1",
+            },
+            error: null,
+          }),
+        }),
+      } as any;
+
+      const service = new PublishingService(mockUserClient, mockAdminClient, { allowLocalWordPress: true });
 
       const result = await service.publishArticle({
         articleId: "art-1",
@@ -348,6 +406,15 @@ describe("OR-P10 — WordPress Publishing", () => {
       expect(result.idempotent).toBe(true);
       expect(result.remotePostId).toBe("456");
       expect(result.status).toBe("publish");
+      expect(mockUserClient.rpc).toHaveBeenCalledWith(
+        "claim_publishing_job",
+        expect.objectContaining({
+          p_article_id: "art-1",
+          p_version_id: "ver-1",
+          p_integration_id: "int-1",
+          p_idempotency_key: "art-1:ver-1:int-1:draft",
+        })
+      );
     });
   });
 });
