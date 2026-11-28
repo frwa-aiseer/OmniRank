@@ -1,7 +1,7 @@
 {
   "project": "OmniRank",
-  "promptPackVersion": "1.0",
-  "currentCode": "OR-P11",
+  "promptPackVersion": "3.0-OR-W01",
+  "currentCode": "OR-W01-K",
   "prompts": [
     {
       "code": "OR-P01",
@@ -96,24 +96,24 @@
     },
     {
       "code": "OR-P11",
-      "status": "pending",
-      "startedAt": null,
+      "status": "partial_blocked_credentials",
+      "startedAt": "2026-11-28T05:00:00.000Z",
       "completedAt": null,
-      "notes": ""
+      "notes": "Code, PostgreSQL schema (migration 00019: google_oauth_connections, gsc_daily_metrics, ga4_daily_metrics, growth_recommendations), /api/growth routes, GrowthView UI, and behavioral tests complete. Live Google OAuth/GSC/GA4 sync blocked pending GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GSC_SITE_URL, GA4_PROPERTY_ID."
     },
     {
       "code": "OR-P12",
-      "status": "pending",
-      "startedAt": null,
+      "status": "partial_blocked_credentials",
+      "startedAt": "2026-11-28T05:00:00.000Z",
       "completedAt": null,
-      "notes": ""
+      "notes": "Code, PostgreSQL schema (migration 00019: automation_rules, workflow_runs, workflow_steps, in_app_notifications, billing_plans, org_subscriptions, usage_entitlement_ledger, stripe_webhook_events), /api/ops routes, HMAC-SHA256 Stripe webhook verifier, and UI complete. Live Stripe Sandbox checkout blocked pending STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET."
     },
     {
       "code": "OR-P13",
-      "status": "pending",
-      "startedAt": null,
-      "completedAt": null,
-      "notes": ""
+      "status": "completed",
+      "startedAt": "2026-11-28T05:00:00.000Z",
+      "completedAt": "2026-11-28T05:15:00.000Z",
+      "notes": "OR-W01 V3.0 Alpha readiness, unified Content Studio, 4-column Kanban, navigation continuity fix, simplified Brand Brain + Website Knowledge, Idea Discovery, Keyword Intelligence, OpenRouter dynamic catalog & orchestration, real RLS diagnostics, docs, and full CI gate completed."
     }
   ]
 }

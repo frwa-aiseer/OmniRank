@@ -1,5 +1,22 @@
-import { Compass, Sparkles, ArrowRight, CheckCircle2, AlertCircle, Clock, Plus, BookOpen, Globe, FileText, Lightbulb } from "lucide-react";
+import { useEffect, useState, useCallback } from "react";
+import {
+  Compass,
+  Sparkles,
+  ArrowRight,
+  Clock,
+  BookOpen,
+  FileText,
+  Lightbulb,
+  CalendarClock,
+  AlertTriangle,
+  TrendingUp,
+  RefreshCw,
+} from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
+import { supabase } from "../../lib/supabase/client.ts";
+import type { OverviewSummary } from "../../server/routes/overview.ts";
+
+const EMPTY_ID = "00000000-0000-0000-0000-000000000000";
 
 export function HomeView() {
   const {
@@ -8,65 +25,181 @@ export function HomeView() {
     currentWebsite,
     articles,
     opportunities,
-    setCurrentView,
+    isLiveSupabase,
+    navigate,
   } = useApp();
 
-  const hasOrg = Boolean(currentOrg?.id && currentOrg.id !== "00000000-0000-0000-0000-000000000000");
-  const hasBrand = Boolean(currentBrand?.id && currentBrand.id !== "00000000-0000-0000-0000-000000000000");
+  const hasOrg = Boolean(currentOrg?.id && currentOrg.id !== EMPTY_ID);
+  const hasBrand = Boolean(currentBrand?.id && currentBrand.id !== EMPTY_ID);
 
-  const draftingCount = articles.filter((a) => a.status === "drafting").length;
-  const reviewCount = articles.filter((a) => a.status === "review").length;
-  const approvedCount = articles.filter((a) => a.status === "approved" || a.status === "published").length;
-  const oppCount = opportunities.length;
+  const [summary, setSummary] = useState<OverviewSummary | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  // Derive dynamic top action items
-  const topOpportunity = opportunities[0];
-  const pendingReviewArticle = articles.find((a) => a.status === "review");
-  const activeDraftArticle = articles.find((a) => a.status === "drafting");
+  const loadSummary = useCallback(async () => {
+    if (!hasBrand) {
+      setSummary(null);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (isLiveSupabase) {
+        const { data } = await supabase.auth.getSession();
+        if (data.session?.access_token) {
+          headers.Authorization = `Bearer ${data.session.access_token}`;
+        }
+      } else {
+        headers.Authorization = "Bearer demo-token";
+      }
+      const res = await fetch(`/api/overview/${currentBrand.id}`, { headers });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to load overview (${res.status})`);
+      }
+      const data = await res.json();
+      setSummary(data.summary ?? null);
+    } catch (e: unknown) {
+      setError((e as Error).message || "Unable to load pipeline summary");
+    } finally {
+      setLoading(false);
+    }
+  }, [hasBrand, currentBrand?.id, isLiveSupabase]);
+
+  useEffect(() => {
+    loadSummary();
+  }, [loadSummary]);
+
+  // Authoritative DB counts when live, or client counts in explicit demo mode
+  const oppCount = summary?.source === "database" ? summary.activeOpportunities : opportunities.length;
+  const ideasCount = summary?.source === "database" ? summary.ideasAwaitingReview : opportunities.length;
+  const outlinesPending = summary?.source === "database" ? summary.outlinesAwaitingApproval : 0;
+  const inProgressCount =
+    summary?.source === "database"
+      ? summary.inProgressArticles
+      : articles.filter((a) => a.status === "drafting").length;
+  const reviewCount =
+    summary?.source === "database"
+      ? summary.awaitingApprovalArticles
+      : articles.filter((a) => a.status === "review").length;
+  const scheduledCount = summary?.source === "database" ? summary.scheduledArticles : 0;
+  const publishedCount =
+    summary?.source === "database"
+      ? summary.publishedArticles
+      : articles.filter((a) => a.status === "approved" || a.status === "published").length;
+  const failureCount = summary?.source === "database" ? summary.publishingFailures : 0;
+  const growthRecsCount = summary?.source === "database" ? summary.growthRecommendations : 0;
+
+  const topOpp = summary?.topOpportunities?.[0];
 
   return (
     <div id="home-view" className="p-8 max-w-6xl mx-auto space-y-8">
-      {/* Top Banner */}
-      <div className="space-y-1">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">
-          <Compass className="w-4 h-4" />
-          <span>Action Hub</span>
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">
+            <Compass className="w-4 h-4" />
+            <span>Overview</span>
+          </div>
+          <h1 className="text-2xl font-bold text-neutral-900 tracking-tight">What should I do today?</h1>
+          <p className="text-sm text-neutral-500">
+            {hasBrand
+              ? `Authoritative brand pipeline for ${currentBrand.name}. Real-time database counts across opportunities, outlines, drafts, schedules, and publishing.`
+              : "Select or create an organization and brand to activate OmniRank."}
+          </p>
         </div>
-        <h1 className="text-2xl font-bold text-neutral-900 tracking-tight">What should I do today?</h1>
-        <p className="text-sm text-neutral-500">
-          {hasBrand
-            ? `Active brand workspace: ${currentBrand.name}. Real-time recommendations based on your Brand Brain, discovered opportunities, and content workflow.`
-            : "OmniRank continuously analyzes your Brand Brain, search signals, and content performance to prioritize next best actions."}
-        </p>
+        {hasBrand && (
+          <button
+            onClick={loadSummary}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-300 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Refresh Counts</span>
+          </button>
+        )}
       </div>
 
-      {/* Operational Pipeline State */}
+      {error && (
+        <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Authoritative Operational Pipeline Counts */}
       <div className="p-6 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4">
-        <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
-          <Clock className="w-4 h-4 text-neutral-500" />
-          <span>Operational Pipeline State</span>
-        </h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-center">
-          <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-100">
-            <div className="text-2xl font-bold text-neutral-900">{oppCount}</div>
-            <div className="text-xs text-neutral-500 mt-0.5">Active Opportunities</div>
-          </div>
-          <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-100">
-            <div className="text-2xl font-bold text-neutral-900">{draftingCount}</div>
-            <div className="text-xs text-neutral-500 mt-0.5">In Drafting</div>
-          </div>
-          <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-100">
-            <div className="text-2xl font-bold text-neutral-900">{reviewCount}</div>
-            <div className="text-xs text-neutral-500 mt-0.5">Awaiting Approval</div>
-          </div>
-          <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-100">
-            <div className="text-2xl font-bold text-neutral-900">{approvedCount}</div>
-            <div className="text-xs text-neutral-500 mt-0.5">Approved & Published</div>
-          </div>
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
+            <Clock className="w-4 h-4 text-neutral-500" />
+            <span>Operational Pipeline State</span>
+          </h2>
+          <span className="text-[11px] text-neutral-400">
+            Source: {summary?.source === "database" ? "PostgreSQL (Live)" : "Local Workspace"}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 text-center">
+          <button
+            onClick={() => navigate({ view: "content", section: "pipeline" })}
+            className="p-3 rounded-lg bg-neutral-50 hover:bg-indigo-50/60 border border-neutral-100 transition cursor-pointer"
+          >
+            <div className="text-xl font-bold text-neutral-900">{oppCount}</div>
+            <div className="text-[11px] text-neutral-500 mt-0.5">Active Opps</div>
+          </button>
+          <button
+            onClick={() => navigate({ view: "content", section: "pipeline" })}
+            className="p-3 rounded-lg bg-neutral-50 hover:bg-indigo-50/60 border border-neutral-100 transition cursor-pointer"
+          >
+            <div className="text-xl font-bold text-neutral-900">{ideasCount}</div>
+            <div className="text-[11px] text-neutral-500 mt-0.5">Ideas Review</div>
+          </button>
+          <button
+            onClick={() => navigate({ view: "content", section: "create" })}
+            className="p-3 rounded-lg bg-neutral-50 hover:bg-indigo-50/60 border border-neutral-100 transition cursor-pointer"
+          >
+            <div className="text-xl font-bold text-neutral-900">{outlinesPending}</div>
+            <div className="text-[11px] text-neutral-500 mt-0.5">Outlines</div>
+          </button>
+          <button
+            onClick={() => navigate({ view: "content", section: "pipeline" })}
+            className="p-3 rounded-lg bg-neutral-50 hover:bg-indigo-50/60 border border-neutral-100 transition cursor-pointer"
+          >
+            <div className="text-xl font-bold text-neutral-900">{inProgressCount}</div>
+            <div className="text-[11px] text-neutral-500 mt-0.5">In Progress</div>
+          </button>
+          <button
+            onClick={() => navigate({ view: "content", section: "optimize" })}
+            className="p-3 rounded-lg bg-neutral-50 hover:bg-indigo-50/60 border border-neutral-100 transition cursor-pointer"
+          >
+            <div className="text-xl font-bold text-neutral-900">{reviewCount}</div>
+            <div className="text-[11px] text-neutral-500 mt-0.5">In Review</div>
+          </button>
+          <button
+            onClick={() => navigate({ view: "content", section: "publish" })}
+            className="p-3 rounded-lg bg-neutral-50 hover:bg-indigo-50/60 border border-neutral-100 transition cursor-pointer"
+          >
+            <div className="text-xl font-bold text-indigo-700">{scheduledCount}</div>
+            <div className="text-[11px] text-neutral-500 mt-0.5">Scheduled</div>
+          </button>
+          <button
+            onClick={() => navigate({ view: "content", section: "publish" })}
+            className="p-3 rounded-lg bg-neutral-50 hover:bg-emerald-50/60 border border-neutral-100 transition cursor-pointer"
+          >
+            <div className="text-xl font-bold text-emerald-700">{publishedCount}</div>
+            <div className="text-[11px] text-neutral-500 mt-0.5">Published</div>
+          </button>
+          <button
+            onClick={() => navigate({ view: "growth" })}
+            className="p-3 rounded-lg bg-neutral-50 hover:bg-amber-50/60 border border-neutral-100 transition cursor-pointer"
+          >
+            <div className="text-xl font-bold text-amber-700">{growthRecsCount + failureCount}</div>
+            <div className="text-[11px] text-neutral-500 mt-0.5">Alerts & Recs</div>
+          </button>
         </div>
       </div>
 
-      {/* If No Organization or Brand is Configured */}
+      {/* Onboarding vs Action Cards */}
       {!hasOrg || !hasBrand ? (
         <div className="p-6 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4">
           <div className="flex items-center gap-2 text-indigo-600 font-semibold text-sm">
@@ -79,11 +212,9 @@ export function HomeView() {
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
             <div className="p-4 rounded-lg border border-neutral-200 bg-neutral-50/50 space-y-3">
               <span className="text-xs font-semibold text-neutral-700 block">1. Setup Hierarchy</span>
-              <p className="text-xs text-neutral-500">
-                Create an Organization and Brand in Settings to establish tenant boundaries.
-              </p>
+              <p className="text-xs text-neutral-500">Create an Organization and Brand in Settings.</p>
               <button
-                onClick={() => setCurrentView("settings")}
+                onClick={() => navigate({ view: "settings" })}
                 className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 transition cursor-pointer"
               >
                 <span>Go to Settings</span>
@@ -92,11 +223,9 @@ export function HomeView() {
             </div>
             <div className="p-4 rounded-lg border border-neutral-200 bg-neutral-50/50 space-y-3">
               <span className="text-xs font-semibold text-neutral-700 block">2. Ingest Brand Brain</span>
-              <p className="text-xs text-neutral-500">
-                Add products, audience personas, voice rules, and upload authoritative documents.
-              </p>
+              <p className="text-xs text-neutral-500">Add products, audiences, voice rules, and website knowledge.</p>
               <button
-                onClick={() => setCurrentView("brand-brain")}
+                onClick={() => navigate({ view: "brand-brain", section: "profile" })}
                 className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition cursor-pointer"
               >
                 <span>Brand Brain</span>
@@ -104,104 +233,114 @@ export function HomeView() {
               </button>
             </div>
             <div className="p-4 rounded-lg border border-neutral-200 bg-neutral-50/50 space-y-3">
-              <span className="text-xs font-semibold text-neutral-700 block">3. Discover & Create</span>
-              <p className="text-xs text-neutral-500">
-                Identify high-intent content opportunities and produce versioned, block-based articles.
-              </p>
+              <span className="text-xs font-semibold text-neutral-700 block">3. Launch Content Studio</span>
+              <p className="text-xs text-neutral-500">Discover ideas, plan keywords & outlines, draft, optimize, and publish.</p>
               <button
-                onClick={() => setCurrentView("opportunities")}
+                onClick={() => navigate({ view: "content", section: "pipeline" })}
                 className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-white border border-neutral-300 text-neutral-700 text-xs font-medium hover:bg-neutral-50 transition cursor-pointer"
               >
-                <span>Opportunities</span>
+                <span>Open Content Studio</span>
                 <ArrowRight className="w-3 h-3" />
               </button>
             </div>
           </div>
         </div>
       ) : (
-        /* Dynamic Action Cards for Configured Brand */
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {/* Card 1: Opportunities / Discovery */}
-          <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 hover:border-neutral-300 transition-colors">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+          <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                Discovery
+                Ideas & Pipeline
               </span>
               <Lightbulb className="w-4 h-4 text-emerald-600" />
             </div>
             <div>
-              <h2 className="font-semibold text-neutral-900 text-base">
-                {topOpportunity ? topOpportunity.title : "Discover Content Opportunities"}
+              <h2 className="font-semibold text-neutral-900 text-sm">
+                {topOpp ? topOpp.title : "Discover & Prioritize Ideas"}
               </h2>
               <p className="text-xs text-neutral-500 mt-1 line-clamp-2">
-                {topOpportunity
-                  ? `Priority score: ${topOpportunity.priorityScore}/100. Target concept: ${topOpportunity.targetConcept}`
-                  : "Analyze keyword signals and competitor gaps to prioritize your next high-impact content pieces."}
+                {topOpp
+                  ? `Priority ${topOpp.priorityScore}/100${topOpp.targetKeyword ? ` · Keyword: ${topOpp.targetKeyword}` : ""}`
+                  : "Import URLs, documents, or run daily brand-scoped discovery to populate your Kanban pipeline."}
               </p>
             </div>
             <button
-              onClick={() => setCurrentView("opportunities")}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition-colors cursor-pointer"
+              onClick={() => navigate({ view: "content", section: "pipeline" })}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition cursor-pointer"
             >
-              <span>{topOpportunity ? "Review Opportunity" : "Explore Opportunities"}</span>
+              <span>Open Pipeline</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* Card 2: Article Workspace */}
-          <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 hover:border-neutral-300 transition-colors">
+          <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
-                Content Engine
+                Create & Optimize
               </span>
               <FileText className="w-4 h-4 text-indigo-600" />
             </div>
             <div>
-              <h2 className="font-semibold text-neutral-900 text-base">
-                {pendingReviewArticle
-                  ? `Review: ${pendingReviewArticle.title}`
-                  : activeDraftArticle
-                  ? `Continue Drafting: ${activeDraftArticle.title}`
-                  : "Structured Articles"}
-              </h2>
-              <p className="text-xs text-neutral-500 mt-1 line-clamp-2">
-                {pendingReviewArticle
-                  ? `Version ${pendingReviewArticle.version} is awaiting editorial policy review before publishing.`
-                  : activeDraftArticle
-                  ? `Active draft with ${activeDraftArticle.canonicalBlocksCount} canonical blocks.`
-                  : "Create and manage versioned, canonical block-based articles backed by evidence claims and brand policies."}
+              <h2 className="font-semibold text-neutral-900 text-sm">AI Content Wizard</h2>
+              <p className="text-xs text-neutral-500 mt-1">
+                {inProgressCount} in progress · {reviewCount} awaiting review. Create blog articles, social posts, or packages.
               </p>
             </div>
             <button
-              onClick={() => setCurrentView("content")}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-white border border-neutral-300 text-neutral-800 text-xs font-medium hover:bg-neutral-50 transition-colors cursor-pointer"
+              onClick={() => navigate({ view: "content", section: "create" })}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 transition cursor-pointer"
             >
-              <span>Open Article Workspace</span>
+              <span>Start Creating</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* Card 3: Brand Brain Ingestion */}
-          <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 hover:border-neutral-300 transition-colors">
+          <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                Knowledge
+              <span className="text-xs font-medium px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
+                Publish & Schedule
               </span>
-              <BookOpen className="w-4 h-4 text-blue-600" />
+              <CalendarClock className="w-4 h-4 text-purple-600" />
             </div>
             <div>
-              <h2 className="font-semibold text-neutral-900 text-base">Brand Brain Intelligence</h2>
+              <h2 className="font-semibold text-neutral-900 text-sm">Publishing Queue</h2>
               <p className="text-xs text-neutral-500 mt-1">
-                {currentWebsite?.domain
-                  ? `Connected domain: ${currentWebsite.domain}. Maintain brand voice, products, and evidence claims.`
-                  : "Configure products, target personas, terminology rules, and policies for this brand."}
+                {scheduledCount} scheduled · {publishedCount} published{failureCount > 0 ? ` · ${failureCount} failed` : ""}.
               </p>
             </div>
             <button
-              onClick={() => setCurrentView("brand-brain")}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-white border border-neutral-300 text-neutral-800 text-xs font-medium hover:bg-neutral-50 transition-colors cursor-pointer"
+              onClick={() => navigate({ view: "content", section: "publish" })}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-white border border-neutral-300 text-neutral-800 text-xs font-medium hover:bg-neutral-50 transition cursor-pointer"
             >
-              <span>Go to Brand Brain</span>
+              <span>Open Publish</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                Brand & Growth
+              </span>
+              {growthRecsCount > 0 ? (
+                <TrendingUp className="w-4 h-4 text-blue-600" />
+              ) : (
+                <BookOpen className="w-4 h-4 text-blue-600" />
+              )}
+            </div>
+            <div>
+              <h2 className="font-semibold text-neutral-900 text-sm">Brand Brain & Growth</h2>
+              <p className="text-xs text-neutral-500 mt-1">
+                {currentWebsite?.domain
+                  ? `Website: ${currentWebsite.domain}. ${growthRecsCount} growth recommendations ready.`
+                  : "Configure Brand Brain knowledge and connect GSC/GA4 in Growth."}
+              </p>
+            </div>
+            <button
+              onClick={() => navigate({ view: "brand-brain", section: "profile" })}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-white border border-neutral-300 text-neutral-800 text-xs font-medium hover:bg-neutral-50 transition cursor-pointer"
+            >
+              <span>Open Brand Brain</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>

@@ -2,22 +2,19 @@ import { useApp } from "../../context/AppContext.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { Header } from "./Header.tsx";
 import { HomeView } from "../views/HomeView.tsx";
-import { OpportunitiesView } from "../views/OpportunitiesView.tsx";
 import { ContentView } from "../views/ContentView.tsx";
-import { CalendarView } from "../views/CalendarView.tsx";
 import { GrowthView } from "../views/GrowthView.tsx";
 import { BrandBrainView } from "../views/BrandBrainView.tsx";
 import { SettingsView } from "../views/SettingsView.tsx";
 import { AuthView } from "../views/AuthView.tsx";
-import { ResearchView } from "../views/ResearchView.tsx";
 
 export function Shell() {
-  const { currentView, setCurrentView, loadDemoWorkspace } = useApp();
+  const { currentView, navigate, loadDemoWorkspace } = useApp();
 
   if (currentView === "auth") {
     return (
       <AuthView
-        onSuccess={() => setCurrentView("home")}
+        onSuccess={() => navigate({ view: "content", section: "pipeline" })}
         onExploreDemo={() => loadDemoWorkspace()}
       />
     );
@@ -25,29 +22,32 @@ export function Shell() {
 
   const renderView = () => {
     switch (currentView) {
-      case "home":
-        return <HomeView />;
-      case "opportunities":
-        return <OpportunitiesView />;
-      case "research":
-        return <ResearchView />;
       case "content":
         return <ContentView />;
-      case "calendar":
-        return <CalendarView />;
-      case "growth":
-        return <GrowthView />;
+      case "overview":
+        return <HomeView />;
       case "brand-brain":
         return <BrandBrainView />;
+      case "growth":
+        return <GrowthView />;
+      case "integrations":
+        return <SettingsView initialAdminTab="integrations" />;
+      case "team":
+        return <SettingsView initialAdminTab="team" />;
+      case "billing":
+        return <SettingsView initialAdminTab="billing" />;
       case "settings":
-        return <SettingsView />;
+        return <SettingsView initialAdminTab="settings" />;
       default:
-        return <HomeView />;
+        return <ContentView />;
     }
   };
 
   return (
-    <div id="omnirank-root" className="flex h-screen w-screen overflow-hidden bg-neutral-100 font-sans antialiased text-neutral-900">
+    <div
+      id="omnirank-root"
+      className="flex h-screen w-screen overflow-hidden bg-neutral-100 font-sans antialiased text-neutral-900"
+    >
       <Sidebar />
       <div className="flex-1 flex flex-col h-full overflow-hidden">
         <Header />

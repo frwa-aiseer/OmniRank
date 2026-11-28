@@ -1,0 +1,35 @@
+{
+  "version": "3.0-OR-W01",
+  "generatedAt": "2026-11-28T05:15:00Z",
+  "overallStatus": "ALPHA_CODE_AND_DB_VERIFIED_EXTERNAL_OAUTH_STRIPE_PENDING",
+  "checkpoints": {
+    "W01-A": { "name": "Preflight & Requirements Reconciliation", "status": "PASS" },
+    "W01-B": { "name": "Navigation Continuity, Simplified Sidebar & Unified Content Studio", "status": "PASS" },
+    "W01-C": { "name": "4-Column Kanban, Migration 00019 & Authoritative Overview", "status": "PASS" },
+    "W01-D": { "name": "Simplified 4-Section Brand Brain & Website Knowledge Engine", "status": "PASS" },
+    "W01-E": { "name": "Idea Discovery Agent, Feedback Learning & Keyword Intelligence", "status": "PASS" },
+    "W01-F": { "name": "OpenRouter Dynamic Catalog, Orchestration, Outlines & Wizard", "status": "PASS" },
+    "W01-G": { "name": "BlockNote Editor Continuity, Optimize Workspace & Trusted Audits", "status": "PASS" },
+    "W01-H": { "name": "WordPress Publishing, Article Scheduling & Social Content Outputs", "status": "PASS" },
+    "W01-I": {
+      "name": "Growth Brain (OR-P11: GSC + GA4 + Recommendations)",
+      "status": "PARTIAL",
+      "codeAndDbStatus": "PASS",
+      "liveExternalStatus": "BLOCKED",
+      "blocker": "GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GSC_SITE_URL, GA4_PROPERTY_ID not configured"
+    },
+    "W01-J": {
+      "name": "Automation Engine, Billing/Entitlements (OR-P12) & Real RLS Diagnostics",
+      "status": "PARTIAL",
+      "codeAndDbStatus": "PASS",
+      "liveExternalStatus": "BLOCKED",
+      "blocker": "STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET not configured for live Stripe Sandbox checkout"
+    },
+    "W01-K": { "name": "Full Alpha Verification, Documentation & CI Gate", "status": "PASS" }
+  },
+  "liveExternalChecksPending": [
+    "Hosted Supabase DDL migration deployment for 00013..00019 (DATABASE_URL / Supabase CLI token required; all 20 migrations verified in isolated PostgreSQL 17 + CI)",
+    "Live Google OAuth + GSC/GA4 sync verification (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GSC_SITE_URL, GA4_PROPERTY_ID required)",
+    "Live Stripe Sandbox webhook & checkout verification (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET required)"
+  ]
+}

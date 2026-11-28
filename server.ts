@@ -8,6 +8,10 @@ import articleRouter from "./src/server/routes/article.ts";
 import opportunitiesRouter from "./src/server/routes/opportunities.ts";
 import { researchRouter } from "./src/server/routes/research.ts";
 import { publishingRouter } from "./src/server/routes/publishing.ts";
+import { overviewRouter } from "./src/server/routes/overview.ts";
+import { workflowV3Router } from "./src/server/routes/workflow-v3.ts";
+import { growthRouter } from "./src/server/routes/growth.ts";
+import { automationBillingRouter } from "./src/server/routes/automation-billing.ts";
 
 async function startServer() {
   const app = express();
@@ -33,6 +37,18 @@ async function startServer() {
 
   // Publishing API (OR-P10)
   app.use("/api/publishing", publishingRouter);
+
+  // Authoritative Overview API (OR-W01 V3.0)
+  app.use("/api/overview", overviewRouter);
+
+  // Unified V3.0 Workflow API (Website Knowledge, Discovery, Keywords, Outlines, AI Catalog, Social, RLS Diagnostics)
+  app.use("/api/workflow", workflowV3Router);
+
+  // Growth Brain API (OR-P11: GSC, GA4, Recommendations)
+  app.use("/api/growth", growthRouter);
+
+  // Automation Engine & Billing/Entitlements API (OR-P12)
+  app.use("/api/ops", automationBillingRouter);
 
   // Health and Diagnostic API route
   app.get("/api/health", (req, res) => {

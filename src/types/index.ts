@@ -1,13 +1,21 @@
 export type AppView =
+  | "content"
+  | "overview"
+  | "brand-brain"
+  | "growth"
+  | "integrations"
+  | "settings"
+  | "team"
+  | "billing"
+  | "auth"
+  // Legacy aliases transparently redirected by router.ts
   | "home"
   | "opportunities"
   | "research"
-  | "content"
   | "calendar"
-  | "growth"
-  | "brand-brain"
-  | "settings"
-  | "auth";
+  | "evidence"
+  | "competitors"
+  | "automations";
 
 export type OrgRole = "owner" | "admin" | "member";
 export type BrandRole = "strategist" | "writer" | "reviewer" | "viewer";

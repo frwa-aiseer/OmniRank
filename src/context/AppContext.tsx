@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from "react";
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from "react";
 import {
   AppView,
   Organization,
@@ -13,12 +13,25 @@ import {
   OpportunitySignal,
   GrowthMetrics,
 } from "../types/index.ts";
+import {
+  CanonicalAppView,
+  NavigationState,
+  DEFAULT_AUTHENTICATED_NAV,
+  resolveCanonicalDestination,
+  parseUrlToNavState,
+  serializeNavStateToUrl,
+  saveUserNavState,
+  loadUserNavState,
+  clearUserNavState,
+} from "../lib/navigation/router.ts";
 import { supabase } from "../lib/supabase/client.ts";
 import { isLiveBrowserSupabaseConfigured } from "../lib/env.ts";
 
 interface AppContextType {
-  currentView: AppView;
+  currentView: CanonicalAppView;
+  navState: NavigationState;
   setCurrentView: (view: AppView) => void;
+  navigate: (target: Partial<Omit<NavigationState, "view">> & { view?: AppView }) => void;
   organizations: Organization[];
   currentOrg: Organization;
   setCurrentOrg: (org: Organization) => void;
@@ -192,12 +205,95 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 export function AppProvider({ children }: { children: ReactNode }) {
   const isLiveSupabase = isLiveBrowserSupabaseConfigured();
 
-  const [currentView, setCurrentView] = useState<AppView>(isLiveSupabase ? "auth" : "home");
+  const initialNavFromUrl =
+    typeof window !== "undefined"
+      ? parseUrlToNavState(window.location.pathname, window.location.search)
+      : null;
+
+  const [navState, setNavState] = useState<NavigationState>(() => {
+    if (isLiveSupabase) {
+      return { view: "auth" };
+    }
+    return initialNavFromUrl ?? DEFAULT_AUTHENTICATED_NAV;
+  });
+  const currentView: CanonicalAppView = navState.view;
+
+  // Refs to prevent stale closures in Supabase auth listeners (fixes tab-switch reset bug)
+  const navStateRef = useRef<NavigationState>(navState);
+  navStateRef.current = navState;
+  const authenticatedUserIdRef = useRef<string | null>(isLiveSupabase ? null : defaultUser.id);
+  const currentOrgRef = useRef<Organization>(isLiveSupabase ? placeholderEmptyOrg : initialOrgs[0]);
+  const currentBrandRef = useRef<Brand>(isLiveSupabase ? placeholderEmptyBrand : initialBrands[0]);
+
   const [organizations, setOrganizations] = useState<Organization[]>(isLiveSupabase ? [] : initialOrgs);
   const [currentOrg, setCurrentOrg] = useState<Organization>(isLiveSupabase ? placeholderEmptyOrg : initialOrgs[0]);
+  currentOrgRef.current = currentOrg;
 
   const [brands, setBrands] = useState<Brand[]>(isLiveSupabase ? [] : initialBrands);
   const [currentBrand, setCurrentBrand] = useState<Brand>(isLiveSupabase ? placeholderEmptyBrand : initialBrands[0]);
+  currentBrandRef.current = currentBrand;
+
+  const navigate = useCallback(
+    (target: Partial<Omit<NavigationState, "view">> & { view?: AppView }) => {
+      const prev = navStateRef.current;
+      const next = target.view
+        ? resolveCanonicalDestination(target.view, {
+            section: target.section,
+            articleId: target.articleId,
+            ideaId: target.ideaId,
+            brandId: target.brandId ?? (currentBrandRef.current?.id !== placeholderEmptyBrand.id ? currentBrandRef.current?.id : prev.brandId),
+            orgId: target.orgId ?? (currentOrgRef.current?.id !== placeholderEmptyOrg.id ? currentOrgRef.current?.id : prev.orgId),
+          })
+        : {
+            ...prev,
+            ...target,
+            view: prev.view,
+          };
+
+      setNavState(next);
+      navStateRef.current = next;
+
+      if (typeof window !== "undefined" && next.view !== "auth") {
+        const nextUrl = serializeNavStateToUrl(next);
+        if (window.location.pathname + window.location.search !== nextUrl) {
+          window.history.pushState(next, "", nextUrl);
+        }
+      }
+      if (authenticatedUserIdRef.current && next.view !== "auth") {
+        saveUserNavState(authenticatedUserIdRef.current, next);
+      }
+    },
+    []
+  );
+
+  const setCurrentView = useCallback(
+    (view: AppView) => {
+      if (view === "auth") {
+        setNavState({ view: "auth" });
+        navStateRef.current = { view: "auth" };
+        return;
+      }
+      navigate({ view });
+    },
+    [navigate]
+  );
+
+  // Sync browser Back/Forward (popstate) without resetting state
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handlePopState = () => {
+      if (!authenticatedUserIdRef.current && isLiveSupabase) return;
+      const parsed = parseUrlToNavState(window.location.pathname, window.location.search);
+      const next = parsed ?? DEFAULT_AUTHENTICATED_NAV;
+      setNavState(next);
+      navStateRef.current = next;
+      if (authenticatedUserIdRef.current && next.view !== "auth") {
+        saveUserNavState(authenticatedUserIdRef.current, next);
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [isLiveSupabase]);
 
   const [websites, setWebsites] = useState<Website[]>(isLiveSupabase ? [] : initialWebsites);
   const [currentWebsite, setCurrentWebsite] = useState<Website | null>(isLiveSupabase ? null : initialWebsites[0]);
@@ -496,27 +592,62 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
         if (!session?.user) {
           if (isMounted) {
+            authenticatedUserIdRef.current = null;
             setIsAuthenticated(false);
-            setCurrentView("auth");
+            setNavState({ view: "auth" });
+            navStateRef.current = { view: "auth" };
           }
           await refreshRlsStatus();
           return;
         }
 
+        const isSameAlreadyAuthenticatedUser =
+          authenticatedUserIdRef.current === session.user.id &&
+          navStateRef.current.view !== "auth";
+
+        authenticatedUserIdRef.current = session.user.id;
+
         if (isMounted) {
           setIsAuthenticated(true);
           const userMeta = session.user.user_metadata || {};
-          const profile: UserProfile = {
+          setCurrentUser((prev) => ({
+            ...prev,
             id: session.user.id,
             email: session.user.email || "",
             fullName: userMeta.full_name || session.user.email?.split("@")[0] || "User",
-            orgRole: "member",
-            brandRole: "viewer",
-          };
-          setCurrentUser(profile);
-          if (currentView === "auth") {
-            setCurrentView("home");
+          }));
+
+          // Only resolve initial landing destination when transitioning out of "auth".
+          // NEVER reset navigation or editor state on focus / tab switch / token refresh!
+          if (navStateRef.current.view === "auth") {
+            const urlDest =
+              typeof window !== "undefined"
+                ? parseUrlToNavState(window.location.pathname, window.location.search)
+                : null;
+            const savedDest = loadUserNavState(session.user.id);
+            const restored =
+              (urlDest && urlDest.view !== "auth" ? urlDest : null) ??
+              savedDest ??
+              DEFAULT_AUTHENTICATED_NAV;
+            setNavState(restored);
+            navStateRef.current = restored;
+            if (typeof window !== "undefined") {
+              const targetUrl = serializeNavStateToUrl(restored);
+              if (window.location.pathname + window.location.search !== targetUrl) {
+                window.history.replaceState(restored, "", targetUrl);
+              }
+            }
           }
+        }
+
+        // If this is a tab-switch/focus re-emission for the same user who already has tenancy loaded,
+        // skip overwriting currentOrg/currentBrand so we never lose active workspace context.
+        if (
+          isSameAlreadyAuthenticatedUser &&
+          currentOrgRef.current?.id &&
+          currentOrgRef.current.id !== placeholderEmptyOrg.id
+        ) {
+          return;
         }
 
         // Fetch user's real organizations from live backend
@@ -532,8 +663,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (isMounted && Array.isArray(userOrgs)) {
           if (userOrgs.length > 0) {
             setOrganizations(userOrgs);
-            const activeOrg = userOrgs[0];
+            const savedNav = loadUserNavState(session.user.id);
+            const preferredOrgId = navStateRef.current.orgId || savedNav?.orgId || currentOrgRef.current?.id;
+            const activeOrg =
+              userOrgs.find((o: Organization) => o.id === preferredOrgId) || userOrgs[0];
             setCurrentOrg(activeOrg);
+            currentOrgRef.current = activeOrg;
 
             // Fetch brands for active organization
             const brandsRes = await fetch(`/api/tenancy/organizations/${activeOrg.id}/brands`, {
@@ -547,11 +682,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
               const { brands: orgBrands } = await brandsRes.json();
               if (Array.isArray(orgBrands) && orgBrands.length > 0) {
                 setBrands(orgBrands);
-                activeBrand = orgBrands[0];
+                const preferredBrandId =
+                  navStateRef.current.brandId || savedNav?.brandId || currentBrandRef.current?.id;
+                activeBrand =
+                  orgBrands.find((b: Brand) => b.id === preferredBrandId) || orgBrands[0];
                 setCurrentBrand(activeBrand);
+                currentBrandRef.current = activeBrand;
 
                 // Fetch websites for active brand
-                const webRes = await fetch(`/api/tenancy/brands/${orgBrands[0].id}/websites`, {
+                const webRes = await fetch(`/api/tenancy/brands/${activeBrand.id}/websites`, {
                   headers: {
                     Authorization: `Bearer ${session.access_token}`,
                   },
@@ -596,11 +735,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((event) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === "SIGNED_OUT") {
         if (isMounted) {
+          clearUserNavState(authenticatedUserIdRef.current ?? undefined);
+          authenticatedUserIdRef.current = null;
           setIsAuthenticated(false);
-          setCurrentView("auth");
+          setNavState({ view: "auth" });
+          navStateRef.current = { view: "auth" };
           setOrganizations([]);
           setCurrentOrg(placeholderEmptyOrg);
           setBrands([]);
@@ -619,8 +761,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         refreshRlsStatus();
       } else if (event === "SIGNED_IN") {
+        // Ignore redundant SIGNED_IN fired by Supabase on browser tab focus if same user is already loaded
+        if (
+          session?.user?.id &&
+          authenticatedUserIdRef.current === session.user.id &&
+          navStateRef.current.view !== "auth"
+        ) {
+          return;
+        }
         initAuth();
       }
+      // TOKEN_REFRESHED intentionally does NOT reset navigation, org, brand, or editor state!
     });
 
     return () => {
@@ -710,14 +861,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [currentOrg?.id, currentBrand?.id, isLiveSupabase, isAuthenticated]);
 
   const signOut = async () => {
+    clearUserNavState(authenticatedUserIdRef.current ?? undefined);
+    authenticatedUserIdRef.current = null;
     if (isLiveSupabase) {
       await supabase.auth.signOut();
     }
     setIsAuthenticated(false);
-    setCurrentView("auth");
+    setNavState({ view: "auth" });
+    navStateRef.current = { view: "auth" };
   };
 
   const loadDemoWorkspace = () => {
+    authenticatedUserIdRef.current = defaultUser.id;
     setOrganizations(initialOrgs);
     setCurrentOrg(initialOrgs[0]);
     setBrands(initialBrands);
@@ -725,7 +880,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setWebsites(initialWebsites);
     setCurrentWebsite(initialWebsites[0] || null);
     setCurrentUser(defaultUser);
-    setCurrentView("home");
+    navigate({ view: "content", section: "pipeline", brandId: initialBrands[0].id, orgId: initialOrgs[0].id });
   };
 
   const createOrg = async (name: string, slug: string): Promise<Organization> => {
@@ -1017,7 +1172,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     <AppContext.Provider
       value={{
         currentView,
+        navState,
         setCurrentView,
+        navigate,
         organizations,
         currentOrg,
         setCurrentOrg,

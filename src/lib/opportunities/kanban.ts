@@ -1,8 +1,18 @@
 import { Article, ArticleStatus } from "../../types/article.ts";
 
-export type KanbanStageId = "ideation" | "in_progress" | "published";
+export type KanbanStageId = "ideation" | "in_progress" | "scheduled" | "published";
 
 export type DraftPriority = "high" | "medium" | "low";
+
+export const CONTENT_TYPES = [
+  { id: "blog_article", label: "Blog Article" },
+  { id: "social_post", label: "Social Post" },
+  { id: "product_description", label: "Product Description" },
+  { id: "service_description", label: "Service Description" },
+  { id: "blog_social_package", label: "Blog + Social Package" },
+] as const;
+
+export type ContentTypeId = (typeof CONTENT_TYPES)[number]["id"];
 
 export interface KanbanStageDefinition {
   id: KanbanStageId;
@@ -26,9 +36,9 @@ export const KANBAN_STAGES: readonly KanbanStageDefinition[] = [
   },
   {
     id: "in_progress",
-    label: "In-Progress",
-    shortLabel: "In-Progress",
-    description: "Research, briefs, active drafting, editorial review, and scheduled pieces",
+    label: "In Progress",
+    shortLabel: "In Progress",
+    description: "Research, outlines, active drafting, editorial review, and approved pieces",
     statuses: [
       "researching",
       "brief",
@@ -36,10 +46,18 @@ export const KANBAN_STAGES: readonly KanbanStageDefinition[] = [
       "ai_review",
       "human_review",
       "approved",
-      "scheduled",
     ],
     defaultStatus: "drafting",
     requiresApprovalRole: false,
+  },
+  {
+    id: "scheduled",
+    label: "Scheduled",
+    shortLabel: "Scheduled",
+    description: "Approved content scheduled for publication on a target date",
+    statuses: ["scheduled"],
+    defaultStatus: "scheduled",
+    requiresApprovalRole: true,
   },
   {
     id: "published",

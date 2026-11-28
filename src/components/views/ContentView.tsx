@@ -1,26 +1,44 @@
 /**
- * OR-P05-FINAL — Content View (Article List + Editor Integration)
+ * OR-W01 V3.0 — Unified Content Studio
  *
- * Live mode: uses authenticated /api/articles endpoints with Supabase session bearer token.
- * Demo mode: uses in-memory behavior explicitly in client state.
- * Never imports or executes server ArticleRepository in the browser.
+ * Consolidates the entire content lifecycle into 4 connected tabs:
+ *   A. Ideas & Pipeline (4-Column Kanban + Idea Discovery Agent)
+ *   B. Create (AI-First Content Creation Wizard: Keywords, Outline, OpenRouter Models, Manual Write)
+ *   C. Optimize (SEO/GEO/Brand/Evidence Audits + Website Knowledge Link Planner)
+ *   D. Publish (WordPress Publish/Schedule + Platform-Specific Social Outputs)
+ *
+ * Preserves full BlockNote ArticleEditorView with URL-synced `articleId` so tab switches
+ * and page reloads never lose the active article or workspace state.
  */
 
 import { useState, useCallback, useEffect } from "react";
 import {
   FileText,
   Plus,
-  CheckCircle,
-  Clock,
+  Sparkles,
+  CheckCircle2,
   Eye,
-  Trash2,
-  X,
-  AlertCircle,
   ArrowLeft,
+  Kanban,
+  Wand2,
+  ShieldCheck,
+  Send,
+  Globe,
+  Search,
+  Share2,
+  Link2,
+  Copy,
+  Check,
+  AlertCircle,
+  Loader2,
+  ListChecks,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 import { supabase } from "../../lib/supabase/client.ts";
 import { ArticleEditorView } from "./ArticleEditorView.tsx";
+import { OpportunitiesView } from "./OpportunitiesView.tsx";
+import { CONTENT_TYPES, ContentTypeId } from "../../lib/opportunities/kanban.ts";
+import { ContentStudioSection } from "../../lib/navigation/router.ts";
 import {
   ArticleEnvelope,
   ArticleVersion,
@@ -29,127 +47,184 @@ import {
   ArticleStatus,
 } from "../../types/article.ts";
 
-// ============================================================================
-// Demo In-Memory Store (client-only, used only when isLiveSupabase === false)
-// ============================================================================
+const demoArticlesStore = new Map<string, Article[]>();
+const demoWorkingDocsStore = new Map<string, ArticleEnvelope>();
+const demoVersionsStore = new Map<string, ArticleVersion[]>();
 
-const demoArticlesStore = new Map<string, Article[]>(); // brandId -> articles
-const demoWorkingDocsStore = new Map<string, ArticleEnvelope>(); // articleId -> workingDoc
-const demoVersionsStore = new Map<string, ArticleVersion[]>(); // articleId -> versions
-
-// ============================================================================
-// Live API Client
-// ============================================================================
-
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  const token = sessionData.session?.access_token;
-  return {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
+async function getAuthHeaders(isLiveSupabase: boolean): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (isLiveSupabase) {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token;
+    if (token) headers.Authorization = `Bearer ${token}`;
+  } else {
+    headers.Authorization = "Bearer demo-token";
+  }
+  return headers;
 }
 
-// ============================================================================
-// ContentView
-// ============================================================================
+interface CatalogModel {
+  id: string;
+  name: string;
+  isFree: boolean;
+  promptPricePerMillion: number;
+  completionPricePerMillion: number;
+}
+
+interface KeywordItemRow {
+  keyword: string;
+  keyword_role?: string;
+  keywordRole?: string;
+  search_intent?: string;
+  searchIntent?: string;
+  opportunity_score?: number;
+  opportunityScore?: number;
+  external_metrics_status?: string;
+  externalMetricsStatus?: string;
+}
+
+interface SocialOutputRow {
+  id?: string;
+  platform: string;
+  title: string;
+  body: string;
+  hashtags?: string[];
+  status?: string;
+  publication_mode?: string;
+}
 
 export function ContentView() {
-  const { currentBrand, currentUser, isLiveSupabase } = useApp();
+  const { currentBrand, currentUser, isLiveSupabase, navState, navigate } = useApp();
 
-  // ---- List state ----
+  const rawSection = (navState.section || "pipeline") as ContentStudioSection;
+  const activeTab: ContentStudioSection = ["pipeline", "create", "optimize", "publish"].includes(rawSection)
+    ? rawSection
+    : "pipeline";
+
+  const setActiveTab = (section: ContentStudioSection) => {
+    navigate({ view: "content", section, articleId: undefined });
+  };
+
+  // ---- Articles & Editor state ----
   const [articles, setArticles] = useState<Article[]>([]);
   const [loadingList, setLoadingList] = useState(false);
-
-  // ---- Create state ----
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [newTitle, setNewTitle] = useState("");
-  const [newSlug, setNewSlug] = useState("");
-  const [formError, setFormError] = useState("");
-
-  // ---- Editor state ----
   const [editingArticle, setEditingArticle] = useState<Article | null>(null);
   const [editingWorkingDoc, setEditingWorkingDoc] = useState<ArticleEnvelope | undefined>(undefined);
   const [editingVersions, setEditingVersions] = useState<ArticleVersion[]>([]);
   const [editorLoading, setEditorLoading] = useState(false);
 
-  const brandId = currentBrand?.id ?? "";
-  const orgId =
-    (currentBrand as unknown as Record<string, string>)?.organizationId ??
-    "11111111-1111-4000-8000-111111111111";
-  const userId =
-    (currentUser as unknown as Record<string, string>)?.id ??
-    "00000000-0000-4000-8000-000000000001";
+  // ---- Idea Discovery quick ingest state ----
+  const [ideaUrl, setIdeaUrl] = useState("");
+  const [ideaTitle, setIdeaTitle] = useState("");
+  const [ideaNotes, setIdeaNotes] = useState("");
+  const [ingestingIdea, setIngestingIdea] = useState(false);
+  const [ideaMessage, setIdeaMessage] = useState<string | null>(null);
+  const [ideaError, setIdeaError] = useState<string | null>(null);
 
-  // ---- API Operations (Live vs Demo) ----
+  // ---- AI-First Creation Wizard state ----
+  const [contentType, setContentType] = useState<ContentTypeId>("blog_article");
+  const [wizardTopic, setWizardTopic] = useState("");
+  const [wizardSeeds, setWizardSeeds] = useState("");
+  const [wizardCompetitors, setWizardCompetitors] = useState("");
+  const [costMode, setCostMode] = useState<"free_only" | "economy_within_budget" | "quality_within_budget">("free_only");
+  const [executionMode, setExecutionMode] = useState<"automatic" | "single_model" | "multi_agent">("automatic");
+  const [catalogModels, setCatalogModels] = useState<CatalogModel[]>([]);
+  const [selectedModelId, setSelectedModelId] = useState<string>("");
+  const [keywordItems, setKeywordItems] = useState<KeywordItemRow[]>([]);
+  const [keywordSetId, setKeywordSetId] = useState<string | null>(null);
+  const [outlineDraft, setOutlineDraft] = useState<Record<string, unknown> | null>(null);
+  const [wizardBusy, setWizardBusy] = useState(false);
+  const [wizardError, setWizardError] = useState<string | null>(null);
+  const [wizardStatus, setWizardStatus] = useState<string | null>(null);
 
-  const apiListArticles = useCallback(async (bId: string): Promise<Article[]> => {
-    if (!bId) return [];
-    if (isLiveSupabase) {
-      const res = await fetch(`/api/articles/${bId}`, { headers: await getAuthHeaders() });
-      if (!res.ok) throw new Error(`Failed to list articles (${res.status})`);
-      const data = await res.json();
-      return data.articles ?? [];
+  // ---- Optimize (Link Suggestions) state ----
+  const [selectedOptArticleId, setSelectedOptArticleId] = useState<string>("");
+  const [linkSuggestions, setLinkSuggestions] = useState<Array<{ targetUrl: string; anchorText: string; placementSection: string; relevanceScore: number; rationale: string }>>([]);
+  const [loadingLinks, setLoadingLinks] = useState(false);
+
+  // ---- Publish & Social Outputs state ----
+  const [selectedPubArticleId, setSelectedPubArticleId] = useState<string>("");
+  const [scheduleDateTime, setScheduleDateTime] = useState<string>("");
+  const [socialOutputs, setSocialOutputs] = useState<SocialOutputRow[]>([]);
+  const [generatingSocial, setGeneratingSocial] = useState(false);
+  const [publishFeedback, setPublishFeedback] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const brandId = currentBrand?.id && currentBrand.id !== "00000000-0000-0000-0000-000000000000" ? currentBrand.id : "";
+  const orgId = currentBrand?.organizationId ?? "11111111-1111-4000-8000-111111111111";
+  const userId = currentUser?.id ?? "00000000-0000-4000-8000-000000000001";
+
+  // ---- Articles API ----
+  const loadArticles = useCallback(async () => {
+    if (!brandId) {
+      setArticles([]);
+      return;
     }
-    return demoArticlesStore.get(bId) ?? [];
-  }, [isLiveSupabase]);
-
-  const apiCreateArticle = useCallback(
-    async (params: { title: string; slug: string }): Promise<Article> => {
+    setLoadingList(true);
+    try {
       if (isLiveSupabase) {
-        const res = await fetch(`/api/articles/${brandId}`, {
-          method: "POST",
-          headers: await getAuthHeaders(),
-          body: JSON.stringify({
-            organizationId: orgId,
-            title: params.title,
-            slug: params.slug,
-            locale: "en",
-          }),
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || `Failed to create article (${res.status})`);
+        const res = await fetch(`/api/articles/${brandId}`, { headers: await getAuthHeaders(isLiveSupabase) });
+        if (res.ok) {
+          const data = await res.json();
+          setArticles(data.articles ?? []);
         }
-        const data = await res.json();
-        return data.article;
+      } else {
+        setArticles(demoArticlesStore.get(brandId) ?? []);
       }
+    } catch {
+      // non-fatal
+    } finally {
+      setLoadingList(false);
+    }
+  }, [brandId, isLiveSupabase]);
 
-      // Demo mode
-      const now = new Date().toISOString();
-      const newArt: Article = {
-        id: crypto.randomUUID(),
-        organizationId: orgId,
-        brandId,
-        schemaVersion: ARTICLE_SCHEMA_VERSION,
-        status: "drafting" as ArticleStatus,
-        title: params.title,
-        slug: params.slug,
-        locale: "en",
-        seo: {},
-        geo: {},
-        metadata: {},
-        sources: [],
-        relationships: [],
-        createdBy: userId,
-        createdAt: now,
-        updatedAt: now,
-      };
-      const currentList = demoArticlesStore.get(brandId) ?? [];
-      demoArticlesStore.set(brandId, [newArt, ...currentList]);
-      return newArt;
-    },
-    [isLiveSupabase, brandId, orgId, userId]
-  );
+  useEffect(() => {
+    loadArticles();
+  }, [loadArticles]);
+
+  // Load OpenRouter dynamic model catalog when Create tab is opened
+  useEffect(() => {
+    if (activeTab !== "create" || catalogModels.length > 0) return;
+    (async () => {
+      try {
+        const res = await fetch("/api/workflow/ai/models", { headers: await getAuthHeaders(isLiveSupabase) });
+        if (res.ok) {
+          const data = await res.json();
+          const list: CatalogModel[] = data.models ?? [];
+          setCatalogModels(list);
+          if (list.length > 0 && !selectedModelId) {
+            setSelectedModelId(list[0].id);
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+  }, [activeTab, catalogModels.length, isLiveSupabase, selectedModelId]);
+
+  // Load social outputs when Publish tab is opened
+  useEffect(() => {
+    if (activeTab !== "publish" || !brandId) return;
+    (async () => {
+      try {
+        const res = await fetch(`/api/workflow/social/${brandId}`, { headers: await getAuthHeaders(isLiveSupabase) });
+        if (res.ok) {
+          const data = await res.json();
+          setSocialOutputs(data.outputs ?? []);
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+  }, [activeTab, brandId, isLiveSupabase]);
 
   const apiGetWorkingDocument = useCallback(
     async (artId: string, bId: string): Promise<ArticleEnvelope | null> => {
       if (isLiveSupabase) {
         const res = await fetch(`/api/articles/${bId}/${artId}/working-document`, {
-          headers: await getAuthHeaders(),
+          headers: await getAuthHeaders(isLiveSupabase),
         });
-        if (res.status === 404) return null;
-        if (!res.ok) throw new Error(`Failed to fetch working document (${res.status})`);
+        if (res.status === 404 || !res.ok) return null;
         const data = await res.json();
         return data.workingDocument?.content ?? null;
       }
@@ -157,6 +232,48 @@ export function ContentView() {
     },
     [isLiveSupabase]
   );
+
+  const apiListVersions = useCallback(
+    async (artId: string, bId: string): Promise<ArticleVersion[]> => {
+      if (isLiveSupabase) {
+        const res = await fetch(`/api/articles/${bId}/${artId}/versions`, {
+          headers: await getAuthHeaders(isLiveSupabase),
+        });
+        if (!res.ok) return [];
+        const data = await res.json();
+        return data.versions ?? [];
+      }
+      return demoVersionsStore.get(artId) ?? [];
+    },
+    [isLiveSupabase]
+  );
+
+  const openEditor = useCallback(
+    async (article: Article) => {
+      setEditorLoading(true);
+      setEditingArticle(article);
+      navigate({ view: "content", section: activeTab, articleId: article.id });
+      try {
+        const [workingDoc, versionList] = await Promise.all([
+          apiGetWorkingDocument(article.id, article.brandId),
+          apiListVersions(article.id, article.brandId),
+        ]);
+        setEditingWorkingDoc(workingDoc ?? undefined);
+        setEditingVersions(versionList);
+      } finally {
+        setEditorLoading(false);
+      }
+    },
+    [activeTab, apiGetWorkingDocument, apiListVersions, navigate]
+  );
+
+  // Restore open editor automatically from URL `articleId` after reload
+  useEffect(() => {
+    if (navState.articleId && !editingArticle && articles.length > 0) {
+      const found = articles.find((a) => a.id === navState.articleId);
+      if (found) openEditor(found);
+    }
+  }, [navState.articleId, editingArticle, articles, openEditor]);
 
   const apiAutosave = useCallback(
     async (content: ArticleEnvelope): Promise<void> => {
@@ -166,7 +283,7 @@ export function ContentView() {
           `/api/articles/${editingArticle.brandId}/${editingArticle.id}/autosave`,
           {
             method: "PUT",
-            headers: await getAuthHeaders(),
+            headers: await getAuthHeaders(isLiveSupabase),
             body: JSON.stringify({ content, organizationId: editingArticle.organizationId }),
           }
         );
@@ -189,12 +306,8 @@ export function ContentView() {
           `/api/articles/${editingArticle.brandId}/${editingArticle.id}/versions`,
           {
             method: "POST",
-            headers: await getAuthHeaders(),
-            body: JSON.stringify({
-              content,
-              label,
-              organizationId: editingArticle.organizationId,
-            }),
+            headers: await getAuthHeaders(isLiveSupabase),
+            body: JSON.stringify({ content, label, organizationId: editingArticle.organizationId }),
           }
         );
         if (!res.ok) {
@@ -204,8 +317,6 @@ export function ContentView() {
         const data = await res.json();
         return data.version;
       }
-
-      // Demo mode
       const currentVers = demoVersionsStore.get(editingArticle.id) ?? [];
       const newVer: ArticleVersion = {
         id: crypto.randomUUID(),
@@ -225,21 +336,6 @@ export function ContentView() {
     [isLiveSupabase, editingArticle, userId]
   );
 
-  const apiListVersions = useCallback(
-    async (artId: string, bId: string): Promise<ArticleVersion[]> => {
-      if (isLiveSupabase) {
-        const res = await fetch(`/api/articles/${bId}/${artId}/versions`, {
-          headers: await getAuthHeaders(),
-        });
-        if (!res.ok) return [];
-        const data = await res.json();
-        return data.versions ?? [];
-      }
-      return demoVersionsStore.get(artId) ?? [];
-    },
-    [isLiveSupabase]
-  );
-
   const apiRestoreVersion = useCallback(
     async (versionId: string): Promise<ArticleEnvelope> => {
       if (!editingArticle) throw new Error("No article open");
@@ -248,24 +344,21 @@ export function ContentView() {
           `/api/articles/${editingArticle.brandId}/${editingArticle.id}/versions/${versionId}/restore`,
           {
             method: "POST",
-            headers: await getAuthHeaders(),
+            headers: await getAuthHeaders(isLiveSupabase),
             body: JSON.stringify({ organizationId: editingArticle.organizationId }),
           }
         );
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || `Failed to restore version (${res.status})`);
+          throw new Error(err.error || `Restore failed (${res.status})`);
         }
         const data = await res.json();
-        const restoredEnvelope = data.workingDocument?.content as ArticleEnvelope;
-        setEditingWorkingDoc(restoredEnvelope);
-        return restoredEnvelope;
+        const restored = data.workingDocument?.content as ArticleEnvelope;
+        setEditingWorkingDoc(restored);
+        return restored;
       }
-
-      // Demo mode
-      const versions = demoVersionsStore.get(editingArticle.id) ?? [];
-      const ver = versions.find((v) => v.id === versionId);
-      if (!ver) throw new Error("Version not found in demo store");
+      const ver = (demoVersionsStore.get(editingArticle.id) ?? []).find((v) => v.id === versionId);
+      if (!ver) throw new Error("Version not found");
       demoWorkingDocsStore.set(editingArticle.id, ver.content);
       setEditingWorkingDoc(ver.content);
       return ver.content;
@@ -273,68 +366,6 @@ export function ContentView() {
     [isLiveSupabase, editingArticle]
   );
 
-  // ---- Load articles list ----
-  const loadArticles = useCallback(async () => {
-    if (!brandId) return;
-    setLoadingList(true);
-    try {
-      const list = await apiListArticles(brandId);
-      setArticles(list);
-    } catch {
-      // non-fatal
-    } finally {
-      setLoadingList(false);
-    }
-  }, [brandId, apiListArticles]);
-
-  useEffect(() => {
-    loadArticles();
-  }, [loadArticles]);
-
-  // ---- Open editor ----
-  const openEditor = useCallback(
-    async (article: Article) => {
-      setEditorLoading(true);
-      setEditingArticle(article);
-      try {
-        const workingDoc = await apiGetWorkingDocument(article.id, article.brandId);
-        setEditingWorkingDoc(workingDoc ?? undefined);
-        const versionList = await apiListVersions(article.id, article.brandId);
-        setEditingVersions(versionList);
-      } finally {
-        setEditorLoading(false);
-      }
-    },
-    [apiGetWorkingDocument, apiListVersions]
-  );
-
-  // ---- Create article form handler ----
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTitle.trim()) {
-      setFormError("Title is required.");
-      return;
-    }
-    if (!brandId || !orgId) {
-      setFormError("No brand/org selected.");
-      return;
-    }
-
-    try {
-      const slug = newSlug.trim() || newTitle.trim().toLowerCase().replace(/\s+/g, "-");
-      const article = await apiCreateArticle({ title: newTitle.trim(), slug });
-      setArticles((prev) => [article, ...prev]);
-      setNewTitle("");
-      setNewSlug("");
-      setFormError("");
-      setIsCreateModalOpen(false);
-      openEditor(article);
-    } catch (err: unknown) {
-      setFormError((err as Error).message || "Failed to create article");
-    }
-  };
-
-  // ---- Save version handler for editor ----
   const handleSaveVersion = useCallback(
     async (content: ArticleEnvelope, label: string): Promise<ArticleVersion> => {
       const ver = await apiCreateVersion(content, label);
@@ -344,49 +375,268 @@ export function ContentView() {
     [apiCreateVersion]
   );
 
-  // ---- Delete article handler ----
-  const handleDelete = async (articleId: string) => {
-    if (!confirm("Delete this article?")) return;
-    setArticles((prev) => prev.filter((a) => a.id !== articleId));
-    if (editingArticle?.id === articleId) setEditingArticle(null);
+  // ---- Idea Discovery Manual Ingest Handler ----
+  const handleManualIdeaIngest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!brandId) return;
+    setIngestingIdea(true);
+    setIdeaError(null);
+    setIdeaMessage(null);
+    try {
+      const res = await fetch(`/api/workflow/discovery/${brandId}/manual`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({
+          title: ideaTitle.trim() || undefined,
+          notes: ideaNotes.trim() || undefined,
+          urls: ideaUrl.trim() ? [ideaUrl.trim()] : [],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to ingest idea");
+      setIdeaMessage(`Added idea "${data.opportunity?.title || data.idea?.title}" (Score: ${data.candidate?.priorityScore ?? data.idea?.priorityScore}/100).`);
+      setIdeaUrl("");
+      setIdeaTitle("");
+      setIdeaNotes("");
+    } catch (err: unknown) {
+      setIdeaError((err as Error).message);
+    } finally {
+      setIngestingIdea(false);
+    }
+  };
+
+  // ---- Wizard Step 1: Keyword Intelligence ----
+  const handleAnalyzeKeywords = async () => {
+    if (!brandId || !wizardTopic.trim()) return;
+    setWizardBusy(true);
+    setWizardError(null);
+    setWizardStatus(null);
+    try {
+      const res = await fetch(`/api/workflow/keywords/${brandId}/analyze`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({
+          topic: wizardTopic.trim(),
+          seedKeywords: wizardSeeds.split(",").map((s) => s.trim()).filter(Boolean),
+          competitorUrls: wizardCompetitors.split("\n").map((u) => u.trim()).filter(Boolean).slice(0, 5),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Keyword analysis failed");
+      setKeywordItems(data.items ?? []);
+      setKeywordSetId(data.keywordSet?.id ?? null);
+      setWizardStatus(`Generated ${(data.items ?? []).length} source-backed keywords with transparent 100-pt scoring.`);
+    } catch (err: unknown) {
+      setWizardError((err as Error).message);
+    } finally {
+      setWizardBusy(false);
+    }
+  };
+
+  // ---- Wizard Step 2: SEO/GEO Outline ----
+  const handleGenerateOutline = async () => {
+    if (!brandId || !wizardTopic.trim()) return;
+    setWizardBusy(true);
+    setWizardError(null);
+    try {
+      const secondary = keywordItems.slice(1, 6).map((k) => k.keyword);
+      const res = await fetch(`/api/workflow/outlines/${brandId}/generate`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({
+          topic: wizardTopic.trim(),
+          primaryKeyword: keywordItems[0]?.keyword || wizardTopic.trim(),
+          secondaryKeywords: secondary,
+          keywordSetId: keywordSetId || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Outline generation failed");
+      setOutlineDraft(data.outline ?? null);
+      setWizardStatus("SEO/GEO outline ready for review and approval.");
+    } catch (err: unknown) {
+      setWizardError((err as Error).message);
+    } finally {
+      setWizardBusy(false);
+    }
+  };
+
+  // ---- Wizard Step 3: Create Article & Open BlockNote Editor ----
+  const handleCreateAndOpenArticle = async () => {
+    if (!brandId || !wizardTopic.trim()) return;
+    setWizardBusy(true);
+    setWizardError(null);
+    try {
+      const slug = wizardTopic
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, "")
+        .replace(/\s+/g, "-")
+        .slice(0, 70);
+
+      let created: Article;
+      if (isLiveSupabase) {
+        const res = await fetch(`/api/articles/${brandId}`, {
+          method: "POST",
+          headers: await getAuthHeaders(isLiveSupabase),
+          body: JSON.stringify({
+            organizationId: orgId,
+            title: wizardTopic.trim(),
+            slug,
+            locale: "en",
+            metadata: {
+              contentType,
+              aiCostMode: costMode,
+              aiExecutionMode: executionMode,
+              preferredModelId: selectedModelId || undefined,
+              targetKeyword: keywordItems[0]?.keyword || wizardTopic.trim(),
+            },
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Failed to create article");
+        created = data.article;
+      } else {
+        const now = new Date().toISOString();
+        created = {
+          id: crypto.randomUUID(),
+          organizationId: orgId,
+          brandId,
+          schemaVersion: ARTICLE_SCHEMA_VERSION,
+          status: "drafting" as ArticleStatus,
+          title: wizardTopic.trim(),
+          slug,
+          locale: "en",
+          seo: { primaryKeyword: keywordItems[0]?.keyword || wizardTopic.trim() },
+          geo: {},
+          metadata: { contentType, aiCostMode: costMode, aiExecutionMode: executionMode },
+          sources: [],
+          relationships: [],
+          createdBy: userId,
+          createdAt: now,
+          updatedAt: now,
+        };
+        demoArticlesStore.set(brandId, [created, ...(demoArticlesStore.get(brandId) ?? [])]);
+      }
+
+      setArticles((prev) => [created, ...prev]);
+      openEditor(created);
+    } catch (err: unknown) {
+      setWizardError((err as Error).message);
+    } finally {
+      setWizardBusy(false);
+    }
+  };
+
+  // ---- Optimize: Suggest Internal Links ----
+  const handleSuggestLinks = async (art: Article) => {
+    if (!brandId) return;
+    setLoadingLinks(true);
+    try {
+      const res = await fetch(`/api/workflow/website-knowledge/${brandId}/suggest-links`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({
+          topic: art.title,
+          keywords: [String((art.seo as Record<string, unknown>)?.primaryKeyword || art.title)],
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setLinkSuggestions(data.suggestions ?? []);
+      }
+    } finally {
+      setLoadingLinks(false);
+    }
+  };
+
+  // ---- Publish: Generate Social Pack ----
+  const handleGenerateSocial = async () => {
+    const art = articles.find((a) => a.id === selectedPubArticleId) || articles[0];
+    if (!brandId || !art) return;
+    setGeneratingSocial(true);
+    setPublishFeedback(null);
+    try {
+      const res = await fetch(`/api/workflow/social/${brandId}/generate`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({
+          articleId: art.id,
+          title: art.title,
+          summary: String((art.metadata as Record<string, unknown>)?.summary || `New content piece: ${art.title}`),
+          keyTakeaways: [
+            `Published by ${currentBrand?.name || "Brand"}`,
+            `Core topic: ${art.title}`,
+          ],
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to generate social drafts");
+      setSocialOutputs((prev) => [...(data.outputs ?? []), ...prev]);
+      setPublishFeedback("Generated LinkedIn, X, Facebook, and Instagram drafts (manual publish mode).");
+    } catch (err: unknown) {
+      setPublishFeedback((err as Error).message);
+    } finally {
+      setGeneratingSocial(false);
+    }
+  };
+
+  // ---- Publish: Schedule Article ----
+  const handleScheduleArticle = async () => {
+    const art = articles.find((a) => a.id === selectedPubArticleId);
+    if (!art || !scheduleDateTime) return;
+    setPublishFeedback(null);
+    try {
+      const res = await fetch(`/api/articles/${brandId}/${art.id}`, {
+        method: "PATCH",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({
+          status: "scheduled",
+          metadata: {
+            ...(art.metadata ?? {}),
+            plannedPublishDate: new Date(scheduleDateTime).toISOString(),
+          },
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Scheduling requires approval role and valid status.");
+      }
+      setPublishFeedback(`Scheduled "${art.title}" for ${new Date(scheduleDateTime).toLocaleString()}.`);
+      loadArticles();
+    } catch (err: unknown) {
+      setPublishFeedback((err as Error).message);
+    }
   };
 
   // ============================================================
-  // EDITOR MODE
+  // EDITOR MODE (Preserves BlockNote Editor & URL Continuity)
   // ============================================================
   if (editingArticle) {
     return (
       <div className="h-full flex flex-col">
-        {/* Editor header */}
         <div className="flex items-center gap-3 px-4 py-2 border-b border-neutral-200 bg-white shrink-0">
           <button
             onClick={() => {
               setEditingArticle(null);
+              navigate({ view: "content", section: activeTab, articleId: undefined });
               loadArticles();
             }}
             className="flex items-center gap-1.5 text-xs text-neutral-500 hover:text-neutral-900 cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to articles
+            Back to Content Studio
           </button>
           <span className="text-neutral-300">|</span>
-          <span className="text-xs text-neutral-500 truncate">{editingArticle.title}</span>
-          <span
-            className={`ml-auto text-[10px] font-medium px-2 py-0.5 rounded border ${
-              editingArticle.status === "drafting"
-                ? "bg-amber-50 text-amber-700 border-amber-200"
-                : editingArticle.status === "approved"
-                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                : "bg-blue-50 text-blue-700 border-blue-200"
-            }`}
-          >
+          <span className="text-xs font-medium text-neutral-700 truncate">{editingArticle.title}</span>
+          <span className="ml-auto text-[10px] font-semibold px-2 py-0.5 rounded border bg-indigo-50 text-indigo-700 border-indigo-200">
             {editingArticle.status.toUpperCase()}
           </span>
         </div>
 
         {editorLoading ? (
           <div className="flex-1 flex items-center justify-center text-neutral-400 text-sm">
-            Loading editor…
+            Loading BlockNote editor…
           </div>
         ) : (
           <div className="flex-1 overflow-hidden">
@@ -408,190 +658,517 @@ export function ContentView() {
   }
 
   // ============================================================
-  // LIST MODE
+  // CONTENT STUDIO 4-TAB WORKSPACE
   // ============================================================
+  const studioTabs: Array<{ id: ContentStudioSection; label: string; icon: typeof Kanban }> = [
+    { id: "pipeline", label: "Ideas & Pipeline", icon: Kanban },
+    { id: "create", label: "Create", icon: Wand2 },
+    { id: "optimize", label: "Optimize", icon: ShieldCheck },
+    { id: "publish", label: "Publish", icon: Send },
+  ];
+
   return (
-    <div id="content-view" className="p-8 max-w-6xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">
-            <FileText className="w-4 h-4" />
-            <span>Structured Articles</span>
+    <div id="content-view" className="h-full flex flex-col">
+      {/* Studio Sub-Navigation Bar */}
+      <div className="bg-white border-b border-neutral-200 px-6 py-3 flex flex-wrap items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-2">
+          <FileText className="w-4 h-4 text-indigo-600" />
+          <h1 className="text-sm font-bold text-neutral-900">Content Studio</h1>
+          <span className="text-neutral-300">·</span>
+          <div className="flex items-center gap-1" role="tablist" aria-label="Content Studio Sections">
+            {studioTabs.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  id={`content-tab-${tab.id}`}
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                    isActive
+                      ? "bg-indigo-600 text-white shadow-xs"
+                      : "text-neutral-600 hover:bg-neutral-100"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
-          <h1 className="text-2xl font-bold text-neutral-900 tracking-tight">What are we creating?</h1>
-          <p className="text-sm text-neutral-500">
-            Versioned, canonical block-based articles backed by evidence claims and brand voice policies.
-          </p>
         </div>
+
         <button
-          onClick={() => {
-            setFormError("");
-            setIsCreateModalOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition-colors cursor-pointer"
+          id="new-content-cta"
+          onClick={() => setActiveTab("create")}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>New Article</span>
+          <span>New Content</span>
         </button>
       </div>
 
-      {/* Article list */}
-      {loadingList ? (
-        <div className="text-center py-12 text-neutral-400 text-sm">Loading articles…</div>
-      ) : articles.length === 0 ? (
-        <div className="p-12 rounded-2xl bg-white border border-neutral-200 text-center space-y-4 shadow-xs">
-          <div className="w-12 h-12 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
-            <FileText className="w-6 h-6" />
-          </div>
-          <div className="max-w-md mx-auto space-y-1">
-            <h2 className="text-base font-semibold text-neutral-900">No articles yet</h2>
-            <p className="text-xs text-neutral-500">
-              Create your first structured article for{" "}
-              <span className="font-medium text-neutral-700">
-                {currentBrand?.name || "your brand"}
-              </span>.
-            </p>
-          </div>
-          <button
-            onClick={() => {
-              setFormError("");
-              setIsCreateModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 transition cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Create First Article
-          </button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {articles.map((article) => {
-            const isDraft =
-              article.status === "drafting" ||
-              article.status === "brief" ||
-              article.status === "researching";
-            const isApproved =
-              article.status === "approved" || article.status === "published";
-            return (
-              <div
-                key={article.id}
-                className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3 hover:border-neutral-300 transition-colors"
+      {/* Active Studio Section */}
+      <div className="flex-1 overflow-y-auto">
+        {activeTab === "pipeline" && (
+          <div className="space-y-4">
+            {/* Quick Idea Discovery Bar */}
+            <div className="px-6 pt-5 max-w-7xl mx-auto">
+              <form
+                onSubmit={handleManualIdeaIngest}
+                className="p-4 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3"
               >
                 <div className="flex items-center justify-between">
-                  <span
-                    className={`text-xs font-medium px-2 py-0.5 rounded border flex items-center gap-1 ${
-                      isDraft
-                        ? "bg-amber-50 text-amber-700 border-amber-200"
-                        : isApproved
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                        : "bg-blue-50 text-blue-700 border-blue-200"
-                    }`}
-                  >
-                    {isDraft && <Clock className="w-3 h-3" />}
-                    {isApproved && <CheckCircle className="w-3 h-3" />}
-                    {!isDraft && !isApproved && <Eye className="w-3 h-3" />}
-                    {article.status.toUpperCase()}
+                  <div className="flex items-center gap-2 text-xs font-semibold text-neutral-800">
+                    <Sparkles className="w-4 h-4 text-indigo-600" />
+                    <span>Idea Discovery Agent — Add URL, Multi-Source, or Original Idea</span>
+                  </div>
+                  <span className="text-[11px] text-neutral-400">
+                    URL-only mode auto-retrieves title & metadata
                   </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-2 text-xs">
+                  <input
+                    type="url"
+                    value={ideaUrl}
+                    onChange={(e) => setIdeaUrl(e.target.value)}
+                    placeholder="Source URL (optional — auto-retrieves title)"
+                    className="px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <input
+                    type="text"
+                    value={ideaTitle}
+                    onChange={(e) => setIdeaTitle(e.target.value)}
+                    placeholder="Or enter original idea title"
+                    className="px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <input
+                    type="text"
+                    value={ideaNotes}
+                    onChange={(e) => setIdeaNotes(e.target.value)}
+                    placeholder="Angle / notes (optional)"
+                    className="px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
                   <button
-                    onClick={() => handleDelete(article.id)}
-                    className="text-neutral-400 hover:text-rose-600 transition p-1 cursor-pointer"
-                    title="Delete"
+                    type="submit"
+                    disabled={ingestingIdea || (!ideaUrl.trim() && !ideaTitle.trim() && !ideaNotes.trim())}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50 transition cursor-pointer flex items-center justify-center gap-1.5"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {ingestingIdea ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                    <span>Add to Pipeline</span>
                   </button>
                 </div>
-
-                <h2 className="font-semibold text-neutral-900 text-base">{article.title}</h2>
-                <p className="text-xs text-neutral-500 font-mono">{article.slug}</p>
-
-                <div className="pt-2 border-t border-neutral-100 flex items-center justify-between text-xs">
-                  <span className="text-neutral-500 text-[10px]">
-                    {new Date(article.createdAt).toLocaleDateString()}
-                  </span>
-                  <button
-                    onClick={() => openEditor(article)}
-                    className="text-indigo-600 font-medium hover:text-indigo-700 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>Open Editor</span>
-                    <Eye className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Create modal */}
-      {isCreateModalOpen && (
-        <div className="fixed inset-0 bg-neutral-900/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-5 border border-neutral-200">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <FileText className="w-5 h-5 text-indigo-600" />
-                <h3 className="font-bold text-neutral-900 text-base">New Article</h3>
-              </div>
-              <button
-                onClick={() => setIsCreateModalOpen(false)}
-                className="text-neutral-400 hover:text-neutral-600 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+                {ideaMessage && <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">{ideaMessage}</div>}
+                {ideaError && <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-lg">{ideaError}</div>}
+              </form>
             </div>
 
-            {formError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs flex items-center gap-2">
+            {/* 4-Column Kanban Pipeline */}
+            <OpportunitiesView />
+          </div>
+        )}
+
+        {activeTab === "create" && (
+          <div className="p-6 max-w-5xl mx-auto space-y-6">
+            <div className="space-y-1">
+              <h2 className="text-lg font-bold text-neutral-900">AI-First Content Creation Wizard</h2>
+              <p className="text-xs text-neutral-500">
+                Choose content type, analyze source-backed keywords & competitor gaps, approve an SEO/GEO outline, select OpenRouter routing mode, and launch into the BlockNote editor.
+              </p>
+            </div>
+
+            {wizardError && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{formError}</span>
+                <span>{wizardError}</span>
+              </div>
+            )}
+            {wizardStatus && (
+              <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{wizardStatus}</span>
               </div>
             )}
 
-            <form onSubmit={handleCreate} className="space-y-4 text-xs">
+            {/* Step 1: Content Type & Topic */}
+            <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
+              <div className="font-semibold text-neutral-800">1. Content Type, Topic & Reference Inputs</div>
+              <div className="flex flex-wrap gap-2">
+                {CONTENT_TYPES.map((ct) => (
+                  <button
+                    key={ct.id}
+                    type="button"
+                    onClick={() => setContentType(ct.id)}
+                    className={`px-3 py-1.5 rounded-lg border font-medium cursor-pointer transition ${
+                      contentType === ct.id
+                        ? "bg-indigo-600 text-white border-indigo-600"
+                        : "bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-50"
+                    }`}
+                  >
+                    {ct.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-medium text-neutral-700">Topic / Working Title *</label>
+                  <input
+                    type="text"
+                    value={wizardTopic}
+                    onChange={(e) => setWizardTopic(e.target.value)}
+                    placeholder="e.g. Zero-Downtime PostgreSQL Migrations for SaaS Teams"
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-medium text-neutral-700">Seed Keywords (comma-separated)</label>
+                  <input
+                    type="text"
+                    value={wizardSeeds}
+                    onChange={(e) => setWizardSeeds(e.target.value)}
+                    placeholder="postgres migration, zero downtime schema, blue green deploy"
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
               <div className="space-y-1">
-                <label className="font-semibold text-neutral-700">Title *</label>
-                <input
-                  type="text"
-                  value={newTitle}
-                  onChange={(e) => {
-                    setNewTitle(e.target.value);
-                    if (!newSlug)
-                      setNewSlug(e.target.value.toLowerCase().replace(/\s+/g, "-"));
-                  }}
-                  placeholder="Article title"
+                <label className="font-medium text-neutral-700">Competitor URLs for Content-Gap Analysis (up to 5, one per line)</label>
+                <textarea
+                  rows={2}
+                  value={wizardCompetitors}
+                  onChange={(e) => setWizardCompetitors(e.target.value)}
+                  placeholder="https://competitor.example.com/guide"
                   className="w-full px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  required
                 />
               </div>
-              <div className="space-y-1">
-                <label className="font-semibold text-neutral-700">Slug</label>
-                <input
-                  type="text"
-                  value={newSlug}
-                  onChange={(e) => setNewSlug(e.target.value)}
-                  placeholder="url-friendly-slug"
-                  className="w-full px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
-                />
-              </div>
-              <div className="pt-3 border-t border-neutral-100 flex items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsCreateModalOpen(false)}
-                  className="px-3.5 py-2 border border-neutral-300 text-neutral-700 rounded-lg hover:bg-neutral-50 transition cursor-pointer"
+                  onClick={handleAnalyzeKeywords}
+                  disabled={wizardBusy || !wizardTopic.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                 >
-                  Cancel
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Analyze Keywords & Competitor Gaps</span>
                 </button>
                 <button
-                  type="submit"
-                  className="px-4 py-2 bg-indigo-600 text-white rounded-lg font-medium hover:bg-indigo-700 transition cursor-pointer"
+                  type="button"
+                  onClick={handleGenerateOutline}
+                  disabled={wizardBusy || !wizardTopic.trim()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 font-medium hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
                 >
-                  Create & Open Editor
+                  <ListChecks className="w-3.5 h-3.5" />
+                  <span>Generate SEO/GEO Outline</span>
                 </button>
               </div>
-            </form>
+            </div>
+
+            {/* Step 2: Source-Backed Keywords */}
+            {keywordItems.length > 0 && (
+              <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-neutral-800">2. Keyword Intelligence (Transparent 100-pt Score)</span>
+                  <span className="text-[11px] text-neutral-500">External Volume/CPC: Not Available (No Paid SEO API)</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-neutral-200 text-neutral-500">
+                        <th className="py-1.5 pr-3">Keyword</th>
+                        <th className="py-1.5 pr-3">Role</th>
+                        <th className="py-1.5 pr-3">Intent</th>
+                        <th className="py-1.5 pr-3">Score</th>
+                        <th className="py-1.5">External Metrics</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {keywordItems.slice(0, 10).map((kw, i) => (
+                        <tr key={i} className="border-b border-neutral-100">
+                          <td className="py-1.5 pr-3 font-medium text-neutral-800">{kw.keyword}</td>
+                          <td className="py-1.5 pr-3 capitalize text-neutral-600">{kw.keyword_role || kw.keywordRole}</td>
+                          <td className="py-1.5 pr-3 capitalize text-neutral-600">{kw.search_intent || kw.searchIntent}</td>
+                          <td className="py-1.5 pr-3 font-semibold text-indigo-700">{kw.opportunity_score ?? kw.opportunityScore}/100</td>
+                          <td className="py-1.5 text-neutral-500">
+                            {(kw.external_metrics_status || kw.externalMetricsStatus) === "gsc_live" ? "GSC Live" : "Not Available"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* Step 3: SEO/GEO Outline Preview */}
+            {outlineDraft && (
+              <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-neutral-800">3. Editable SEO/GEO Outline & Visual Plan</span>
+                  <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-medium">
+                    {String(outlineDraft.status || "draft").toUpperCase()}
+                  </span>
+                </div>
+                <div className="text-neutral-700 font-medium">SEO Title: {String(outlineDraft.seo_title || outlineDraft.seoTitle || "")}</div>
+                <div className="text-neutral-500">{String(outlineDraft.meta_description || outlineDraft.metaDescription || "")}</div>
+                <div className="space-y-1.5 pt-2">
+                  {((outlineDraft.sections as Array<{ heading: string; goal: string }>) ?? []).map((sec, idx) => (
+                    <div key={idx} className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-100">
+                      <div className="font-semibold text-neutral-800">H2: {sec.heading}</div>
+                      <div className="text-neutral-500 text-[11px]">{sec.goal}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Step 4: OpenRouter Model & Orchestration Mode */}
+            <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
+              <div className="font-semibold text-neutral-800">4. OpenRouter Model & Orchestration Mode</div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="font-medium text-neutral-700">Cost Mode</label>
+                  <select
+                    value={costMode}
+                    onChange={(e) => setCostMode(e.target.value as typeof costMode)}
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg bg-white"
+                  >
+                    <option value="free_only">Free Only ($0.00)</option>
+                    <option value="economy_within_budget">Economy Within $5 Budget</option>
+                    <option value="quality_within_budget">Quality Within $5 Budget</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-medium text-neutral-700">Orchestration Mode</label>
+                  <select
+                    value={executionMode}
+                    onChange={(e) => setExecutionMode(e.target.value as typeof executionMode)}
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg bg-white"
+                  >
+                    <option value="automatic">Automatic (OmniRouter)</option>
+                    <option value="single_model">Single Model</option>
+                    <option value="multi_agent">Multi-Agent Pipeline</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-medium text-neutral-700">Dynamic OpenRouter Model ({catalogModels.length})</label>
+                  <select
+                    value={selectedModelId}
+                    onChange={(e) => setSelectedModelId(e.target.value)}
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg bg-white"
+                  >
+                    {catalogModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} {m.isFree ? "(Free)" : `($${m.promptPricePerMillion}/1M)`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-2 flex flex-wrap items-center justify-end gap-2 border-t border-neutral-100">
+                <button
+                  type="button"
+                  onClick={handleCreateAndOpenArticle}
+                  disabled={wizardBusy || !wizardTopic.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-neutral-900 text-white font-medium hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Create & Open in BlockNote Editor</span>
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+
+        {activeTab === "optimize" && (
+          <div className="p-6 max-w-5xl mx-auto space-y-6">
+            <div className="space-y-1">
+              <h2 className="text-lg font-bold text-neutral-900">Optimize & Review</h2>
+              <p className="text-xs text-neutral-500">
+                Run trusted server-side SEO, GEO, Brand Policy, and Evidence audits, review Website Knowledge internal link suggestions, and approve exact immutable versions.
+              </p>
+            </div>
+
+            {loadingList ? (
+              <div className="text-xs text-neutral-400">Loading articles…</div>
+            ) : articles.length === 0 ? (
+              <div className="p-8 rounded-xl bg-white border border-neutral-200 text-center text-xs text-neutral-500">
+                No articles yet. Create one in the Create tab first.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {articles.map((art) => (
+                  <div
+                    key={art.id}
+                    className={`p-4 rounded-xl bg-white border shadow-xs space-y-3 ${
+                      selectedOptArticleId === art.id ? "border-indigo-400 ring-1 ring-indigo-200" : "border-neutral-200"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-neutral-100 text-neutral-700">
+                        {art.status.toUpperCase()}
+                      </span>
+                      <span className="text-[11px] text-neutral-400">{new Date(art.updatedAt).toLocaleDateString()}</span>
+                    </div>
+                    <div className="font-semibold text-sm text-neutral-900">{art.title}</div>
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        onClick={() => openEditor(art)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Open Audits & Editor</span>
+                      </button>
+                      <button
+                        onClick={() => {
+                          setSelectedOptArticleId(art.id);
+                          handleSuggestLinks(art);
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-neutral-300 bg-white text-neutral-700 text-xs font-medium hover:bg-neutral-50 cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>Suggest Internal Links</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {loadingLinks && <div className="text-xs text-neutral-500">Scoring Website Knowledge internal links…</div>}
+            {linkSuggestions.length > 0 && (
+              <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3 text-xs">
+                <div className="font-semibold text-neutral-800 flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-indigo-600" />
+                  <span>Website Knowledge Internal Link Suggestions</span>
+                </div>
+                <div className="space-y-2">
+                  {linkSuggestions.map((s, idx) => (
+                    <div key={idx} className="p-3 rounded-lg bg-neutral-50 border border-neutral-100 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-medium text-neutral-900">{s.anchorText}</div>
+                        <div className="text-[11px] text-indigo-600 truncate">{s.targetUrl}</div>
+                        <div className="text-[11px] text-neutral-500">{s.rationale} · Section: {s.placementSection}</div>
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold shrink-0">
+                        {s.relevanceScore}/100
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "publish" && (
+          <div className="p-6 max-w-5xl mx-auto space-y-6">
+            <div className="space-y-1">
+              <h2 className="text-lg font-bold text-neutral-900">Publish, Schedule & Social Distribution</h2>
+              <p className="text-xs text-neutral-500">
+                Schedule approved articles for WordPress publishing and generate platform-specific LinkedIn, X, Facebook, and Instagram adaptations.
+              </p>
+            </div>
+
+            {publishFeedback && (
+              <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs">
+                {publishFeedback}
+              </div>
+            )}
+
+            {/* Article-Level Scheduling */}
+            <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
+              <div className="font-semibold text-neutral-800">WordPress Publishing & Article-Level Scheduling</div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <select
+                  value={selectedPubArticleId}
+                  onChange={(e) => setSelectedPubArticleId(e.target.value)}
+                  className="px-3 py-2 border border-neutral-300 rounded-lg bg-white"
+                >
+                  <option value="">Select article…</option>
+                  {articles.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.title} ({a.status})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="datetime-local"
+                  value={scheduleDateTime}
+                  onChange={(e) => setScheduleDateTime(e.target.value)}
+                  className="px-3 py-2 border border-neutral-300 rounded-lg"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleScheduleArticle}
+                    disabled={!selectedPubArticleId || !scheduleDateTime}
+                    className="flex-1 px-3 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    Schedule Publish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGenerateSocial}
+                    disabled={generatingSocial || articles.length === 0}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-neutral-300 bg-white text-neutral-800 font-medium hover:bg-neutral-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>{generatingSocial ? "Generating…" : "Social Pack"}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Social Content Outputs */}
+            <div className="space-y-3">
+              <div className="text-xs font-semibold text-neutral-800">
+                Social Content Outputs (Explicit Manual Publication Tracking)
+              </div>
+              {socialOutputs.length === 0 ? (
+                <div className="p-6 rounded-xl bg-white border border-neutral-200 text-xs text-neutral-500 text-center">
+                  No social adaptations generated yet. Select an article above and click Social Pack.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {socialOutputs.map((out, idx) => {
+                    const key = out.id || `${out.platform}-${idx}`;
+                    return (
+                      <div key={key} className="p-4 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold uppercase text-indigo-700">{out.platform}</span>
+                          <span className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-600 text-[10px]">
+                            {out.publication_mode === "platform_confirmed" ? "Platform Confirmed" : "Manual Copy / Publish"}
+                          </span>
+                        </div>
+                        <p className="whitespace-pre-wrap text-neutral-700 bg-neutral-50 p-3 rounded-lg border border-neutral-100">
+                          {out.body}
+                        </p>
+                        <div className="flex items-center justify-between pt-1">
+                          <span className="text-[11px] text-neutral-400">{(out.hashtags ?? []).join(" ")}</span>
+                          <button
+                            onClick={() => {
+                              navigator.clipboard?.writeText(`${out.body}\n${(out.hashtags ?? []).join(" ")}`);
+                              setCopiedKey(key);
+                              setTimeout(() => setCopiedKey(null), 1500);
+                            }}
+                            className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-medium cursor-pointer"
+                          >
+                            {copiedKey === key ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedKey === key ? "Copied" : "Copy"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

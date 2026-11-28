@@ -15,7 +15,7 @@ import {
 import { Article, ArticleStatus } from "../types/article.ts";
 
 describe("Content Opportunities Kanban — Stage Mapping & Metadata Utilities", () => {
-  it("maps every ArticleStatus into Ideation, In-Progress, or Published and excludes archived", () => {
+  it("maps every ArticleStatus into Ideation, In Progress, Scheduled, or Published and excludes archived", () => {
     const cases: Array<[ArticleStatus, string | null]> = [
       ["idea", "ideation"],
       ["researching", "in_progress"],
@@ -24,7 +24,7 @@ describe("Content Opportunities Kanban — Stage Mapping & Metadata Utilities", 
       ["ai_review", "in_progress"],
       ["human_review", "in_progress"],
       ["approved", "in_progress"],
-      ["scheduled", "in_progress"],
+      ["scheduled", "scheduled"],
       ["published", "published"],
       ["monitoring", "published"],
       ["refresh_recommended", "published"],
@@ -36,10 +36,11 @@ describe("Content Opportunities Kanban — Stage Mapping & Metadata Utilities", 
     }
   });
 
-  it("orders Kanban columns as Ideation, In-Progress, and Published", () => {
+  it("orders Kanban columns as Ideation, In Progress, Scheduled, and Published", () => {
     expect(KANBAN_STAGES.map((s) => s.label)).toEqual([
       "Ideation",
-      "In-Progress",
+      "In Progress",
+      "Scheduled",
       "Published",
     ]);
 
@@ -49,10 +50,14 @@ describe("Content Opportunities Kanban — Stage Mapping & Metadata Utilities", 
 
     const midAdj = getAdjacentStages("in_progress");
     expect(midAdj.prev?.id).toBe("ideation");
-    expect(midAdj.next?.id).toBe("published");
+    expect(midAdj.next?.id).toBe("scheduled");
+
+    const schedAdj = getAdjacentStages("scheduled");
+    expect(schedAdj.prev?.id).toBe("in_progress");
+    expect(schedAdj.next?.id).toBe("published");
 
     const lastAdj = getAdjacentStages("published");
-    expect(lastAdj.prev?.id).toBe("in_progress");
+    expect(lastAdj.prev?.id).toBe("scheduled");
     expect(lastAdj.next).toBeNull();
   });
 

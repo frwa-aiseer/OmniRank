@@ -550,6 +550,7 @@ export const OpportunitiesView: React.FC = () => {
     const map: Record<KanbanStageId, Article[]> = {
       ideation: [],
       in_progress: [],
+      scheduled: [],
       published: [],
     };
     for (const article of filteredActiveArticles) {

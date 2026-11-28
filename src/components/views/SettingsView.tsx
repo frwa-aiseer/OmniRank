@@ -31,7 +31,11 @@ interface ServerStatus {
   isRealSupabaseSession: boolean;
 }
 
-export function SettingsView() {
+export function SettingsView({
+  initialAdminTab = "settings",
+}: {
+  initialAdminTab?: "settings" | "integrations" | "team" | "billing";
+} = {}) {
   const {
     organizations,
     currentOrg,
@@ -59,7 +63,26 @@ export function SettingsView() {
     refreshRlsStatus,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<"tenancy" | "members" | "websites" | "rls-verify">("tenancy");
+  type SettingsTab = "tenancy" | "members" | "websites" | "integrations" | "automations" | "billing" | "rls-verify";
+
+  const mapAdminToTab = (tab: string): SettingsTab => {
+    if (tab === "team") return "members";
+    if (tab === "integrations") return "integrations";
+    if (tab === "billing") return "billing";
+    return "tenancy";
+  };
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => mapAdminToTab(initialAdminTab));
+
+  useEffect(() => {
+    setActiveTab(mapAdminToTab(initialAdminTab));
+  }, [initialAdminTab]);
+
+  // Billing & Automation state
+  const [billingSummary, setBillingSummary] = useState<Record<string, unknown> | null>(null);
+  const [automationData, setAutomationData] = useState<{ rules: Array<Record<string, unknown>>; runs: Array<Record<string, unknown>> }>({ rules: [], runs: [] });
+  const [newRuleName, setNewRuleName] = useState("");
+  const [newRuleTemplate, setNewRuleTemplate] = useState("daily_idea_discovery");
 
   // Form states
   const [newOrgName, setNewOrgName] = useState("");
@@ -278,7 +301,7 @@ export function SettingsView() {
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const token = sessionData.session?.access_token || "demo-token";
-      const res = await fetch("/api/tenancy/verify-rls", {
+      const res = await fetch("/api/workflow/security/rls-diagnostics", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -287,16 +310,16 @@ export function SettingsView() {
       });
       if (res.ok) {
         const data = await res.json();
-        setTestResults(data.results);
+        setTestResults(data.checks ?? data.results ?? []);
         await refreshRlsStatus();
         await fetchStatus();
       } else {
-        const err = await res.json();
+        const err = await res.json().catch(() => ({}));
         setTestResults([
           {
-            name: "Server Verification Call Failed",
+            name: "Server Diagnostics Call Failed",
             passed: false,
-            details: err.error || "Failed to execute RLS verification suite on server",
+            details: err.error || "Failed to execute real PostgreSQL RLS diagnostics",
           },
         ]);
       }
@@ -305,11 +328,62 @@ export function SettingsView() {
         {
           name: "Network / Connection Error",
           passed: false,
-          details: err.message || "Failed to connect to /api/tenancy/verify-rls",
+          details: err.message || "Failed to connect to /api/workflow/security/rls-diagnostics",
         },
       ]);
     } finally {
       setIsRunningTests(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "billing" && currentOrg?.id && currentOrg.id !== "00000000-0000-0000-0000-000000000000") {
+      (async () => {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData.session?.access_token || "demo-token";
+        const res = await fetch(`/api/ops/billing/${currentOrg.id}/summary`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) setBillingSummary(await res.json());
+      })();
+    }
+    if (activeTab === "automations" && currentBrand?.id && currentBrand.id !== "00000000-0000-0000-0000-000000000000") {
+      (async () => {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData.session?.access_token || "demo-token";
+        const res = await fetch(`/api/ops/automations/${currentBrand.id}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) setAutomationData(await res.json());
+      })();
+    }
+  }, [activeTab, currentOrg?.id, currentBrand?.id]);
+
+  const handleCreateAutomationRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newRuleName.trim() || !currentBrand?.id) return;
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token || "demo-token";
+      const res = await fetch(`/api/ops/automations/${currentBrand.id}/rules`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newRuleName.trim(), templateCode: newRuleTemplate, enabled: true }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Failed to create automation rule");
+      }
+      setNewRuleName("");
+      setActionSuccess("Automation rule created.");
+      const reload = await fetch(`/api/ops/automations/${currentBrand.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (reload.ok) setAutomationData(await reload.json());
+    } catch (err: any) {
+      setActionError(err.message);
     }
   };
 
@@ -393,7 +467,40 @@ export function SettingsView() {
           }`}
         >
           <Shield className="w-4 h-4" />
-          <span>RLS Verification Suite</span>
+          <span>RLS Diagnostics</span>
+        </button>
+        <button
+          onClick={() => setActiveTab("integrations")}
+          className={`pb-3 transition flex items-center gap-2 ${
+            activeTab === "integrations"
+              ? "border-b-2 border-indigo-600 text-indigo-600"
+              : "text-neutral-500 hover:text-neutral-800"
+          }`}
+        >
+          <Server className="w-4 h-4" />
+          <span>Integrations</span>
+        </button>
+        <button
+          onClick={() => setActiveTab("automations")}
+          className={`pb-3 transition flex items-center gap-2 ${
+            activeTab === "automations"
+              ? "border-b-2 border-indigo-600 text-indigo-600"
+              : "text-neutral-500 hover:text-neutral-800"
+          }`}
+        >
+          <Sparkles className="w-4 h-4" />
+          <span>Automations</span>
+        </button>
+        <button
+          onClick={() => setActiveTab("billing")}
+          className={`pb-3 transition flex items-center gap-2 ${
+            activeTab === "billing"
+              ? "border-b-2 border-indigo-600 text-indigo-600"
+              : "text-neutral-500 hover:text-neutral-800"
+          }`}
+        >
+          <Database className="w-4 h-4" />
+          <span>Billing & Usage</span>
         </button>
       </div>
 
@@ -1014,6 +1121,124 @@ export function SettingsView() {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Tab 5: Integrations */}
+      {activeTab === "integrations" && (
+        <div className="bg-white rounded-xl border border-neutral-200 p-6 space-y-4 shadow-xs text-xs">
+          <h3 className="text-sm font-semibold text-neutral-900">Connected Services & Alpha Adapters</h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-lg border border-neutral-200 bg-neutral-50 space-y-1">
+              <div className="font-semibold text-neutral-900">OpenRouter (OmniRouter AI)</div>
+              <p className="text-neutral-500">Single required live Alpha AI provider with free-first routing, ZDR privacy enforcement, and $5 budget cap.</p>
+            </div>
+            <div className="p-4 rounded-lg border border-neutral-200 bg-neutral-50 space-y-1">
+              <div className="font-semibold text-neutral-900">WordPress REST API</div>
+              <p className="text-neutral-500">SSRF-hardened publishing and scheduling integration managed per brand in Content → Publish.</p>
+            </div>
+            <div className="p-4 rounded-lg border border-neutral-200 bg-neutral-50 space-y-1">
+              <div className="font-semibold text-neutral-900">Google Search Console & GA4</div>
+              <p className="text-neutral-500">OAuth-based organic search and conversion analytics configured in Growth Brain.</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 6: Automations */}
+      {activeTab === "automations" && (
+        <div className="space-y-4 text-xs">
+          <form onSubmit={handleCreateAutomationRule} className="bg-white rounded-xl border border-neutral-200 p-6 space-y-3 shadow-xs">
+            <h3 className="text-sm font-semibold text-neutral-900">Create Brand Automation Rule (Supabase-Backed)</h3>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <input
+                type="text"
+                value={newRuleName}
+                onChange={(e) => setNewRuleName(e.target.value)}
+                placeholder="Rule name (e.g. Morning Discovery)"
+                className="px-3 py-2 border border-neutral-300 rounded-lg"
+                required
+              />
+              <select
+                value={newRuleTemplate}
+                onChange={(e) => setNewRuleTemplate(e.target.value)}
+                className="px-3 py-2 border border-neutral-300 rounded-lg bg-white"
+              >
+                <option value="daily_idea_discovery">Daily Idea Discovery</option>
+                <option value="website_knowledge_sync">Website Knowledge Sync</option>
+                <option value="scheduled_publish_dispatch">Scheduled Publish Dispatch</option>
+                <option value="growth_metrics_sync">Growth Metrics Sync</option>
+                <option value="content_refresh_scan">Content Refresh Scan</option>
+              </select>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 cursor-pointer"
+              >
+                Create Rule
+              </button>
+            </div>
+          </form>
+
+          <div className="bg-white rounded-xl border border-neutral-200 p-6 space-y-3 shadow-xs">
+            <h3 className="text-sm font-semibold text-neutral-900">
+              Active Rules ({automationData.rules.length}) & Recent Workflow Runs ({automationData.runs.length})
+            </h3>
+            {automationData.rules.length === 0 ? (
+              <p className="text-neutral-500">No automation rules configured for this brand yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {automationData.rules.map((r, idx) => (
+                  <div key={String(r.id || idx)} className="p-3 rounded-lg bg-neutral-50 border border-neutral-200 flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-neutral-900">{String(r.name)}</div>
+                      <div className="text-neutral-500">{String(r.template_code)} · Cron: {String(r.schedule_cron)}</div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
+                      {r.enabled ? "Enabled" : "Paused"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 7: Billing & Usage */}
+      {activeTab === "billing" && (
+        <div className="bg-white rounded-xl border border-neutral-200 p-6 space-y-4 shadow-xs text-xs">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-neutral-900">Billing, Entitlements & AI Budget</h3>
+            <span className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-700 font-medium">
+              Stripe Sandbox: {billingSummary?.stripeConfigured ? "Configured" : "Pending Test Keys"}
+            </span>
+          </div>
+          {billingSummary ? (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
+                <div className="text-neutral-500">Active Plan</div>
+                <div className="text-lg font-bold text-neutral-900 mt-1">
+                  {String((billingSummary.plan as Record<string, unknown>)?.name || "Alpha Free")}
+                </div>
+              </div>
+              <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
+                <div className="text-neutral-500">Monthly Article Runs</div>
+                <div className="text-lg font-bold text-neutral-900 mt-1">
+                  {String((billingSummary.usage as Record<string, unknown>)?.articleRunsUsed ?? 0)} /{" "}
+                  {String((billingSummary.plan as Record<string, unknown>)?.monthlyArticleRunsLimit ?? 25)}
+                </div>
+              </div>
+              <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
+                <div className="text-neutral-500">Cumulative Alpha AI Spend</div>
+                <div className="text-lg font-bold text-neutral-900 mt-1">
+                  ${Number((billingSummary.usage as Record<string, unknown>)?.aiSpendUsd ?? 0).toFixed(4)} / $
+                  {Number((billingSummary.usage as Record<string, unknown>)?.alphaBudgetCapUsd ?? 5).toFixed(2)}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="text-neutral-500">Loading organization billing and entitlement summary…</p>
+          )}
         </div>
       )}
     </div>
