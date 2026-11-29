@@ -72,6 +72,7 @@ interface CatalogModel {
 }
 
 interface KeywordItemRow {
+  id?: string;
   keyword: string;
   keyword_role?: string;
   keywordRole?: string;
@@ -81,6 +82,16 @@ interface KeywordItemRow {
   opportunityScore?: number;
   external_metrics_status?: string;
   externalMetricsStatus?: string;
+  selected?: boolean;
+}
+
+interface OutlineSectionRow {
+  id: string;
+  heading: string;
+  level: 2 | 3;
+  goal: string;
+  targetKeywords?: string[];
+  estimatedWords: number;
 }
 
 interface SocialOutputRow {
@@ -132,7 +143,14 @@ export function ContentView() {
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [keywordItems, setKeywordItems] = useState<KeywordItemRow[]>([]);
   const [keywordSetId, setKeywordSetId] = useState<string | null>(null);
+  const [keywordSetStatus, setKeywordSetStatus] = useState<"draft" | "approved">("draft");
+  const [customKeywordInput, setCustomKeywordInput] = useState("");
   const [outlineDraft, setOutlineDraft] = useState<Record<string, unknown> | null>(null);
+  const [outlineSections, setOutlineSections] = useState<OutlineSectionRow[]>([]);
+  const [outlineStatus, setOutlineStatus] = useState<"draft" | "approved">("draft");
+  const [scheduleTimezone, setScheduleTimezone] = useState<string>(
+    typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" : "UTC"
+  );
   const [wizardBusy, setWizardBusy] = useState(false);
   const [wizardError, setWizardError] = useState<string | null>(null);
   const [wizardStatus, setWizardStatus] = useState<string | null>(null);
@@ -425,7 +443,11 @@ export function ContentView() {
       if (!res.ok) throw new Error(data.error || "Keyword analysis failed");
       setKeywordItems(data.items ?? []);
       setKeywordSetId(data.keywordSet?.id ?? null);
-      setWizardStatus(`Generated ${(data.items ?? []).length} source-backed keywords with transparent 100-pt scoring.`);
+      setKeywordSetStatus("draft");
+      setOutlineDraft(null);
+      setOutlineSections([]);
+      setOutlineStatus("draft");
+      setWizardStatus(`Generated ${(data.items ?? []).length} source-backed keywords. Select/edit and approve before generating an outline.`);
     } catch (err: unknown) {
       setWizardError((err as Error).message);
     } finally {
@@ -433,27 +455,122 @@ export function ContentView() {
     }
   };
 
-  // ---- Wizard Step 2: SEO/GEO Outline ----
-  const handleGenerateOutline = async () => {
-    if (!brandId || !wizardTopic.trim()) return;
+  const handleToggleKeywordSelection = async (idx: number) => {
+    const item = keywordItems[idx];
+    if (!item) return;
+    const nextSelected = !(item.selected ?? true);
+    const updated = keywordItems.map((k, i) => (i === idx ? { ...k, selected: nextSelected } : k));
+    setKeywordItems(updated);
+    if (brandId && keywordSetId && item.id) {
+      await fetch(`/api/workflow/keywords/${brandId}/${keywordSetId}/items`, {
+        method: "PATCH",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({ updates: [{ id: item.id, selected: nextSelected }] }),
+      });
+    }
+  };
+
+  const handleSetPrimaryKeyword = async (idx: number) => {
+    const updated = keywordItems.map((k, i) => ({
+      ...k,
+      keyword_role: i === idx ? "primary" : (k.keyword_role || k.keywordRole) === "primary" ? "secondary" : (k.keyword_role || k.keywordRole),
+      keywordRole: i === idx ? "primary" : (k.keyword_role || k.keywordRole) === "primary" ? "secondary" : (k.keyword_role || k.keywordRole),
+      selected: i === idx ? true : k.selected,
+    }));
+    setKeywordItems(updated);
+    if (brandId && keywordSetId) {
+      const updates = updated
+        .filter((k) => k.id)
+        .map((k) => ({ id: k.id!, keywordRole: k.keyword_role || k.keywordRole, selected: k.selected ?? true }));
+      if (updates.length > 0) {
+        await fetch(`/api/workflow/keywords/${brandId}/${keywordSetId}/items`, {
+          method: "PATCH",
+          headers: await getAuthHeaders(isLiveSupabase),
+          body: JSON.stringify({ updates }),
+        });
+      }
+    }
+  };
+
+  const handleAddCustomKeyword = async () => {
+    const kw = customKeywordInput.trim();
+    if (!kw || !brandId || !keywordSetId) return;
     setWizardBusy(true);
     setWizardError(null);
     try {
-      const secondary = keywordItems.slice(1, 6).map((k) => k.keyword);
+      const res = await fetch(`/api/workflow/keywords/${brandId}/${keywordSetId}/items`, {
+        method: "PATCH",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({ customKeyword: { keyword: kw, keywordRole: "secondary", searchIntent: "informational" } }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to add custom keyword");
+      if (Array.isArray(data.items)) {
+        setKeywordItems(data.items);
+      } else {
+        setKeywordItems((prev) => [...prev, { keyword: kw, keywordRole: "secondary", searchIntent: "informational", opportunityScore: 75, selected: true, externalMetricsStatus: "not_available" }]);
+      }
+      setCustomKeywordInput("");
+    } catch (err: unknown) {
+      setWizardError((err as Error).message);
+    } finally {
+      setWizardBusy(false);
+    }
+  };
+
+  const handleApproveKeywordSet = async () => {
+    if (!brandId || !keywordSetId) return;
+    setWizardBusy(true);
+    setWizardError(null);
+    try {
+      const res = await fetch(`/api/workflow/keywords/${brandId}/${keywordSetId}/approve`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Keyword set approval failed");
+      setKeywordSetStatus("approved");
+      setWizardStatus("Keyword set approved (immutable). You can now generate the SEO/GEO outline.");
+    } catch (err: unknown) {
+      setWizardError((err as Error).message);
+    } finally {
+      setWizardBusy(false);
+    }
+  };
+
+  // ---- Wizard Step 2: Real OpenRouter SEO/GEO Outline ----
+  const handleGenerateOutline = async () => {
+    if (!brandId || !wizardTopic.trim()) return;
+    if (keywordSetId && keywordSetStatus !== "approved") {
+      setWizardError("Approve your keyword set before generating the SEO/GEO outline.");
+      return;
+    }
+    setWizardBusy(true);
+    setWizardError(null);
+    try {
+      const selected = keywordItems.filter((k) => k.selected !== false);
+      const primary = selected.find((k) => (k.keyword_role || k.keywordRole) === "primary")?.keyword || wizardTopic.trim();
+      const secondary = selected.filter((k) => k.keyword !== primary).map((k) => k.keyword);
       const res = await fetch(`/api/workflow/outlines/${brandId}/generate`, {
         method: "POST",
         headers: await getAuthHeaders(isLiveSupabase),
         body: JSON.stringify({
           topic: wizardTopic.trim(),
-          primaryKeyword: keywordItems[0]?.keyword || wizardTopic.trim(),
+          primaryKeyword: primary,
           secondaryKeywords: secondary,
           keywordSetId: keywordSetId || undefined,
+          costMode,
+          preferredModelId: selectedModelId || undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Outline generation failed");
       setOutlineDraft(data.outline ?? null);
-      setWizardStatus("SEO/GEO outline ready for review and approval.");
+      setOutlineSections(Array.isArray(data.outline?.sections) ? data.outline.sections : []);
+      setOutlineStatus("draft");
+      setWizardStatus(
+        `SEO/GEO outline generated (${data.generationSource === "openrouter_ai" ? `OpenRouter AI: ${data.modelUsed}` : "local fallback"}). Edit sections and approve before full generation.`
+      );
     } catch (err: unknown) {
       setWizardError((err as Error).message);
     } finally {
@@ -461,8 +578,88 @@ export function ContentView() {
     }
   };
 
-  // ---- Wizard Step 3: Create Article & Open BlockNote Editor ----
-  const handleCreateAndOpenArticle = async () => {
+  const handleSaveOutlineEdits = async (nextSections: OutlineSectionRow[]) => {
+    setOutlineSections(nextSections);
+    if (!brandId || !outlineDraft?.id) return;
+    const res = await fetch(`/api/workflow/outlines/${brandId}/${String(outlineDraft.id)}`, {
+      method: "PATCH",
+      headers: await getAuthHeaders(isLiveSupabase),
+      body: JSON.stringify({ sections: nextSections }),
+    });
+    const data = await res.json();
+    if (res.ok && data.outline) {
+      setOutlineDraft(data.outline);
+      if (data.approvalInvalidated) {
+        setOutlineStatus("draft");
+        setWizardStatus("Outline modified — created new draft version (re-approval required before generation).");
+      }
+    }
+  };
+
+  const handleApproveOutline = async () => {
+    if (!brandId || !outlineDraft?.id) return;
+    setWizardBusy(true);
+    setWizardError(null);
+    try {
+      const res = await fetch(`/api/workflow/outlines/${brandId}/${String(outlineDraft.id)}/approve`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Outline approval failed");
+      setOutlineDraft(data.outline ?? outlineDraft);
+      setOutlineStatus("approved");
+      setWizardStatus("SEO/GEO outline approved (immutable). Ready for full AI article generation.");
+    } catch (err: unknown) {
+      setWizardError((err as Error).message);
+    } finally {
+      setWizardBusy(false);
+    }
+  };
+
+  // ---- Wizard Step 3A: REAL AI-First Article Generation via OmniRouter ----
+  const handleGenerateAiArticle = async () => {
+    if (!brandId || !wizardTopic.trim()) return;
+    if (!keywordSetId || keywordSetStatus !== "approved" || !outlineDraft?.id || outlineStatus !== "approved") {
+      setWizardError("Approve both the Keyword Set and SEO/GEO Outline before running full AI article generation.");
+      return;
+    }
+    setWizardBusy(true);
+    setWizardError(null);
+    setWizardStatus("Running OpenRouter orchestration pipeline and building canonical article blocks…");
+    try {
+      const res = await fetch(`/api/workflow/generate-article/${brandId}`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({
+          title: wizardTopic.trim(),
+          contentType,
+          keywordSetId,
+          outlineId: String(outlineDraft.id),
+          costMode,
+          executionMode,
+          preferredModelId: selectedModelId || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "AI article generation failed");
+
+      const created: Article = data.article;
+      setArticles((prev) => [created, ...prev]);
+      setEditingArticle(created);
+      setEditingWorkingDoc(data.workingDocument ?? undefined);
+      setEditingVersions(data.version ? [data.version] : []);
+      navigate({ view: "content", section: "create", articleId: created.id });
+    } catch (err: unknown) {
+      setWizardError((err as Error).message);
+      setWizardStatus(null);
+    } finally {
+      setWizardBusy(false);
+    }
+  };
+
+  // ---- Wizard Step 3B: Explicit Manual Writing (Blank Editor) ----
+  const handleCreateManualArticle = async () => {
     if (!brandId || !wizardTopic.trim()) return;
     setWizardBusy(true);
     setWizardError(null);
@@ -484,13 +681,8 @@ export function ContentView() {
             title: wizardTopic.trim(),
             slug,
             locale: "en",
-            metadata: {
-              contentType,
-              aiCostMode: costMode,
-              aiExecutionMode: executionMode,
-              preferredModelId: selectedModelId || undefined,
-              targetKeyword: keywordItems[0]?.keyword || wizardTopic.trim(),
-            },
+            contentType,
+            metadata: { contentType, targetKeyword: keywordItems[0]?.keyword || wizardTopic.trim() },
           }),
         });
         const data = await res.json();
@@ -509,7 +701,7 @@ export function ContentView() {
           locale: "en",
           seo: { primaryKeyword: keywordItems[0]?.keyword || wizardTopic.trim() },
           geo: {},
-          metadata: { contentType, aiCostMode: costMode, aiExecutionMode: executionMode },
+          metadata: { contentType },
           sources: [],
           relationships: [],
           createdBy: userId,
@@ -581,28 +773,45 @@ export function ContentView() {
     }
   };
 
-  // ---- Publish: Schedule Article ----
+  // ---- Publish: Authoritative Article-Level Scheduling (Creates Durable Publishing Job) ----
   const handleScheduleArticle = async () => {
     const art = articles.find((a) => a.id === selectedPubArticleId);
     if (!art || !scheduleDateTime) return;
     setPublishFeedback(null);
     try {
-      const res = await fetch(`/api/articles/${brandId}/${art.id}`, {
-        method: "PATCH",
+      const res = await fetch(`/api/workflow/schedule/${brandId}/${art.id}`, {
+        method: "POST",
         headers: await getAuthHeaders(isLiveSupabase),
         body: JSON.stringify({
-          status: "scheduled",
-          metadata: {
-            ...(art.metadata ?? {}),
-            plannedPublishDate: new Date(scheduleDateTime).toISOString(),
-          },
+          scheduledFor: new Date(scheduleDateTime).toISOString(),
+          timezone: scheduleTimezone,
         }),
       });
+      const data = await res.json();
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || "Scheduling requires approval role and valid status.");
+        throw new Error(data.error || "Scheduling requires an approved version, passing server audits, and an active WordPress integration.");
       }
-      setPublishFeedback(`Scheduled "${art.title}" for ${new Date(scheduleDateTime).toLocaleString()}.`);
+      setPublishFeedback(
+        `Reserved durable publishing job (${String(data.job?.id || "").slice(0, 8)}) for "${art.title}" at ${new Date(scheduleDateTime).toLocaleString()} (${scheduleTimezone}).`
+      );
+      loadArticles();
+    } catch (err: unknown) {
+      setPublishFeedback((err as Error).message);
+    }
+  };
+
+  const handleCancelSchedule = async () => {
+    const art = articles.find((a) => a.id === selectedPubArticleId);
+    if (!art) return;
+    setPublishFeedback(null);
+    try {
+      const res = await fetch(`/api/workflow/schedule/${brandId}/${art.id}`, {
+        method: "DELETE",
+        headers: await getAuthHeaders(isLiveSupabase),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to cancel schedule");
+      setPublishFeedback(`Cancelled scheduled job for "${art.title}" and returned status to approved.`);
       loadArticles();
     } catch (err: unknown) {
       setPublishFeedback((err as Error).message);
@@ -865,17 +1074,60 @@ export function ContentView() {
               </div>
             </div>
 
-            {/* Step 2: Source-Backed Keywords */}
+            {/* Step 2: Source-Backed Keywords (Interactive Selection, Custom Add & Approval) */}
             {keywordItems.length > 0 && (
               <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-neutral-800">2. Keyword Intelligence (Transparent 100-pt Score)</span>
-                  <span className="text-[11px] text-neutral-500">External Volume/CPC: Not Available (No Paid SEO API)</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-neutral-800">2. Keyword Intelligence (Transparent 100-pt Score)</span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-medium ${
+                        keywordSetStatus === "approved"
+                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                          : "bg-amber-50 text-amber-700 border border-amber-200"
+                      }`}
+                    >
+                      {keywordSetStatus.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {keywordSetStatus !== "approved" && (
+                      <button
+                        type="button"
+                        id="approve-keywords-btn"
+                        onClick={handleApproveKeywordSet}
+                        disabled={wizardBusy}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 cursor-pointer"
+                      >
+                        Approve Keyword Set
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {keywordSetStatus !== "approved" && (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={customKeywordInput}
+                      onChange={(e) => setCustomKeywordInput(e.target.value)}
+                      placeholder="Add custom keyword…"
+                      className="flex-1 px-3 py-1.5 border border-neutral-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCustomKeyword}
+                      disabled={wizardBusy || !customKeywordInput.trim()}
+                      className="px-3 py-1.5 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 font-medium cursor-pointer"
+                    >
+                      Add Keyword
+                    </button>
+                  </div>
+                )}
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-neutral-200 text-neutral-500">
+                        <th className="py-1.5 pr-2">Use</th>
                         <th className="py-1.5 pr-3">Keyword</th>
                         <th className="py-1.5 pr-3">Role</th>
                         <th className="py-1.5 pr-3">Intent</th>
@@ -884,46 +1136,153 @@ export function ContentView() {
                       </tr>
                     </thead>
                     <tbody>
-                      {keywordItems.slice(0, 10).map((kw, i) => (
-                        <tr key={i} className="border-b border-neutral-100">
-                          <td className="py-1.5 pr-3 font-medium text-neutral-800">{kw.keyword}</td>
-                          <td className="py-1.5 pr-3 capitalize text-neutral-600">{kw.keyword_role || kw.keywordRole}</td>
-                          <td className="py-1.5 pr-3 capitalize text-neutral-600">{kw.search_intent || kw.searchIntent}</td>
-                          <td className="py-1.5 pr-3 font-semibold text-indigo-700">{kw.opportunity_score ?? kw.opportunityScore}/100</td>
-                          <td className="py-1.5 text-neutral-500">
-                            {(kw.external_metrics_status || kw.externalMetricsStatus) === "gsc_live" ? "GSC Live" : "Not Available"}
-                          </td>
-                        </tr>
-                      ))}
+                      {keywordItems.slice(0, 12).map((kw, i) => {
+                        const role = kw.keyword_role || kw.keywordRole || "secondary";
+                        return (
+                          <tr key={kw.id || i} className="border-b border-neutral-100">
+                            <td className="py-1.5 pr-2">
+                              <input
+                                type="checkbox"
+                                checked={kw.selected !== false}
+                                disabled={keywordSetStatus === "approved"}
+                                onChange={() => handleToggleKeywordSelection(i)}
+                              />
+                            </td>
+                            <td className="py-1.5 pr-3 font-medium text-neutral-800">{kw.keyword}</td>
+                            <td className="py-1.5 pr-3 capitalize">
+                              {role === "primary" ? (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-semibold">Primary</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={keywordSetStatus === "approved"}
+                                  onClick={() => handleSetPrimaryKeyword(i)}
+                                  className="text-neutral-500 hover:text-indigo-600 underline cursor-pointer disabled:no-underline"
+                                >
+                                  {role} (make primary)
+                                </button>
+                              )}
+                            </td>
+                            <td className="py-1.5 pr-3 capitalize text-neutral-600">{kw.search_intent || kw.searchIntent}</td>
+                            <td className="py-1.5 pr-3 font-semibold text-indigo-700">{kw.opportunity_score ?? kw.opportunityScore}/100</td>
+                            <td className="py-1.5 text-neutral-500">
+                              {(kw.external_metrics_status || kw.externalMetricsStatus) === "gsc_live" ? "GSC Live" : "Not Available"}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
               </div>
             )}
 
-            {/* Step 3: SEO/GEO Outline Preview */}
+            {/* Step 3: Editable & Approvable SEO/GEO Outline */}
             {outlineDraft && (
               <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-neutral-800">3. Editable SEO/GEO Outline & Visual Plan</span>
-                  <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-medium">
-                    {String(outlineDraft.status || "draft").toUpperCase()}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-neutral-800">3. Editable SEO/GEO Outline & Visual Plan</span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-medium ${
+                        outlineStatus === "approved"
+                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                          : "bg-amber-50 text-amber-700 border border-amber-200"
+                      }`}
+                    >
+                      {outlineStatus.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSaveOutlineEdits([
+                          ...outlineSections,
+                          { id: `sec-${Date.now()}`, heading: "New Section", level: 2, goal: "Describe section objective", estimatedWords: 200 },
+                        ])
+                      }
+                      className="px-2.5 py-1.5 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 font-medium cursor-pointer"
+                    >
+                      + Add Section
+                    </button>
+                    {outlineStatus !== "approved" && (
+                      <button
+                        type="button"
+                        id="approve-outline-btn"
+                        onClick={handleApproveOutline}
+                        disabled={wizardBusy}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-medium hover:bg-emerald-700 cursor-pointer"
+                      >
+                        Approve Outline
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="text-neutral-700 font-medium">SEO Title: {String(outlineDraft.seo_title || outlineDraft.seoTitle || "")}</div>
-                <div className="text-neutral-500">{String(outlineDraft.meta_description || outlineDraft.metaDescription || "")}</div>
-                <div className="space-y-1.5 pt-2">
-                  {((outlineDraft.sections as Array<{ heading: string; goal: string }>) ?? []).map((sec, idx) => (
-                    <div key={idx} className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-100">
-                      <div className="font-semibold text-neutral-800">H2: {sec.heading}</div>
-                      <div className="text-neutral-500 text-[11px]">{sec.goal}</div>
+                <div className="space-y-2 pt-1">
+                  {outlineSections.map((sec, idx) => (
+                    <div key={sec.id || idx} className="p-3 rounded-lg bg-neutral-50 border border-neutral-200 space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={sec.heading}
+                          onChange={(e) => {
+                            const next = outlineSections.map((s, i) => (i === idx ? { ...s, heading: e.target.value } : s));
+                            setOutlineSections(next);
+                          }}
+                          onBlur={() => handleSaveOutlineEdits(outlineSections)}
+                          className="flex-1 px-2 py-1 border border-neutral-300 rounded bg-white font-semibold text-neutral-800"
+                        />
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => {
+                            const copy = [...outlineSections];
+                            [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+                            handleSaveOutlineEdits(copy);
+                          }}
+                          className="px-2 py-1 border border-neutral-300 rounded bg-white disabled:opacity-40 cursor-pointer"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === outlineSections.length - 1}
+                          onClick={() => {
+                            const copy = [...outlineSections];
+                            [copy[idx + 1], copy[idx]] = [copy[idx], copy[idx + 1]];
+                            handleSaveOutlineEdits(copy);
+                          }}
+                          className="px-2 py-1 border border-neutral-300 rounded bg-white disabled:opacity-40 cursor-pointer"
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveOutlineEdits(outlineSections.filter((_, i) => i !== idx))}
+                          className="px-2 py-1 border border-rose-200 text-rose-600 rounded bg-white hover:bg-rose-50 cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={sec.goal}
+                        onChange={(e) => {
+                          const next = outlineSections.map((s, i) => (i === idx ? { ...s, goal: e.target.value } : s));
+                          setOutlineSections(next);
+                        }}
+                        onBlur={() => handleSaveOutlineEdits(outlineSections)}
+                        className="w-full px-2 py-1 border border-neutral-200 rounded bg-white text-[11px] text-neutral-600"
+                      />
                     </div>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* Step 4: OpenRouter Model & Orchestration Mode */}
+            {/* Step 4: OpenRouter Model, Orchestration Mode & Launch */}
             <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
               <div className="font-semibold text-neutral-800">4. OpenRouter Model & Orchestration Mode</div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -967,15 +1326,25 @@ export function ContentView() {
                 </div>
               </div>
 
-              <div className="pt-2 flex flex-wrap items-center justify-end gap-2 border-t border-neutral-100">
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-neutral-100">
                 <button
                   type="button"
-                  onClick={handleCreateAndOpenArticle}
+                  onClick={handleCreateManualArticle}
                   disabled={wizardBusy || !wizardTopic.trim()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-neutral-900 text-white font-medium hover:bg-neutral-800 disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-neutral-300 bg-white text-neutral-800 font-medium hover:bg-neutral-50 disabled:opacity-50 cursor-pointer"
                 >
                   <FileText className="w-3.5 h-3.5" />
-                  <span>Create & Open in BlockNote Editor</span>
+                  <span>Write Manually (Blank Editor)</span>
+                </button>
+                <button
+                  type="button"
+                  id="generate-ai-article-btn"
+                  onClick={handleGenerateAiArticle}
+                  disabled={wizardBusy || !wizardTopic.trim() || keywordSetStatus !== "approved" || outlineStatus !== "approved"}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {wizardBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  <span>Generate Full AI Article & Open Editor</span>
                 </button>
               </div>
             </div>
@@ -1081,7 +1450,7 @@ export function ContentView() {
             {/* Article-Level Scheduling */}
             <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
               <div className="font-semibold text-neutral-800">WordPress Publishing & Article-Level Scheduling</div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                 <select
                   value={selectedPubArticleId}
                   onChange={(e) => setSelectedPubArticleId(e.target.value)}
@@ -1100,6 +1469,13 @@ export function ContentView() {
                   onChange={(e) => setScheduleDateTime(e.target.value)}
                   className="px-3 py-2 border border-neutral-300 rounded-lg"
                 />
+                <input
+                  type="text"
+                  value={scheduleTimezone}
+                  onChange={(e) => setScheduleTimezone(e.target.value)}
+                  placeholder="Timezone (e.g. UTC)"
+                  className="px-3 py-2 border border-neutral-300 rounded-lg"
+                />
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -1107,7 +1483,15 @@ export function ContentView() {
                     disabled={!selectedPubArticleId || !scheduleDateTime}
                     className="flex-1 px-3 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                   >
-                    Schedule Publish
+                    Schedule
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelSchedule}
+                    disabled={!selectedPubArticleId}
+                    className="px-2.5 py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-medium hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancel
                   </button>
                   <button
                     type="button"
@@ -1116,7 +1500,7 @@ export function ContentView() {
                     className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-neutral-300 bg-white text-neutral-800 font-medium hover:bg-neutral-50 disabled:opacity-50 cursor-pointer"
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    <span>{generatingSocial ? "Generating…" : "Social Pack"}</span>
+                    <span>{generatingSocial ? "…" : "Social"}</span>
                   </button>
                 </div>
               </div>

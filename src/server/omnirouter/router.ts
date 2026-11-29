@@ -280,19 +280,56 @@ export class OmniRouter {
 
     if (useOpenRouter) {
       const routeConfig = OPENROUTER_ROUTING[normalizedTask]?.[quality] ?? DEFAULT_FREE_ROUTE;
+      const effectiveCostMode = request.costMode ?? (request.allowPaidFallback ? "economy_within_budget" : "free_only");
       const allowPaidFallback =
-        request.allowPaidFallback !== undefined
+        effectiveCostMode === "free_only"
+          ? false
+          : request.allowPaidFallback !== undefined
           ? Boolean(request.allowPaidFallback)
           : Boolean(env.OPENROUTER_ALLOW_PAID_FALLBACK);
 
+      const preferred = request.preferredModelId?.trim();
+      if (preferred && !isFreeOpenRouterModel(preferred) && !allowPaidFallback) {
+        const rejectedRes: RouterResponse = {
+          success: false,
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheTokens: 0,
+          latencyMs: 0,
+          costUsd: 0,
+          provider: "openrouter",
+          modelUsed: preferred,
+          taskCode: request.taskCode,
+          taskRunId,
+          zdrEnforced: privacy.requireZdr,
+          attempts: [],
+          error: `FREE_ONLY_PAID_MODEL_REJECTED: Paid model '${preferred}' is not permitted in free_only cost mode.`,
+        };
+        await this.recordTaskRun(request, taskRunId, "openrouter", preferred, false, "budget_blocked", rejectedRes).catch(() => {});
+        return rejectedRes;
+      }
+
       // Build ordered candidate chain:
+      //   0. explicit preferredModelId (when provided and permitted by costMode)
       //   1. primary free model
       //   2. secondary free fallback model (distinct)
       //   3. bounded paid fallback ONLY when explicitly authorized
-      const candidateModels: Array<{ modelId: string; isFallback: boolean; isPaid: boolean }> = [
-        { modelId: routeConfig.primary, isFallback: false, isPaid: !isFreeOpenRouterModel(routeConfig.primary) },
-      ];
-      if (routeConfig.freeFallback && routeConfig.freeFallback !== routeConfig.primary) {
+      const candidateModels: Array<{ modelId: string; isFallback: boolean; isPaid: boolean }> = [];
+      if (preferred) {
+        candidateModels.push({
+          modelId: preferred,
+          isFallback: false,
+          isPaid: !isFreeOpenRouterModel(preferred),
+        });
+      }
+      if (!candidateModels.some((c) => c.modelId === routeConfig.primary)) {
+        candidateModels.push({
+          modelId: routeConfig.primary,
+          isFallback: candidateModels.length > 0,
+          isPaid: !isFreeOpenRouterModel(routeConfig.primary),
+        });
+      }
+      if (routeConfig.freeFallback && !candidateModels.some((c) => c.modelId === routeConfig.freeFallback)) {
         candidateModels.push({
           modelId: routeConfig.freeFallback,
           isFallback: true,

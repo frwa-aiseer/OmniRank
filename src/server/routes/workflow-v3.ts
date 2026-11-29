@@ -1,14 +1,21 @@
 /**
- * OR-W01 V3.0 — Unified Workflow API Router
+ * OR-W01 V3.0 — Unified Workflow API Router (Complete Functional Integration)
  *
- * Exposes authenticated, brand-scoped routes for:
- * - Website Knowledge (import URL, sitemap sync, eligibility/exclusion toggle, link planner)
- * - Idea Discovery Agent (manual URL/multi-source/original, automated RSS run, feedback)
- * - Keyword Intelligence & Competitor Gap Analysis (versioned sets, 100-pt scoring, approval)
- * - Content Outlines (SEO/GEO outline generation, immutable approval)
- * - Dynamic OpenRouter Model Catalog & Orchestration Planner
- * - Social Content Outputs (generation, editing, explicit manual publish confirmation)
- * - Real Multi-Tenant RLS Security Diagnostics
+ * Implements:
+ * 1. Dynamic OpenRouter Model Catalog & Plan Validation (rejects paid models in free_only)
+ * 2. Website Knowledge (SSRF-safe import, sitemap sync, eligibility/exclusion, link planner)
+ * 3. Idea Discovery Agent (manual URL/multi-source/original, RSS discovery, feedback)
+ * 4. Keyword Intelligence (strict DB error checks, item selection/editing/custom/primary,
+ *    DB-authoritative `approve_keyword_set` RPC)
+ * 5. Editable SEO/GEO Outlines (real OpenRouter AI generation via OmniRouter, section
+ *    add/edit/delete/reorder with approval invalidation, DB-authoritative `approve_content_outline` RPC)
+ * 6. Real AI-First Orchestrated Article Generation (`POST /generate-article/:brandId`:
+ *    entitlement check -> approved keywords & outline -> Brand Brain & Website Knowledge links ->
+ *    OmniRouter execution -> canonical ArticleEnvelope + working doc + v1 snapshot + generation config)
+ * 7. Authoritative Article-Level Scheduling, Reschedule & Cancel (checks approved version,
+ *    trusted audits, creates durable `publishing_jobs` before setting `articles.status = 'scheduled'`)
+ * 8. Social Content Outputs (generation, editing, explicit manual publish confirmation)
+ * 9. Real Two-Tenant Isolated RLS Diagnostics (admin-only, creates/verifies/cleans up two orgs)
  */
 
 import crypto from "node:crypto";
@@ -17,6 +24,7 @@ import { authenticateRequest } from "../auth/middleware.ts";
 import {
   resolveBrandRouteAuth,
   createScopedUserSupabaseClient,
+  getAdminSupabaseClient,
   isLiveSupabaseConfigured,
 } from "./v3-auth-helper.ts";
 import {
@@ -38,11 +46,18 @@ import {
   fetchOpenRouterModelCatalog,
   buildOrchestrationPlan,
   buildSeoGeoOutlineProposal,
+  generateAiOutlineWithOmniRouter,
+  executeOrchestratedArticleGeneration,
   buildSocialAdaptations,
+  validateModelSelectionForCostMode,
   AiCostMode,
   AiExecutionMode,
   SocialPlatform,
+  OutlineSectionSpec,
 } from "../ai-modules/orchestration.ts";
+import { getOmniRouter } from "../omnirouter/router.ts";
+import { isOpenRouterConfigured } from "../omnirouter/openrouter-adapter.ts";
+import { getArticleRepository } from "../article/repository.ts";
 import { validateWordPressEndpointUrl } from "../publishing/endpoint-security.ts";
 
 export const workflowV3Router = Router();
@@ -80,6 +95,11 @@ workflowV3Router.post("/ai/plan", async (req: Request, res: Response) => {
       costMode?: AiCostMode;
       preferredModelId?: string;
     };
+    const check = validateModelSelectionForCostMode(preferredModelId, costMode);
+    if (!check.valid) {
+      res.status(400).json({ error: check.error });
+      return;
+    }
     const catalog = await fetchOpenRouterModelCatalog();
     const plan = buildOrchestrationPlan({
       executionMode,
@@ -89,7 +109,7 @@ workflowV3Router.post("/ai/plan", async (req: Request, res: Response) => {
     });
     res.json({ plan, catalogSource: catalog.source });
   } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message || "Failed to build orchestration plan" });
+    res.status(400).json({ error: (err as Error).message || "Failed to build orchestration plan" });
   }
 });
 
@@ -100,14 +120,9 @@ workflowV3Router.get("/website-knowledge/:brandId", async (req: Request, res: Re
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
-    if (access.isDemo) {
-      res.json({ pages: [] });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (access.isDemo) return void res.json({ pages: [] });
+
     const db = createScopedUserSupabaseClient(access.token);
     const { data, error } = await db
       .from("website_pages")
@@ -115,10 +130,7 @@ workflowV3Router.get("/website-knowledge/:brandId", async (req: Request, res: Re
       .eq("brand_id", brandId)
       .order("last_synced_at", { ascending: false })
       .limit(200);
-    if (error) {
-      res.status(500).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(500).json({ error: error.message });
     res.json({ pages: data ?? [] });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -129,33 +141,24 @@ workflowV3Router.post("/website-knowledge/:brandId/import-url", async (req: Requ
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const { url, websiteId } = req.body as { url?: string; websiteId?: string };
-    if (!url?.trim()) {
-      res.status(400).json({ error: "url is required" });
-      return;
-    }
+    if (!url?.trim()) return void res.status(400).json({ error: "url is required" });
 
     const snap = await fetchWebsitePageSnapshot(url.trim());
-    if (access.isDemo) {
-      res.status(201).json({ page: snap, skippedUnchanged: false });
-      return;
-    }
+    if (access.isDemo) return void res.status(201).json({ page: snap, skippedUnchanged: false });
 
     const db = createScopedUserSupabaseClient(access.token);
-    const { data: existing } = await db
+    const { data: existing, error: exErr } = await db
       .from("website_pages")
       .select("id, content_fingerprint")
       .eq("brand_id", brandId)
       .eq("url", snap.url)
       .maybeSingle();
+    if (exErr) return void res.status(500).json({ error: exErr.message });
 
     if (existing && existing.content_fingerprint === snap.contentFingerprint) {
-      res.json({ page: existing, skippedUnchanged: true });
-      return;
+      return void res.json({ page: existing, skippedUnchanged: true });
     }
 
     const { data, error } = await db
@@ -183,10 +186,7 @@ workflowV3Router.post("/website-knowledge/:brandId/import-url", async (req: Requ
       .select()
       .single();
 
-    if (error) {
-      res.status(500).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(500).json({ error: error.message });
     res.status(201).json({ page: data, skippedUnchanged: false });
   } catch (err: unknown) {
     res.status(400).json({ error: (err as Error).message || "Failed to import website URL" });
@@ -197,21 +197,13 @@ workflowV3Router.post("/website-knowledge/:brandId/sync-sitemap", async (req: Re
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const { sitemapUrl, maxPages = 15 } = req.body as { sitemapUrl?: string; maxPages?: number };
-    if (!sitemapUrl?.trim()) {
-      res.status(400).json({ error: "sitemapUrl is required" });
-      return;
-    }
+    if (!sitemapUrl?.trim()) return void res.status(400).json({ error: "sitemapUrl is required" });
+
     const validated = await validateWordPressEndpointUrl(sitemapUrl.trim(), { allowLocalWordPress: false });
     const xmlRes = await fetch(validated.toString(), { signal: AbortSignal.timeout(10000) });
-    if (!xmlRes.ok) {
-      res.status(400).json({ error: `Sitemap returned HTTP ${xmlRes.status}` });
-      return;
-    }
+    if (!xmlRes.ok) return void res.status(400).json({ error: `Sitemap returned HTTP ${xmlRes.status}` });
     const xml = await xmlRes.text();
     const urls = parseSitemapUrls(xml, Math.min(25, Math.max(1, maxPages)));
 
@@ -223,7 +215,7 @@ workflowV3Router.post("/website-knowledge/:brandId/sync-sitemap", async (req: Re
       try {
         const snap = await fetchWebsitePageSnapshot(u, 6000);
         if (db) {
-          const { data } = await db
+          const { data, error } = await db
             .from("website_pages")
             .upsert(
               {
@@ -246,7 +238,8 @@ workflowV3Router.post("/website-knowledge/:brandId/sync-sitemap", async (req: Re
             )
             .select()
             .single();
-          if (data) synced.push(data);
+          if (error) failed.push({ url: u, error: error.message });
+          else if (data) synced.push(data);
         } else {
           synced.push(snap);
         }
@@ -265,15 +258,10 @@ workflowV3Router.patch("/website-knowledge/:brandId/:pageId", async (req: Reques
   try {
     const { brandId, pageId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const { linkEligible, excludedByUser } = req.body as { linkEligible?: boolean; excludedByUser?: boolean };
-    if (access.isDemo) {
-      res.json({ updated: true });
-      return;
-    }
+    if (access.isDemo) return void res.json({ updated: true });
+
     const db = createScopedUserSupabaseClient(access.token);
     const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (typeof linkEligible === "boolean") updates.link_eligible = linkEligible;
@@ -286,10 +274,7 @@ workflowV3Router.patch("/website-knowledge/:brandId/:pageId", async (req: Reques
       .eq("brand_id", brandId)
       .select()
       .single();
-    if (error) {
-      res.status(400).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(400).json({ error: error.message });
     res.json({ page: data });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -300,10 +285,7 @@ workflowV3Router.post("/website-knowledge/:brandId/suggest-links", async (req: R
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const { topic = "", keywords = [], sectionHeadings = [], excludeUrl } = req.body as {
       topic?: string;
       keywords?: string[];
@@ -314,7 +296,8 @@ workflowV3Router.post("/website-knowledge/:brandId/suggest-links", async (req: R
     let pages: WebsitePageRecord[] = [];
     if (!access.isDemo) {
       const db = createScopedUserSupabaseClient(access.token);
-      const { data } = await db.from("website_pages").select("*").eq("brand_id", brandId).limit(200);
+      const { data, error } = await db.from("website_pages").select("*").eq("brand_id", brandId).limit(200);
+      if (error) return void res.status(500).json({ error: error.message });
       pages = (data ?? []).map((r) => ({
         id: r.id,
         organizationId: r.organization_id,
@@ -357,12 +340,7 @@ async function loadBrandDiscoveryContext(
   isDemo: boolean
 ): Promise<BrandDiscoveryContext> {
   if (isDemo) {
-    return {
-      brandName: "Demo Brand",
-      products: ["OmniRank"],
-      audiences: ["Content Teams"],
-      feedbackHistory: [],
-    };
+    return { brandName: "Demo Brand", products: ["OmniRank"], audiences: ["Content Teams"], feedbackHistory: [] };
   }
   const db = createScopedUserSupabaseClient(token);
   const [brandRes, profileRes, productsRes, audiencesRes, fbRes] = await Promise.all([
@@ -372,6 +350,7 @@ async function loadBrandDiscoveryContext(
     db.from("brand_audiences").select("name").eq("brand_id", brandId).eq("status", "active"),
     db.from("idea_feedback").select("decision, topic_tags").eq("brand_id", brandId).order("created_at", { ascending: false }).limit(50),
   ]);
+  if (brandRes.error) throw new Error(`Failed to load brand context: ${brandRes.error.message}`);
 
   return {
     brandName: brandRes.data?.name || "Brand",
@@ -390,10 +369,7 @@ workflowV3Router.post("/discovery/:brandId/manual", async (req: Request, res: Re
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const { title, notes, urls, targetKeyword } = req.body as {
       title?: string;
       notes?: string;
@@ -402,19 +378,8 @@ workflowV3Router.post("/discovery/:brandId/manual", async (req: Request, res: Re
     };
 
     const brandContext = await loadBrandDiscoveryContext(access.token, brandId, access.isDemo);
-    const candidate = await ingestManualIdea({
-      brandId,
-      title,
-      notes,
-      urls,
-      targetKeyword,
-      brandContext,
-    });
-
-    if (access.isDemo) {
-      res.status(201).json({ idea: candidate });
-      return;
-    }
+    const candidate = await ingestManualIdea({ brandId, title, notes, urls, targetKeyword, brandContext });
+    if (access.isDemo) return void res.status(201).json({ idea: candidate });
 
     const db = createScopedUserSupabaseClient(access.token);
     const { data, error } = await db
@@ -439,6 +404,7 @@ workflowV3Router.post("/discovery/:brandId/manual", async (req: Request, res: Re
             acquisitionMode: candidate.acquisitionMode,
             sourceUrls: candidate.sourceUrls,
             scoreExplanation: candidate.scoreExplanation,
+            notes: notes?.trim() || null,
           },
         },
         { onConflict: "brand_id,fingerprint" }
@@ -446,10 +412,7 @@ workflowV3Router.post("/discovery/:brandId/manual", async (req: Request, res: Re
       .select()
       .single();
 
-    if (error) {
-      res.status(400).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(400).json({ error: error.message });
     res.status(201).json({ opportunity: data, candidate });
   } catch (err: unknown) {
     res.status(400).json({ error: (err as Error).message || "Failed to ingest idea" });
@@ -460,17 +423,15 @@ workflowV3Router.post("/discovery/:brandId/run", async (req: Request, res: Respo
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const { feedUrls = [], dailyLimit = 2 } = req.body as { feedUrls?: string[]; dailyLimit?: number };
     const brandContext = await loadBrandDiscoveryContext(access.token, brandId, access.isDemo);
 
     const existingFingerprints = new Set<string>();
     const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
     if (db) {
-      const { data: existing } = await db.from("opportunities").select("fingerprint").eq("brand_id", brandId);
+      const { data: existing, error: exErr } = await db.from("opportunities").select("fingerprint").eq("brand_id", brandId);
+      if (exErr) return void res.status(500).json({ error: exErr.message });
       for (const row of existing ?? []) existingFingerprints.add(row.fingerprint);
     }
 
@@ -485,7 +446,7 @@ workflowV3Router.post("/discovery/:brandId/run", async (req: Request, res: Respo
     const persisted: unknown[] = [];
     if (db) {
       for (const c of result.candidates) {
-        const { data } = await db
+        const { data, error } = await db
           .from("opportunities")
           .upsert(
             {
@@ -512,7 +473,7 @@ workflowV3Router.post("/discovery/:brandId/run", async (req: Request, res: Respo
           )
           .select()
           .single();
-        if (data) persisted.push(data);
+        if (!error && data) persisted.push(data);
       }
     }
 
@@ -531,10 +492,7 @@ workflowV3Router.post("/discovery/:brandId/feedback", async (req: Request, res: 
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer", "reviewer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const { opportunityId, decision, reason = "", topicTags = [] } = req.body as {
       opportunityId?: string;
       decision: "accepted" | "rejected" | "edited" | "promoted";
@@ -542,13 +500,10 @@ workflowV3Router.post("/discovery/:brandId/feedback", async (req: Request, res: 
       topicTags?: string[];
     };
     if (!["accepted", "rejected", "edited", "promoted"].includes(decision)) {
-      res.status(400).json({ error: "Invalid feedback decision" });
-      return;
+      return void res.status(400).json({ error: "Invalid feedback decision" });
     }
-    if (access.isDemo) {
-      res.status(201).json({ recorded: true });
-      return;
-    }
+    if (access.isDemo) return void res.status(201).json({ recorded: true });
+
     const db = createScopedUserSupabaseClient(access.token);
     const { data, error } = await db
       .from("idea_feedback")
@@ -563,10 +518,7 @@ workflowV3Router.post("/discovery/:brandId/feedback", async (req: Request, res: 
       })
       .select()
       .single();
-    if (error) {
-      res.status(400).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(400).json({ error: error.message });
     res.status(201).json({ feedback: data });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -574,20 +526,15 @@ workflowV3Router.post("/discovery/:brandId/feedback", async (req: Request, res: 
 });
 
 // ============================================================================
-// 4. KEYWORD INTELLIGENCE & COMPETITOR CONTENT-GAP ENGINE
+// 4. KEYWORD INTELLIGENCE (Strict DB checks, item editing, DB-authoritative approval)
 // ============================================================================
 workflowV3Router.get("/keywords/:brandId", async (req: Request, res: Response) => {
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
-    if (access.isDemo) {
-      res.json({ keywordSets: [] });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (access.isDemo) return void res.json({ keywordSets: [] });
+
     const db = createScopedUserSupabaseClient(access.token);
     const { data, error } = await db
       .from("keyword_sets")
@@ -595,10 +542,7 @@ workflowV3Router.get("/keywords/:brandId", async (req: Request, res: Response) =
       .eq("brand_id", brandId)
       .order("created_at", { ascending: false })
       .limit(30);
-    if (error) {
-      res.status(500).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(500).json({ error: error.message });
     res.json({ keywordSets: data ?? [] });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -609,10 +553,7 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer", "reviewer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const {
       topic,
       seedKeywords = [],
@@ -629,25 +570,31 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
       opportunityId?: string;
     };
 
-    if (!topic?.trim()) {
-      res.status(400).json({ error: "topic is required" });
-      return;
-    }
+    if (!topic?.trim()) return void res.status(400).json({ error: "topic is required" });
 
     let brandTerms: string[] = [];
     let websitePageTitles: string[] = [];
     let evidenceTexts: string[] = [];
     let gscRows: Array<{ query: string; impressions: number; clicks: number; ctr: number; avgPosition: number }> = [];
+    const combinedRefs = [...referenceTexts];
 
     const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
     if (db) {
-      const [brandRes, productsRes, pagesRes, claimsRes, gscRes] = await Promise.all([
+      const [brandRes, productsRes, pagesRes, claimsRes, docsRes, gscRes] = await Promise.all([
         db.from("brands").select("name, industry").eq("id", brandId).maybeSingle(),
         db.from("brand_products").select("name, category").eq("brand_id", brandId).eq("status", "active"),
         db.from("website_pages").select("title, topic_summary").eq("brand_id", brandId).limit(100),
         db.from("evidence_claims").select("claim_text").eq("brand_id", brandId).eq("verification_status", "verified").limit(50),
+        db.from("knowledge_documents").select("title, extracted_text").eq("brand_id", brandId).limit(15),
         db.from("gsc_daily_metrics").select("query, impressions, clicks, ctr, avg_position").eq("brand_id", brandId).order("impressions", { ascending: false }).limit(50),
       ]);
+
+      const queryErr =
+        brandRes.error || productsRes.error || pagesRes.error || claimsRes.error || docsRes.error || gscRes.error;
+      if (queryErr) {
+        return void res.status(500).json({ error: `Database read failed during keyword analysis: ${queryErr.message}` });
+      }
+
       brandTerms = [
         brandRes.data?.name || "",
         brandRes.data?.industry || "",
@@ -655,6 +602,9 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
       ].filter(Boolean);
       websitePageTitles = (pagesRes.data ?? []).map((p) => `${p.title} ${p.topic_summary}`);
       evidenceTexts = (claimsRes.data ?? []).map((c) => c.claim_text);
+      for (const doc of docsRes.data ?? []) {
+        if (doc.extracted_text) combinedRefs.push(`${doc.title}: ${String(doc.extracted_text).slice(0, 600)}`);
+      }
       gscRows = (gscRes.data ?? []).map((g) => ({
         query: g.query,
         impressions: g.impressions,
@@ -675,17 +625,16 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
       brandTerms,
       websitePageTitles,
       evidenceTexts,
-      referenceTexts,
+      referenceTexts: combinedRefs,
       competitorSnapshots: snapshots,
       gscRows,
     });
 
     if (!db) {
-      res.status(201).json({
-        keywordSet: { topic: topic.trim(), status: "draft", competitorGapSummary: gapSummary },
-        items,
+      return void res.status(201).json({
+        keywordSet: { id: crypto.randomUUID(), topic: topic.trim(), status: "draft", competitorGapSummary: gapSummary },
+        items: items.map((item) => ({ ...item, id: crypto.randomUUID() })),
       });
-      return;
     }
 
     const { data: setRow, error: setErr } = await db
@@ -704,73 +653,112 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
       .select()
       .single();
 
-    if (setErr || !setRow) {
-      res.status(400).json({ error: setErr?.message || "Failed to persist keyword set" });
-      return;
-    }
-
-    const rowsToInsert = items.map((item) => ({
-      organization_id: access.organizationId,
-      brand_id: brandId,
-      keyword_set_id: setRow.id,
-      keyword: item.keyword,
-      keyword_role: item.keywordRole,
-      search_intent: item.searchIntent,
-      opportunity_score: item.opportunityScore,
-      score_breakdown: item.scoreBreakdown,
-      source_provenance: item.sourceProvenance,
-      external_metrics_status: item.externalMetricsStatus,
-      gsc_impressions: item.gscImpressions ?? null,
-      gsc_clicks: item.gscClicks ?? null,
-      gsc_ctr: item.gscCtr ?? null,
-      gsc_position: item.gscPosition ?? null,
-      selected: item.selected,
-    }));
+    if (setErr || !setRow) return void res.status(400).json({ error: setErr?.message || "Failed to persist keyword set" });
 
     const { data: insertedItems, error: itemsErr } = await db
       .from("keyword_items")
-      .insert(rowsToInsert)
+      .insert(
+        items.map((item) => ({
+          organization_id: access.organizationId,
+          brand_id: brandId,
+          keyword_set_id: setRow.id,
+          keyword: item.keyword,
+          keyword_role: item.keywordRole,
+          search_intent: item.searchIntent,
+          opportunity_score: item.opportunityScore,
+          score_breakdown: item.scoreBreakdown,
+          source_provenance: item.sourceProvenance,
+          external_metrics_status: item.externalMetricsStatus,
+          gsc_impressions: item.gscImpressions ?? null,
+          gsc_clicks: item.gscClicks ?? null,
+          gsc_ctr: item.gscCtr ?? null,
+          gsc_position: item.gscPosition ?? null,
+          selected: item.selected,
+        }))
+      )
       .select();
 
-    if (itemsErr) {
-      res.status(400).json({ error: itemsErr.message });
-      return;
-    }
-
+    if (itemsErr) return void res.status(400).json({ error: itemsErr.message });
     res.status(201).json({ keywordSet: setRow, items: insertedItems ?? [], competitorGapSummary: gapSummary });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
 });
 
+// Update keyword items (select/deselect, edit text, set primary, add custom)
+workflowV3Router.patch("/keywords/:brandId/:setId/items", async (req: Request, res: Response) => {
+  try {
+    const { brandId, setId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer", "reviewer"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const { updates = [], customKeyword } = req.body as {
+      updates?: Array<{ id: string; keyword?: string; selected?: boolean; keywordRole?: string }>;
+      customKeyword?: { keyword: string; keywordRole?: string; searchIntent?: string };
+    };
+
+    if (access.isDemo) return void res.json({ updated: true });
+
+    const db = createScopedUserSupabaseClient(access.token);
+    for (const u of updates) {
+      const patch: Record<string, unknown> = {};
+      if (typeof u.keyword === "string" && u.keyword.trim()) patch.keyword = u.keyword.trim();
+      if (typeof u.selected === "boolean") patch.selected = u.selected;
+      if (typeof u.keywordRole === "string") patch.keyword_role = u.keywordRole;
+      if (Object.keys(patch).length > 0) {
+        const { error } = await db
+          .from("keyword_items")
+          .update(patch)
+          .eq("id", u.id)
+          .eq("keyword_set_id", setId)
+          .eq("brand_id", brandId);
+        if (error) return void res.status(400).json({ error: error.message });
+      }
+    }
+
+    if (customKeyword?.keyword?.trim()) {
+      const { error } = await db.from("keyword_items").insert({
+        organization_id: access.organizationId,
+        brand_id: brandId,
+        keyword_set_id: setId,
+        keyword: customKeyword.keyword.trim(),
+        keyword_role: customKeyword.keywordRole || "secondary",
+        search_intent: customKeyword.searchIntent || "informational",
+        opportunity_score: 75,
+        score_breakdown: { userCustom: true },
+        source_provenance: ["user_custom"],
+        external_metrics_status: "not_available",
+        selected: true,
+      });
+      if (error) return void res.status(400).json({ error: error.message });
+    }
+
+    const { data: items, error: fetchErr } = await db
+      .from("keyword_items")
+      .select("*")
+      .eq("keyword_set_id", setId)
+      .eq("brand_id", brandId)
+      .order("opportunity_score", { ascending: false });
+    if (fetchErr) return void res.status(500).json({ error: fetchErr.message });
+    res.json({ items: items ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// DB-authoritative keyword set approval (calls approve_keyword_set RPC)
 workflowV3Router.post("/keywords/:brandId/:setId/approve", async (req: Request, res: Response) => {
   try {
     const { brandId, setId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "reviewer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
-    if (access.isDemo) {
-      res.json({ approved: true });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (access.isDemo) return void res.json({ keywordSet: { id: setId, status: "approved" } });
+
     const db = createScopedUserSupabaseClient(access.token);
-    const { data, error } = await db
-      .from("keyword_sets")
-      .update({
-        status: "approved",
-        approved_by: access.userId,
-        approved_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", setId)
-      .eq("brand_id", brandId)
-      .select()
-      .single();
+    const { data, error } = await db.rpc("approve_keyword_set", { p_keyword_set_id: setId });
     if (error) {
-      res.status(400).json({ error: error.message });
-      return;
+      const status = error.message.includes("Forbidden") ? 403 : 400;
+      return void res.status(status).json({ error: error.message });
     }
     res.json({ keywordSet: data });
   } catch (err: unknown) {
@@ -779,20 +767,15 @@ workflowV3Router.post("/keywords/:brandId/:setId/approve", async (req: Request, 
 });
 
 // ============================================================================
-// 5. CONTENT OUTLINES (Editable SEO/GEO Outline + Immutable Approval)
+// 5. EDITABLE SEO/GEO OUTLINES (Real OpenRouter + Editing + Immutable Approval)
 // ============================================================================
 workflowV3Router.get("/outlines/:brandId", async (req: Request, res: Response) => {
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
-    if (access.isDemo) {
-      res.json({ outlines: [] });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (access.isDemo) return void res.json({ outlines: [] });
+
     const db = createScopedUserSupabaseClient(access.token);
     const { data, error } = await db
       .from("content_outlines")
@@ -800,10 +783,7 @@ workflowV3Router.get("/outlines/:brandId", async (req: Request, res: Response) =
       .eq("brand_id", brandId)
       .order("created_at", { ascending: false })
       .limit(50);
-    if (error) {
-      res.status(500).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(500).json({ error: error.message });
     res.json({ outlines: data ?? [] });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -814,10 +794,7 @@ workflowV3Router.post("/outlines/:brandId/generate", async (req: Request, res: R
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const {
       topic,
       primaryKeyword = "",
@@ -827,6 +804,8 @@ workflowV3Router.post("/outlines/:brandId/generate", async (req: Request, res: R
       articleId,
       keywordSetId,
       competitorMissingAngles = [],
+      costMode = "free_only",
+      preferredModelId,
     } = req.body as {
       topic?: string;
       primaryKeyword?: string;
@@ -836,39 +815,92 @@ workflowV3Router.post("/outlines/:brandId/generate", async (req: Request, res: R
       articleId?: string;
       keywordSetId?: string;
       competitorMissingAngles?: string[];
+      costMode?: AiCostMode;
+      preferredModelId?: string;
     };
 
-    if (!topic?.trim()) {
-      res.status(400).json({ error: "topic is required" });
-      return;
-    }
+    if (!topic?.trim()) return void res.status(400).json({ error: "topic is required" });
+    const modelCheck = validateModelSelectionForCostMode(preferredModelId, costMode);
+    if (!modelCheck.valid) return void res.status(400).json({ error: modelCheck.error });
 
     let brandName = "Brand";
+    let brandMission = "";
     let evidenceSnippets: string[] = [];
+    let resolvedPrimary = primaryKeyword.trim() || topic.trim();
+    let resolvedSecondary = [...secondaryKeywords];
+
     const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
     if (db) {
-      const [bRes, eRes] = await Promise.all([
+      // Enforce approved keyword set when keywordSetId is linked
+      if (keywordSetId) {
+        const { data: kwSet, error: kwErr } = await db
+          .from("keyword_sets")
+          .select("id, status, keyword_items(keyword, keyword_role, selected)")
+          .eq("id", keywordSetId)
+          .eq("brand_id", brandId)
+          .single();
+        if (kwErr || !kwSet) return void res.status(404).json({ error: "Linked keyword set not found" });
+        if (kwSet.status !== "approved") {
+          return void res.status(400).json({
+            error: "Keyword set must be approved before generating an SEO/GEO outline.",
+          });
+        }
+        const selected = ((kwSet.keyword_items as Array<{ keyword: string; keyword_role: string; selected: boolean }>) ?? []).filter(
+          (i) => i.selected
+        );
+        const prim = selected.find((i) => i.keyword_role === "primary");
+        if (prim) resolvedPrimary = prim.keyword;
+        resolvedSecondary = selected.filter((i) => i.keyword !== resolvedPrimary).map((i) => i.keyword);
+      }
+
+      const [bRes, pRes, eRes] = await Promise.all([
         db.from("brands").select("name").eq("id", brandId).maybeSingle(),
+        db.from("brand_profiles").select("mission").eq("brand_id", brandId).maybeSingle(),
         db.from("evidence_claims").select("claim_text").eq("brand_id", brandId).eq("verification_status", "verified").limit(5),
       ]);
+      if (bRes.error || pRes.error || eRes.error) {
+        return void res.status(500).json({ error: "Failed to read Brand Brain context for outline" });
+      }
       brandName = bRes.data?.name || "Brand";
+      brandMission = pRes.data?.mission || "";
       evidenceSnippets = (eRes.data ?? []).map((e) => e.claim_text);
     }
 
-    const proposal = buildSeoGeoOutlineProposal({
-      topic: topic.trim(),
-      primaryKeyword: primaryKeyword.trim() || topic.trim(),
-      secondaryKeywords,
-      audience,
-      searchIntent,
-      brandName,
-      evidenceSnippets,
-      competitorMissingAngles,
-    });
+    // Use real OpenRouter via OmniRouter when configured; otherwise honest deterministic fallback in demo/offline mode
+    let proposal;
+    if (isOpenRouterConfigured()) {
+      const router = getOmniRouter(getAdminSupabaseClient());
+      proposal = await generateAiOutlineWithOmniRouter(router, {
+        topic: topic.trim(),
+        primaryKeyword: resolvedPrimary,
+        secondaryKeywords: resolvedSecondary,
+        audience,
+        searchIntent,
+        brandName,
+        brandMission,
+        evidenceSnippets,
+        competitorMissingAngles,
+        costMode,
+        preferredModelId,
+        context: { organizationId: access.organizationId, brandId, userId: access.userId },
+      });
+    } else {
+      proposal = buildSeoGeoOutlineProposal({
+        topic: topic.trim(),
+        primaryKeyword: resolvedPrimary,
+        secondaryKeywords: resolvedSecondary,
+        audience,
+        searchIntent,
+        brandName,
+        evidenceSnippets,
+        competitorMissingAngles,
+      });
+    }
 
     if (!db) {
-      res.status(201).json({ outline: { ...proposal, id: crypto.randomUUID(), status: "draft", versionNumber: 1 } });
-      return;
+      return void res.status(201).json({
+        outline: { ...proposal, id: crypto.randomUUID(), status: "draft", versionNumber: 1 },
+      });
     }
 
     const { data, error } = await db
@@ -893,44 +925,112 @@ workflowV3Router.post("/outlines/:brandId/generate", async (req: Request, res: R
       .select()
       .single();
 
-    if (error) {
-      res.status(400).json({ error: error.message });
-      return;
+    if (error) return void res.status(400).json({ error: error.message });
+    res.status(201).json({
+      outline: data,
+      generationSource: proposal.generationSource,
+      modelUsed: proposal.modelUsed ?? null,
+    });
+  } catch (err: unknown) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+// Edit outline sections/meta (if already approved, creates a new draft version so approval is invalidated)
+workflowV3Router.patch("/outlines/:brandId/:outlineId", async (req: Request, res: Response) => {
+  try {
+    const { brandId, outlineId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer", "reviewer"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const { title, seoTitle, metaDescription, sections, faqItems, keyTakeaways } = req.body as {
+      title?: string;
+      seoTitle?: string;
+      metaDescription?: string;
+      sections?: OutlineSectionSpec[];
+      faqItems?: Array<{ question: string; angle: string }>;
+      keyTakeaways?: string[];
+    };
+
+    if (access.isDemo) {
+      return void res.json({
+        outline: { id: outlineId, title, seo_title: seoTitle, meta_description: metaDescription, sections, faq_items: faqItems, key_takeaways: keyTakeaways, status: "draft" },
+        approvalInvalidated: true,
+      });
     }
-    res.status(201).json({ outline: data });
+
+    const db = createScopedUserSupabaseClient(access.token);
+    const { data: existing, error: exErr } = await db
+      .from("content_outlines")
+      .select("*")
+      .eq("id", outlineId)
+      .eq("brand_id", brandId)
+      .single();
+    if (exErr || !existing) return void res.status(404).json({ error: "Outline not found" });
+
+    // If approved, create a brand new draft version (v+1) — preserving immutable approved history!
+    if (existing.status === "approved") {
+      const { data: newVer, error: insErr } = await db
+        .from("content_outlines")
+        .insert({
+          organization_id: existing.organization_id,
+          brand_id: existing.brand_id,
+          article_id: existing.article_id,
+          keyword_set_id: existing.keyword_set_id,
+          version_number: (existing.version_number || 1) + 1,
+          title: title ?? existing.title,
+          seo_title: seoTitle ?? existing.seo_title,
+          meta_description: metaDescription ?? existing.meta_description,
+          target_audience: existing.target_audience,
+          search_intent: existing.search_intent,
+          sections: sections ?? existing.sections,
+          faq_items: faqItems ?? existing.faq_items,
+          key_takeaways: keyTakeaways ?? existing.key_takeaways,
+          visual_plan: existing.visual_plan,
+          status: "draft",
+          created_by: access.userId,
+        })
+        .select()
+        .single();
+      if (insErr) return void res.status(400).json({ error: insErr.message });
+      return void res.json({ outline: newVer, approvalInvalidated: true });
+    }
+
+    const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (typeof title === "string") updates.title = title;
+    if (typeof seoTitle === "string") updates.seo_title = seoTitle;
+    if (typeof metaDescription === "string") updates.meta_description = metaDescription;
+    if (Array.isArray(sections)) updates.sections = sections;
+    if (Array.isArray(faqItems)) updates.faq_items = faqItems;
+    if (Array.isArray(keyTakeaways)) updates.key_takeaways = keyTakeaways;
+
+    const { data, error } = await db
+      .from("content_outlines")
+      .update(updates)
+      .eq("id", outlineId)
+      .eq("brand_id", brandId)
+      .select()
+      .single();
+    if (error) return void res.status(400).json({ error: error.message });
+    res.json({ outline: data, approvalInvalidated: false });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
 });
 
+// DB-authoritative outline approval (calls approve_content_outline RPC)
 workflowV3Router.post("/outlines/:brandId/:outlineId/approve", async (req: Request, res: Response) => {
   try {
     const { brandId, outlineId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "reviewer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
-    if (access.isDemo) {
-      res.json({ approved: true });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (access.isDemo) return void res.json({ outline: { id: outlineId, status: "approved" } });
+
     const db = createScopedUserSupabaseClient(access.token);
-    const { data, error } = await db
-      .from("content_outlines")
-      .update({
-        status: "approved",
-        approved_by: access.userId,
-        approved_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", outlineId)
-      .eq("brand_id", brandId)
-      .select()
-      .single();
+    const { data, error } = await db.rpc("approve_content_outline", { p_outline_id: outlineId });
     if (error) {
-      res.status(400).json({ error: error.message });
-      return;
+      const status = error.message.includes("Forbidden") ? 403 : 400;
+      return void res.status(status).json({ error: error.message });
     }
     res.json({ outline: data });
   } catch (err: unknown) {
@@ -939,20 +1039,480 @@ workflowV3Router.post("/outlines/:brandId/:outlineId/approve", async (req: Reque
 });
 
 // ============================================================================
-// 6. SOCIAL CONTENT OUTPUTS (LinkedIn, X, Facebook, Instagram)
+// 6. REAL AI-FIRST ORCHESTRATED ARTICLE GENERATION (Complete Connected Pipeline)
+// ============================================================================
+workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Response) => {
+  try {
+    const { brandId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const {
+      title,
+      contentType = "blog_article",
+      keywordSetId,
+      outlineId,
+      opportunityId,
+      costMode = "free_only",
+      executionMode = "automatic",
+      preferredModelId,
+      referenceNotes = [],
+    } = req.body as {
+      title?: string;
+      contentType?: string;
+      keywordSetId?: string;
+      outlineId?: string;
+      opportunityId?: string;
+      costMode?: AiCostMode;
+      executionMode?: AiExecutionMode;
+      preferredModelId?: string;
+      referenceNotes?: string[];
+    };
+
+    const modelCheck = validateModelSelectionForCostMode(preferredModelId, costMode);
+    if (!modelCheck.valid) return void res.status(400).json({ error: modelCheck.error });
+
+    if (!keywordSetId || !outlineId) {
+      return void res.status(400).json({
+        error: "Both an approved keywordSetId and an approved outlineId are required before full AI article generation.",
+      });
+    }
+
+    const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
+    const adminDb = access.isDemo ? null : getAdminSupabaseClient();
+
+    // 1. Server-authoritative monthly Article Runs entitlement check
+    if (adminDb && access.organizationId) {
+      const periodKey = new Date().toISOString().slice(0, 7);
+      const [subRes, ledgerRes] = await Promise.all([
+        adminDb
+          .from("org_subscriptions")
+          .select("plan_code, billing_plans(monthly_article_runs_limit)")
+          .eq("organization_id", access.organizationId)
+          .maybeSingle(),
+        adminDb
+          .from("usage_entitlement_ledger")
+          .select("quantity")
+          .eq("organization_id", access.organizationId)
+          .eq("metric_code", "article_run")
+          .eq("period_key", periodKey),
+      ]);
+      const limit =
+        Number((subRes.data?.billing_plans as unknown as { monthly_article_runs_limit?: number })?.monthly_article_runs_limit) ||
+        25;
+      const used = (ledgerRes.data ?? []).reduce((a, r) => a + (r.quantity || 0), 0);
+      if (used >= limit) {
+        return void res.status(402).json({
+          error: `ENTITLEMENT_LIMIT_REACHED: Monthly article run limit (${used}/${limit}) reached for organization.`,
+        });
+      }
+    }
+
+    let resolvedTitle = title?.trim() || "";
+    let primaryKeyword = resolvedTitle;
+    let secondaryKeywords: string[] = [];
+    let outlineSections: OutlineSectionSpec[] = [];
+    let faqItems: Array<{ question: string; angle: string }> = [];
+    let brandProfile: { mission?: string; positioning?: string; toneKeywords?: string[] } | undefined;
+    let policies: Array<{ title: string; description: string; severity: string }> = [];
+    let evidenceClaims: Array<{ id: string; claimText: string }> = [];
+    let websitePages: WebsitePageRecord[] = [];
+    const combinedReferences = [...referenceNotes];
+
+    if (db) {
+      // 2. Verify approved keyword set & approved outline in PostgreSQL
+      const [kwRes, outRes, profRes, polRes, evRes, wpRes] = await Promise.all([
+        db.from("keyword_sets").select("*, keyword_items(*)").eq("id", keywordSetId).eq("brand_id", brandId).single(),
+        db.from("content_outlines").select("*").eq("id", outlineId).eq("brand_id", brandId).single(),
+        db.from("brand_profiles").select("mission, positioning_statement, tone_keywords").eq("brand_id", brandId).maybeSingle(),
+        db.from("brand_policies").select("title, description, severity").eq("brand_id", brandId).eq("status", "active"),
+        db.from("evidence_claims").select("id, claim_text").eq("brand_id", brandId).eq("verification_status", "verified").limit(20),
+        db.from("website_pages").select("*").eq("brand_id", brandId).eq("link_eligible", true).eq("excluded_by_user", false).limit(100),
+      ]);
+
+      if (kwRes.error || !kwRes.data) return void res.status(404).json({ error: "Keyword set not found" });
+      if (kwRes.data.status !== "approved") {
+        return void res.status(400).json({ error: "Keyword set must be approved before AI article generation" });
+      }
+      if (outRes.error || !outRes.data) return void res.status(404).json({ error: "Content outline not found" });
+      if (outRes.data.status !== "approved") {
+        return void res.status(400).json({ error: "Content outline must be approved before AI article generation" });
+      }
+
+      resolvedTitle = resolvedTitle || outRes.data.title;
+      const selectedKw = ((kwRes.data.keyword_items as Array<{ keyword: string; keyword_role: string; selected: boolean }>) ?? []).filter(
+        (i) => i.selected
+      );
+      primaryKeyword = selectedKw.find((k) => k.keyword_role === "primary")?.keyword || resolvedTitle;
+      secondaryKeywords = selectedKw.filter((k) => k.keyword !== primaryKeyword).map((k) => k.keyword);
+      outlineSections = Array.isArray(outRes.data.sections) ? outRes.data.sections : [];
+      faqItems = Array.isArray(outRes.data.faq_items) ? outRes.data.faq_items : [];
+      if (profRes.data) {
+        brandProfile = {
+          mission: profRes.data.mission,
+          positioning: profRes.data.positioning_statement,
+          toneKeywords: Array.isArray(profRes.data.tone_keywords) ? profRes.data.tone_keywords : [],
+        };
+      }
+      policies = (polRes.data ?? []).map((p) => ({ title: p.title, description: p.description, severity: p.severity }));
+      evidenceClaims = (evRes.data ?? []).map((e) => ({ id: e.id, claimText: e.claim_text }));
+      websitePages = (wpRes.data ?? []).map((r) => ({
+        id: r.id,
+        organizationId: r.organization_id,
+        brandId: r.brand_id,
+        websiteId: r.website_id,
+        url: r.url,
+        canonicalUrl: r.canonical_url,
+        title: r.title,
+        metaDescription: r.meta_description,
+        headings: Array.isArray(r.headings) ? r.headings : [],
+        topicSummary: r.topic_summary,
+        pageType: r.page_type,
+        contentFingerprint: r.content_fingerprint,
+        wordCount: r.word_count,
+        linkEligible: r.link_eligible,
+        excludedByUser: r.excluded_by_user,
+        sourceMethod: r.source_method,
+        lastSyncedAt: r.last_synced_at,
+      }));
+
+      // Carry forward original idea/opportunity references
+      if (opportunityId) {
+        const { data: opp } = await db
+          .from("opportunities")
+          .select("title, summary, target_url, source_signals")
+          .eq("id", opportunityId)
+          .eq("brand_id", brandId)
+          .maybeSingle();
+        if (opp) {
+          combinedReferences.push(`Original Idea: ${opp.title} — ${opp.summary}`);
+          if (opp.target_url) combinedReferences.push(`Reference URL: ${opp.target_url}`);
+        }
+      }
+    }
+
+    // 3. Plan intelligent internal links from Website Knowledge
+    const internalLinks = suggestInternalLinksFromPages(websitePages, {
+      topic: resolvedTitle,
+      keywords: [primaryKeyword, ...secondaryKeywords],
+      sectionHeadings: outlineSections.map((s) => s.heading),
+      maxSuggestions: 5,
+    });
+
+    // 4. Create the canonical article record first (with authoritative content_type & opportunity_id)
+    const slug = `${resolvedTitle.toLowerCase().replace(/[^a-z0-9\s-]/g, "").replace(/\s+/g, "-").slice(0, 60)}-${Date.now().toString(36).slice(-4)}`;
+    const repo = getArticleRepository(access.token);
+    const article = await repo.createArticle({
+      organizationId: access.organizationId || "11111111-1111-4000-8000-111111111111",
+      brandId,
+      schemaVersion: "1.0",
+      status: "drafting",
+      title: resolvedTitle,
+      slug,
+      locale: "en",
+      seo: { primaryKeyword, secondaryKeywords },
+      geo: {},
+      metadata: { contentType, targetKeyword: primaryKeyword },
+      sources: [],
+      relationships: [],
+      createdBy: access.userId,
+    });
+
+    // Persist authoritative V3.0 columns on articles
+    if (db) {
+      await db
+        .from("articles")
+        .update({
+          content_type: contentType,
+          opportunity_id: opportunityId || null,
+        })
+        .eq("id", article.id)
+        .eq("brand_id", brandId);
+    }
+
+    // 5. Execute REAL OmniRouter orchestrated generation
+    const router = getOmniRouter(getAdminSupabaseClient());
+    const genResult = await executeOrchestratedArticleGeneration(router, {
+      articleId: article.id,
+      organizationId: article.organizationId,
+      brandId,
+      userId: access.userId,
+      title: resolvedTitle,
+      slug: article.slug,
+      contentType,
+      primaryKeyword,
+      secondaryKeywords,
+      outlineSections: outlineSections.length > 0 ? outlineSections : [{ id: "s1", heading: resolvedTitle, level: 2, goal: "Main overview", targetKeywords: [primaryKeyword], evidenceHints: [], estimatedWords: 300 }],
+      faqItems,
+      brandProfile,
+      policies,
+      evidenceClaims,
+      referenceNotes: combinedReferences,
+      internalLinks,
+      costMode,
+      executionMode,
+      preferredModelId,
+    });
+
+    // 6. Persist populated working document + immutable v1 snapshot
+    await repo.autosaveWorkingDocument(article.id, brandId, article.organizationId, genResult.envelope, access.userId);
+    const v1 = await repo.createVersion(article.id, brandId, article.organizationId, genResult.envelope, "AI Generated v1", access.userId);
+
+    // 7. Persist validated generation config, link plans, and entitlement usage
+    if (adminDb && db) {
+      await adminDb.from("content_generation_configs").insert({
+        organization_id: article.organizationId,
+        brand_id: brandId,
+        article_id: article.id,
+        keyword_set_id: keywordSetId,
+        outline_id: outlineId,
+        cost_mode: costMode,
+        execution_mode: executionMode,
+        preferred_model_id: preferredModelId || null,
+        orchestration_engine: genResult.orchestrationEngine,
+        execution_trace: genResult.executionTrace,
+        models_used: genResult.modelsUsed,
+        total_cost_usd: genResult.totalCostUsd,
+        status: "completed",
+        created_by: access.userId,
+      });
+
+      if (internalLinks.length > 0) {
+        await db.from("article_link_plans").insert(
+          internalLinks.map((l) => ({
+            organization_id: article.organizationId,
+            brand_id: brandId,
+            article_id: article.id,
+            website_page_id: l.websitePageId || null,
+            link_type: "internal",
+            target_url: l.targetUrl,
+            anchor_text: l.anchorText,
+            placement_section: l.placementSection,
+            rationale: l.rationale,
+            relevance_score: l.relevanceScore,
+            status: "accepted",
+          }))
+        );
+      }
+
+      await adminDb.from("usage_entitlement_ledger").insert({
+        organization_id: article.organizationId,
+        brand_id: brandId,
+        user_id: access.userId,
+        metric_code: "article_run",
+        quantity: 1,
+        reference_id: article.id,
+      });
+    }
+
+    res.status(201).json({
+      article,
+      version: v1,
+      workingDocument: genResult.envelope,
+      orchestrationEngine: genResult.orchestrationEngine,
+      modelsUsed: genResult.modelsUsed,
+      totalCostUsd: genResult.totalCostUsd,
+      executionTrace: genResult.executionTrace,
+      internalLinksInserted: internalLinks.length,
+    });
+  } catch (err: unknown) {
+    const msg = (err as Error).message || "AI article generation failed";
+    const status = msg.includes("FREE_ONLY_PAID_MODEL_REJECTED") || msg.includes("must be approved") ? 400 : 500;
+    res.status(status).json({ error: msg });
+  }
+});
+
+// ============================================================================
+// 7. AUTHORITATIVE ARTICLE-LEVEL SCHEDULING, RESCHEDULE & CANCEL
+// ============================================================================
+workflowV3Router.post("/schedule/:brandId/:articleId", async (req: Request, res: Response) => {
+  try {
+    const { brandId, articleId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "reviewer"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const { scheduledFor, timezone = "UTC", integrationId } = req.body as {
+      scheduledFor?: string;
+      timezone?: string;
+      integrationId?: string;
+    };
+
+    if (!scheduledFor || Number.isNaN(new Date(scheduledFor).getTime())) {
+      return void res.status(400).json({ error: "A valid ISO scheduledFor timestamp is required" });
+    }
+    const scheduledIso = new Date(scheduledFor).toISOString();
+
+    if (access.isDemo) {
+      return void res.json({
+        scheduled: true,
+        articleId,
+        scheduledFor: scheduledIso,
+        timezone,
+        job: { id: crypto.randomUUID(), status: "pending", scheduled_for: scheduledIso, scheduled_timezone: timezone },
+      });
+    }
+
+    const db = createScopedUserSupabaseClient(access.token);
+    const adminDb = getAdminSupabaseClient();
+
+    // 1. Verify article has an approved_version_id
+    const { data: art, error: artErr } = await db
+      .from("articles")
+      .select("id, organization_id, status, approved_version_id")
+      .eq("id", articleId)
+      .eq("brand_id", brandId)
+      .single();
+    if (artErr || !art) return void res.status(404).json({ error: "Article not found" });
+    if (!art.approved_version_id) {
+      return void res.status(400).json({
+        error: "Scheduling denied: article must have an immutable approved version before scheduling.",
+      });
+    }
+
+    // 2. Verify exact-version server_trusted Brand & Evidence audits passed with 0 blocking issues
+    const [bAudit, eAudit] = await Promise.all([
+      adminDb
+        .from("brand_audits")
+        .select("id, status, blocking_violations_count, audit_source")
+        .eq("article_id", articleId)
+        .eq("version_id", art.approved_version_id)
+        .eq("audit_source", "server_trusted")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      adminDb
+        .from("evidence_audits")
+        .select("id, status, unsupported_claims_count, audit_source")
+        .eq("article_id", articleId)
+        .eq("version_id", art.approved_version_id)
+        .eq("audit_source", "server_trusted")
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
+
+    if (!bAudit.data || bAudit.data.status !== "passed" || (bAudit.data.blocking_violations_count ?? 0) > 0) {
+      return void res.status(403).json({
+        error: "Scheduling denied: exact-version server_trusted Brand Audit has not passed.",
+      });
+    }
+    if (!eAudit.data || eAudit.data.status !== "passed" || (eAudit.data.unsupported_claims_count ?? 0) > 0) {
+      return void res.status(403).json({
+        error: "Scheduling denied: exact-version server_trusted Evidence Audit has not passed.",
+      });
+    }
+
+    // 3. Resolve active WordPress integration for this brand
+    let resolvedIntegrationId = integrationId;
+    if (!resolvedIntegrationId) {
+      const { data: integ } = await db
+        .from("integrations")
+        .select("id")
+        .eq("brand_id", brandId)
+        .eq("status", "active")
+        .limit(1)
+        .maybeSingle();
+      resolvedIntegrationId = integ?.id;
+    }
+    if (!resolvedIntegrationId) {
+      return void res.status(400).json({
+        error: "Scheduling denied: an active WordPress integration must be connected before scheduling.",
+      });
+    }
+
+    // 4. Create/update durable publishing_jobs record BEFORE transitioning article status
+    const idempotencyKey = `sched:${articleId}:${art.approved_version_id}:${resolvedIntegrationId}`;
+    const { data: job, error: jobErr } = await adminDb
+      .from("publishing_jobs")
+      .upsert(
+        {
+          organization_id: art.organization_id,
+          brand_id: brandId,
+          article_id: articleId,
+          version_id: art.approved_version_id,
+          integration_id: resolvedIntegrationId,
+          action: "schedule",
+          status: "pending",
+          scheduled_for: scheduledIso,
+          scheduled_timezone: timezone,
+          idempotency_key: idempotencyKey,
+          requested_by: access.userId,
+        },
+        { onConflict: "idempotency_key" }
+      )
+      .select()
+      .single();
+
+    if (jobErr || !job) {
+      return void res.status(500).json({ error: `Failed to reserve publishing job: ${jobErr?.message}` });
+    }
+
+    // 5. Update canonical article state ONLY after durable job exists
+    const { data: updatedArt, error: upErr } = await adminDb
+      .from("articles")
+      .update({
+        status: "scheduled",
+        planned_publish_date: scheduledIso,
+        scheduled_timezone: timezone,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", articleId)
+      .eq("brand_id", brandId)
+      .select()
+      .single();
+
+    if (upErr) return void res.status(500).json({ error: upErr.message });
+
+    res.json({ scheduled: true, article: updatedArt, job });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+workflowV3Router.delete("/schedule/:brandId/:articleId", async (req: Request, res: Response) => {
+  try {
+    const { brandId, articleId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "reviewer"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (access.isDemo) return void res.json({ cancelled: true });
+
+    const adminDb = getAdminSupabaseClient();
+    await adminDb
+      .from("publishing_jobs")
+      .update({ status: "failed", error_message: "Cancelled by user" })
+      .eq("article_id", articleId)
+      .eq("brand_id", brandId)
+      .eq("status", "pending");
+
+    const { data: updatedArt, error } = await adminDb
+      .from("articles")
+      .update({
+        status: "approved",
+        planned_publish_date: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", articleId)
+      .eq("brand_id", brandId)
+      .select()
+      .single();
+
+    if (error) return void res.status(400).json({ error: error.message });
+    res.json({ cancelled: true, article: updatedArt });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ============================================================================
+// 8. SOCIAL CONTENT OUTPUTS (LinkedIn, X, Facebook, Instagram)
 // ============================================================================
 workflowV3Router.get("/social/:brandId", async (req: Request, res: Response) => {
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
-    if (access.isDemo) {
-      res.json({ outputs: [] });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (access.isDemo) return void res.json({ outputs: [] });
+
     const db = createScopedUserSupabaseClient(access.token);
     const { data, error } = await db
       .from("social_content_outputs")
@@ -960,10 +1520,7 @@ workflowV3Router.get("/social/:brandId", async (req: Request, res: Response) => 
       .eq("brand_id", brandId)
       .order("created_at", { ascending: false })
       .limit(100);
-    if (error) {
-      res.status(500).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(500).json({ error: error.message });
     res.json({ outputs: data ?? [] });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -974,10 +1531,7 @@ workflowV3Router.post("/social/:brandId/generate", async (req: Request, res: Res
   try {
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const { articleId, title, summary = "", keyTakeaways = [], targetUrl, platforms } = req.body as {
       articleId?: string;
       title?: string;
@@ -986,10 +1540,7 @@ workflowV3Router.post("/social/:brandId/generate", async (req: Request, res: Res
       targetUrl?: string;
       platforms?: SocialPlatform[];
     };
-    if (!title?.trim()) {
-      res.status(400).json({ error: "title is required" });
-      return;
-    }
+    if (!title?.trim()) return void res.status(400).json({ error: "title is required" });
 
     const drafts = buildSocialAdaptations({
       title: title.trim(),
@@ -999,11 +1550,7 @@ workflowV3Router.post("/social/:brandId/generate", async (req: Request, res: Res
       targetUrl,
       platforms,
     });
-
-    if (access.isDemo) {
-      res.status(201).json({ outputs: drafts });
-      return;
-    }
+    if (access.isDemo) return void res.status(201).json({ outputs: drafts });
 
     const db = createScopedUserSupabaseClient(access.token);
     const { data, error } = await db
@@ -1023,11 +1570,7 @@ workflowV3Router.post("/social/:brandId/generate", async (req: Request, res: Res
         }))
       )
       .select();
-
-    if (error) {
-      res.status(400).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(400).json({ error: error.message });
     res.status(201).json({ outputs: data ?? [] });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -1038,19 +1581,14 @@ workflowV3Router.patch("/social/:brandId/:outputId", async (req: Request, res: R
   try {
     const { brandId, outputId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer", "reviewer"]);
-    if (!access.allowed) {
-      res.status(access.status).json({ error: access.error || "Forbidden" });
-      return;
-    }
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const { body, status, externalUrl } = req.body as {
       body?: string;
       status?: "draft" | "approved" | "manually_published" | "archived";
       externalUrl?: string;
     };
-    if (access.isDemo) {
-      res.json({ updated: true });
-      return;
-    }
+    if (access.isDemo) return void res.json({ updated: true });
+
     const db = createScopedUserSupabaseClient(access.token);
     const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (typeof body === "string") updates.body = body;
@@ -1070,10 +1608,7 @@ workflowV3Router.patch("/social/:brandId/:outputId", async (req: Request, res: R
       .eq("brand_id", brandId)
       .select()
       .single();
-    if (error) {
-      res.status(400).json({ error: error.message });
-      return;
-    }
+    if (error) return void res.status(400).json({ error: error.message });
     res.json({ output: data });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -1081,93 +1616,164 @@ workflowV3Router.patch("/social/:brandId/:outputId", async (req: Request, res: R
 });
 
 // ============================================================================
-// 7. REAL MULTI-TENANT RLS SECURITY DIAGNOSTICS
+// 9. REAL TWO-TENANT ISOLATED RLS DIAGNOSTICS (Admin-Only, Real Fixtures + Cleanup)
 // ============================================================================
 workflowV3Router.post("/security/rls-diagnostics", async (req: Request, res: Response) => {
   try {
     const ctx = req.securityContext;
     if (!ctx?.isAuthenticated || !ctx.userId) {
-      res.status(401).json({ error: "Authentication required" });
-      return;
+      return void res.status(401).json({ error: "Authentication required" });
     }
     if (!isLiveSupabaseConfigured()) {
-      res.json({
+      return void res.json({
         mode: "demo",
         verified: false,
         checks: [
           {
-            name: "Live PostgreSQL RLS Probe",
+            name: "Two-Tenant Live PostgreSQL RLS Suite",
             passed: false,
-            details: "Running in Demo Mode; live PostgreSQL RLS verification requires an authenticated Supabase session.",
+            details: "Demo Mode active; live two-tenant RLS verification requires an authenticated Supabase admin session.",
           },
         ],
       });
-      return;
     }
 
-    const db = createScopedUserSupabaseClient(req.token);
-    const checks: Array<{ name: string; passed: boolean; details: string }> = [];
+    const userDb = createScopedUserSupabaseClient(req.token);
+    const adminDb = getAdminSupabaseClient();
 
-    // 1. Authenticated user can read own organizations
-    const { data: orgs, error: orgErr } = await db.from("organizations").select("id").limit(5);
-    checks.push({
-      name: "Own Organization Read (RLS Scoped)",
-      passed: !orgErr,
-      details: orgErr
-        ? `Query error: ${orgErr.message}`
-        : `Returned ${orgs?.length ?? 0} authorized organization(s) for user ${ctx.userId}.`,
-    });
-
-    // 2. Foreign tenant UUID read must return 0 rows
-    const foreignBrandId = "99999999-9999-4999-8999-999999999999";
-    const { data: foreignArticles, error: foreignErr } = await db
-      .from("articles")
-      .select("id")
-      .eq("brand_id", foreignBrandId)
+    // Restrict diagnostics to organization owners/admins only
+    const { data: adminMemberships, error: memErr } = await userDb
+      .from("organization_members")
+      .select("organization_id, role")
+      .eq("user_id", ctx.userId)
+      .in("role", ["owner", "admin"])
       .limit(1);
-    checks.push({
-      name: "Foreign Tenant Article Isolation",
-      passed: !foreignErr && (foreignArticles?.length ?? 0) === 0,
-      details: foreignErr
-        ? `Blocked by RLS: ${foreignErr.message}`
-        : `0 rows returned for foreign brand ${foreignBrandId}.`,
-    });
 
-    // 3. Direct client INSERT into server-trusted brand_audits must be DENIED
-    const { error: auditForgeErr } = await db.from("brand_audits").insert({
-      organization_id: orgs?.[0]?.id || "00000000-0000-4000-8000-000000000000",
-      brand_id: foreignBrandId,
-      article_id: "99999999-9999-4999-8999-999999999998",
-      version_id: "99999999-9999-4999-8999-999999999997",
-      status: "passed",
-      blocking_violations_count: 0,
-    });
-    checks.push({
-      name: "Trusted Audit Forgery Protection (brand_audits INSERT revoked)",
-      passed: Boolean(auditForgeErr),
-      details: auditForgeErr
-        ? `Direct client insert denied as expected: ${auditForgeErr.message}`
-        : "SECURITY FAILURE: direct client insert succeeded!",
-    });
+    if (memErr || !adminMemberships || adminMemberships.length === 0) {
+      return void res.status(403).json({
+        error: "Forbidden: Only organization owners or admins may execute multi-tenant RLS diagnostics.",
+      });
+    }
 
-    // 4. Direct client INSERT into ai_budget_reservations must be DENIED
-    const { error: budgetForgeErr } = await db.from("ai_budget_reservations").insert({
-      task_code: "probe",
-      model_id: "probe",
-      reserved_cost_usd: 0,
-    });
-    checks.push({
-      name: "AI Budget Ledger Tamper Protection",
-      passed: Boolean(budgetForgeErr),
-      details: budgetForgeErr
-        ? `Direct client write denied as expected: ${budgetForgeErr.message}`
-        : "SECURITY FAILURE: direct client write to ai_budget_reservations succeeded!",
-    });
+    const checks: Array<{ name: string; passed: boolean; details: string; errorCode?: string }> = [];
+    const fixtureOrgB = crypto.randomUUID();
+    const fixtureBrandB = crypto.randomUUID();
+    const fixtureArticleB = crypto.randomUUID();
+    const fixtureKwSetB = crypto.randomUUID();
+    const callerOrgA = adminMemberships[0].organization_id;
 
-    const verified = checks.every((c) => c.passed);
+    try {
+      // Seed real isolated Tenant B fixture via service_role (caller is NOT a member of Org B!)
+      const { error: orgBErr } = await adminDb.from("organizations").insert({
+        id: fixtureOrgB,
+        name: "RLS Diagnostic Tenant B",
+        slug: `rls-diag-b-${fixtureOrgB.slice(0, 8)}`,
+      });
+      if (orgBErr) throw new Error(`Fixture Org B creation failed: ${orgBErr.message}`);
+
+      const { error: brandBErr } = await adminDb.from("brands").insert({
+        id: fixtureBrandB,
+        organization_id: fixtureOrgB,
+        name: "RLS Diagnostic Brand B",
+        slug: `rls-brand-b-${fixtureBrandB.slice(0, 8)}`,
+        primary_domain: "rls-diag-b.invalid",
+      });
+      if (brandBErr) throw new Error(`Fixture Brand B creation failed: ${brandBErr.message}`);
+
+      await adminDb.from("articles").insert({
+        id: fixtureArticleB,
+        organization_id: fixtureOrgB,
+        brand_id: fixtureBrandB,
+        title: "Tenant B Confidential Article",
+        slug: `tenant-b-${fixtureArticleB.slice(0, 8)}`,
+        status: "drafting",
+      });
+
+      await adminDb.from("keyword_sets").insert({
+        id: fixtureKwSetB,
+        organization_id: fixtureOrgB,
+        brand_id: fixtureBrandB,
+        topic: "Tenant B Confidential Keywords",
+        status: "draft",
+      });
+
+      // Check 1 (Positive Control): Caller CAN read their own Org A
+      const { data: ownOrg, error: ownErr } = await userDb
+        .from("organizations")
+        .select("id")
+        .eq("id", callerOrgA)
+        .single();
+      checks.push({
+        name: "Positive Control: Own Organization Read",
+        passed: !ownErr && ownOrg?.id === callerOrgA,
+        details: ownErr ? `Unexpected error: ${ownErr.message}` : `Verified authorized access to Org A (${callerOrgA}).`,
+      });
+
+      // Check 2 (Negative Control): Caller CANNOT read real existing Tenant B article
+      const { data: leakedArt, error: artReadErr } = await userDb
+        .from("articles")
+        .select("id")
+        .eq("id", fixtureArticleB);
+      checks.push({
+        name: "Two-Tenant Isolation: Foreign Existing Article Blocked",
+        passed: !artReadErr && (leakedArt?.length ?? 0) === 0,
+        details:
+          (leakedArt?.length ?? 0) === 0
+            ? `Real Tenant B article (${fixtureArticleB}) returned 0 rows to Tenant A user.`
+            : "SECURITY FAILURE: Tenant A read Tenant B's article!",
+      });
+
+      // Check 3 (Negative Control): Caller CANNOT read real existing Tenant B keyword_sets
+      const { data: leakedKw, error: kwReadErr } = await userDb
+        .from("keyword_sets")
+        .select("id")
+        .eq("id", fixtureKwSetB);
+      checks.push({
+        name: "Two-Tenant Isolation: Foreign Existing V3 Keyword Set Blocked",
+        passed: !kwReadErr && (leakedKw?.length ?? 0) === 0,
+        details:
+          (leakedKw?.length ?? 0) === 0
+            ? `Real Tenant B keyword_set (${fixtureKwSetB}) returned 0 rows to Tenant A user.`
+            : "SECURITY FAILURE: Tenant A read Tenant B's keyword_set!",
+      });
+
+      // Check 4 (Negative Control): Direct client INSERT into brand_audits denied by privilege/RLS (42501)
+      const { error: auditErr } = await userDb.from("brand_audits").insert({
+        organization_id: callerOrgA,
+        brand_id: fixtureBrandB,
+        article_id: fixtureArticleB,
+        version_id: crypto.randomUUID(),
+        status: "passed",
+        blocking_violations_count: 0,
+      });
+      const isAuthDeniedAudit = Boolean(auditErr && (auditErr.code === "42501" || auditErr.message.toLowerCase().includes("permission denied")));
+      checks.push({
+        name: "Trusted Audit Forgery Protection (42501 permission denied)",
+        passed: isAuthDeniedAudit,
+        errorCode: auditErr?.code,
+        details: auditErr
+          ? `Rejected with code ${auditErr.code}: ${auditErr.message}`
+          : "SECURITY FAILURE: direct client insert succeeded!",
+      });
+
+      // Check 5 (Negative Control): Cross-tenant keyword_set approval RPC denied
+      const { error: approveErr } = await userDb.rpc("approve_keyword_set", { p_keyword_set_id: fixtureKwSetB });
+      checks.push({
+        name: "Cross-Tenant RPC Protection (approve_keyword_set)",
+        passed: Boolean(approveErr && approveErr.message.includes("Forbidden")),
+        errorCode: approveErr?.code,
+        details: approveErr
+          ? `RPC denied cross-tenant approval: ${approveErr.message}`
+          : "SECURITY FAILURE: cross-tenant approve_keyword_set succeeded!",
+      });
+    } finally {
+      // Guaranteed fixture cleanup
+      await adminDb.from("organizations").delete().eq("id", fixtureOrgB);
+    }
+
     res.json({
-      mode: "live_postgresql",
-      verified,
+      mode: "live_two_tenant_postgresql",
+      verified: checks.every((c) => c.passed),
       checkedAt: new Date().toISOString(),
       checks,
     });

@@ -105,6 +105,21 @@ overviewRouter.get("/:brandId", async (req: Request, res: Response) => {
         .eq("status", "new"),
     ]);
 
+    const dbErrors = [
+      oppsRes.error && `opportunities: ${oppsRes.error.message}`,
+      articlesRes.error && `articles: ${articlesRes.error.message}`,
+      outlinesRes.error && `content_outlines: ${outlinesRes.error.message}`,
+      jobsRes.error && `publishing_jobs: ${jobsRes.error.message}`,
+      recsRes.error && `growth_recommendations: ${recsRes.error.message}`,
+    ].filter(Boolean);
+
+    if (dbErrors.length > 0) {
+      res.status(500).json({
+        error: `Failed to load authoritative pipeline counts: ${dbErrors.join("; ")}`,
+      });
+      return;
+    }
+
     const opps = oppsRes.data ?? [];
     const articles = articlesRes.data ?? [];
     const draftOutlines = outlinesRes.data ?? [];

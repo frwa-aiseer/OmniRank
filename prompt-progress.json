@@ -110,10 +110,10 @@
     },
     {
       "code": "OR-P13",
-      "status": "completed",
+      "status": "integration_verified_live_blocked",
       "startedAt": "2026-11-28T05:00:00.000Z",
-      "completedAt": "2026-11-28T05:15:00.000Z",
-      "notes": "OR-W01 V3.0 Alpha readiness, unified Content Studio, 4-column Kanban, navigation continuity fix, simplified Brand Brain + Website Knowledge, Idea Discovery, Keyword Intelligence, OpenRouter dynamic catalog & orchestration, real RLS diagnostics, docs, and full CI gate completed."
+      "completedAt": null,
+      "notes": "All OR-W01 V3.0 functional workflows, migration 00020 security hardening, real OpenRouter orchestration, durable scheduling, complete Growth OAuth/sync code, workflow worker, raw-body Stripe webhook, and two-tenant PostgreSQL tests verified in local & CI PostgreSQL 17. Final live acceptance remains blocked pending hosted Supabase DDL push (00013..00020), Google OAuth credentials, and Stripe Sandbox credentials."
     }
   ]
 }

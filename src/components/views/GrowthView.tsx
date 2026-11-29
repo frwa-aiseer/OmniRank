@@ -131,6 +131,48 @@ export function GrowthView() {
     }
   };
 
+  const handleSyncNow = async () => {
+    if (!brandId) return;
+    setLoading(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`/api/growth/${brandId}/sync`, {
+        method: "POST",
+        headers: await getHeaders(),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || "Sync failed");
+      setStatusMessage(
+        `Synced ${payload.gscRowsSynced ?? 0} GSC rows and ${payload.ga4RowsSynced ?? 0} GA4 rows (${payload.recommendationsCreated ?? 0} recommendations).`
+      );
+      await loadSummary();
+    } catch (e: unknown) {
+      setErrorMessage((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleDisconnectGoogle = async () => {
+    if (!brandId) return;
+    setErrorMessage(null);
+    try {
+      const res = await fetch(`/api/growth/${brandId}/disconnect`, {
+        method: "POST",
+        headers: await getHeaders(),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Disconnect failed");
+      }
+      setStatusMessage("Disconnected Google Search Console & GA4 and purged stored tokens.");
+      await loadSummary();
+    } catch (e: unknown) {
+      setErrorMessage((e as Error).message);
+    }
+  };
+
   const isConnected = data?.connection?.status === "connected";
 
   return (
@@ -147,14 +189,24 @@ export function GrowthView() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={loadSummary}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-300 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>Refresh</span>
-          </button>
+          {isConnected && (
+            <>
+              <button
+                onClick={handleSyncNow}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-medium text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+                <span>Sync Now</span>
+              </button>
+              <button
+                onClick={handleDisconnectGoogle}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-xs font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
+              >
+                <span>Disconnect</span>
+              </button>
+            </>
+          )}
           <button
             onClick={handleConnectGoogle}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 transition cursor-pointer"

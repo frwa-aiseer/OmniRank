@@ -273,7 +273,7 @@ describe("OR-W01 V3.0 — Keyword Intelligence, Orchestration, Outlines & Social
     });
     expect(plan.allowPaidFallback).toBe(false);
     expect(plan.orchestrationEngine).toBe("app_managed_pipeline");
-    expect(plan.steps).toHaveLength(4);
+    expect(plan.steps).toHaveLength(3);
 
     const outline = buildSeoGeoOutlineProposal({
       topic: "Zero-Downtime PostgreSQL Migrations",

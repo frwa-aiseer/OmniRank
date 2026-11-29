@@ -18,7 +18,13 @@ async function startServer() {
   const env = getServerEnv();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString("utf8");
+      },
+    })
+  );
 
   // Tenancy and Authorization API
   app.use("/api/tenancy", tenancyRouter);

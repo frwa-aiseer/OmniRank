@@ -57,6 +57,10 @@ export interface RouterRequest {
   outputSchema?: Record<string, unknown>;
   /** Explicit opt-in authorization for bounded paid model fallback (defaults to false) */
   allowPaidFallback?: boolean;
+  /** Optional validated OpenRouter model ID selected by user or orchestration step */
+  preferredModelId?: string;
+  /** Explicit cost mode guardrail */
+  costMode?: 'free_only' | 'economy_within_budget' | 'quality_within_budget';
   /** Maximum estimated cost USD allowed for this single request when paid fallback is authorized */
   maxCostUsd?: number;
   /** Privacy / ZDR routing enforcement (defaults to strict ZDR in Alpha) */

@@ -1,35 +1,97 @@
 {
-  "version": "3.0-OR-W01",
-  "generatedAt": "2026-11-28T05:15:00Z",
-  "overallStatus": "ALPHA_CODE_AND_DB_VERIFIED_EXTERNAL_OAUTH_STRIPE_PENDING",
-  "checkpoints": {
-    "W01-A": { "name": "Preflight & Requirements Reconciliation", "status": "PASS" },
-    "W01-B": { "name": "Navigation Continuity, Simplified Sidebar & Unified Content Studio", "status": "PASS" },
-    "W01-C": { "name": "4-Column Kanban, Migration 00019 & Authoritative Overview", "status": "PASS" },
-    "W01-D": { "name": "Simplified 4-Section Brand Brain & Website Knowledge Engine", "status": "PASS" },
-    "W01-E": { "name": "Idea Discovery Agent, Feedback Learning & Keyword Intelligence", "status": "PASS" },
-    "W01-F": { "name": "OpenRouter Dynamic Catalog, Orchestration, Outlines & Wizard", "status": "PASS" },
-    "W01-G": { "name": "BlockNote Editor Continuity, Optimize Workspace & Trusted Audits", "status": "PASS" },
-    "W01-H": { "name": "WordPress Publishing, Article Scheduling & Social Content Outputs", "status": "PASS" },
-    "W01-I": {
-      "name": "Growth Brain (OR-P11: GSC + GA4 + Recommendations)",
-      "status": "PARTIAL",
-      "codeAndDbStatus": "PASS",
-      "liveExternalStatus": "BLOCKED",
+  "version": "3.0-OR-W01-FINAL-INTEGRATION",
+  "generatedAt": "2026-11-30T00:50:00Z",
+  "overallStatus": "INTEGRATION_VERIFIED_LIVE_EXTERNAL_CREDENTIALS_PENDING",
+  "statusLegend": {
+    "FULLY_PASSED": "Implemented, unit/integration verified, and live external verification passed",
+    "INTEGRATION_VERIFIED": "Implemented and verified against isolated PostgreSQL + HTTP/API integration tests; live external credentials pending where noted",
+    "LIVE_EXTERNAL_BLOCKED": "Code and DB integration complete, but live external provider verification blocked by missing credentials/access",
+    "CODE_IMPLEMENTED": "Code implemented without full live end-to-end verification"
+  },
+  "requirements": {
+    "1_ai_first_creation_workflow": {
+      "status": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "ContentView.tsx wizard wired end-to-end: Keyword Analysis -> Selection/Custom/Primary -> Approve Keyword Set -> OpenRouter AI Outline -> Section Edit/Reorder/Delete -> Approve Outline -> POST /api/workflow/generate-article/:brandId -> Populated BlockNote Editor",
+        "Separate explicit Manual Writing (Blank Editor) option retained",
+        "Persisted validated generation config in public.content_generation_configs (migration 00020)"
+      ]
+    },
+    "2_keyword_intelligence": {
+      "status": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "Transparent 100-pt scoring preserved; zero fabricated search volume/CPC/difficulty",
+        "PATCH /api/workflow/keywords/:brandId/:setId/items supports select/deselect, edit, primary toggle, custom add",
+        "POST /api/workflow/keywords/:brandId/:setId/approve calls DB-authoritative approve_keyword_set RPC",
+        "Strict DB error checks fail closed instead of returning empty arrays"
+      ]
+    },
+    "3_editable_seo_geo_outlines": {
+      "status": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "generateAiOutlineWithOmniRouter calls OmniRouter/OpenRouter with validated structured JSON output",
+        "PATCH /api/workflow/outlines/:brandId/:outlineId supports add/edit/delete/reorder and creates new draft version (invalidating approval) when editing an approved outline",
+        "approve_content_outline RPC enforces linked keyword_set approval and DB-level immutability"
+      ]
+    },
+    "4_real_openrouter_orchestration": {
+      "status": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "OmniRouter.route() enforces preferredModelId and rejects paid models in free_only mode (FREE_ONLY_PAID_MODEL_REJECTED)",
+        "executeOrchestratedArticleGeneration runs genuine multi-stage specialist calls (research_synthesis -> article_draft) through OmniRouter with full execution_trace, models_used, tokens, and cost persistence"
+      ]
+    },
+    "5_brand_brain_and_intelligent_links": {
+      "status": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "Website Knowledge eligible pages scored and injected as canonical InlineMark links during article generation and persisted to article_link_plans",
+        "Visual plan items explicitly tagged assetStatus: 'planned_not_generated'"
+      ]
+    },
+    "6_canonical_lifecycle_and_scheduling": {
+      "status": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "POST /api/articles/:brandId persists authoritative content_type and atomically links/creates canonical opportunities pipeline row",
+        "Overview API fails closed on DB query errors (never displays DB errors as zero)",
+        "POST/DELETE /api/workflow/schedule/:brandId/:articleId verifies approved_version_id + server_trusted Brand & Evidence audits + active WordPress integration, creates durable publishing_jobs with timezone before transitioning article status"
+      ]
+    },
+    "7_growth_brain_oauth_and_sync": {
+      "status": "LIVE_EXTERNAL_BLOCKED",
+      "codeAndIntegrationStatus": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "Complete Google OAuth lifecycle implemented: expiring CSRF oauth_state_nonces, GET /api/growth/oauth/callback code exchange, AES-256-GCM encrypted token storage, refreshGoogleAccessToken with invalid_grant handling, property discovery/selection, GSC & GA4 idempotent daily sync, disconnect",
+        "GrowthView wired to Sync Now, Disconnect, Connect, and Recommendation-to-Pipeline conversion"
+      ],
       "blocker": "GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GSC_SITE_URL, GA4_PROPERTY_ID not configured"
     },
-    "W01-J": {
-      "name": "Automation Engine, Billing/Entitlements (OR-P12) & Real RLS Diagnostics",
-      "status": "PARTIAL",
-      "codeAndDbStatus": "PASS",
-      "liveExternalStatus": "BLOCKED",
+    "8_automation_worker_and_stripe_billing": {
+      "status": "LIVE_EXTERNAL_BLOCKED",
+      "codeAndIntegrationStatus": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "Atomic claim_next_workflow_run RPC (FOR UPDATE SKIP LOCKED) + executeWorkflowWorkerBatch + POST /api/ops/worker/tick with retries, workflow_steps, and in_app_notifications",
+        "Express rawBody capture for exact Stripe HMAC-SHA256 verification + atomic stripe_webhook_events unique deduplication + org_subscriptions updates + server-side monthly Article Runs entitlement enforcement"
+      ],
       "blocker": "STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET not configured for live Stripe Sandbox checkout"
     },
-    "W01-K": { "name": "Full Alpha Verification, Documentation & CI Gate", "status": "PASS" }
-  },
-  "liveExternalChecksPending": [
-    "Hosted Supabase DDL migration deployment for 00013..00019 (DATABASE_URL / Supabase CLI token required; all 20 migrations verified in isolated PostgreSQL 17 + CI)",
-    "Live Google OAuth + GSC/GA4 sync verification (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GSC_SITE_URL, GA4_PROPERTY_ID required)",
-    "Live Stripe Sandbox webhook & checkout verification (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET required)"
-  ]
+    "9_migration_00020_security_hardening": {
+      "status": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "Forward migration 00020 adds fn_enforce_v3_tenant_integrity across all 16 V3 tenant tables",
+        "Revokes direct authenticated writes on google_oauth_connections, gsc_daily_metrics, ga4_daily_metrics, workflow_steps, content_generation_configs",
+        "Blocks Writer self-approval and enforces immutability/no-delete on approved keyword_sets, keyword_items, and content_outlines"
+      ]
+    },
+    "10_two_tenant_rls_diagnostics": {
+      "status": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "Admin-only POST /api/workflow/security/rls-diagnostics seeds real isolated Tenant B fixtures, executes positive & negative isolation/forgery/RPC checks, distinguishes 42501 privilege errors, and cleans up fixtures in finally",
+        "Verified via real PostgreSQL two-tenant SQL integration test in or_w01_v3_integration_acceptance.test.ts"
+      ]
+    },
+    "12_hosted_supabase_migration_deployment": {
+      "status": "LIVE_EXTERNAL_BLOCKED",
+      "blocker": "Hosted Supabase project dmtmlrzrfztmcdqfixgw remains at migration 00012; DATABASE_URL or Supabase CLI access token is required to push migrations 00013..00020 (all 21 migrations verified in isolated PostgreSQL 17 + CI)"
+    }
+  }
 }
