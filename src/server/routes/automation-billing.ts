@@ -24,6 +24,10 @@ import {
   isLiveSupabaseConfigured,
 } from "./v3-auth-helper.ts";
 import { runAutomatedFeedDiscovery } from "../discovery/idea-agent.ts";
+import { PublishingService } from "../publishing/service.ts";
+import { syncBrandGoogleAnalytics } from "./growth.ts";
+import { fetchWebsitePageSnapshot, parseSitemapUrls } from "../brand-brain/website-knowledge.ts";
+import { validateWordPressEndpointUrl } from "../publishing/endpoint-security.ts";
 
 export const automationBillingRouter = Router();
 
@@ -72,23 +76,35 @@ export function verifyStripeWebhookSignature(
 }
 
 // ============================================================================
-// 1. REAL SUPABASE WORKFLOW WORKER EXECUTION ENGINE
+// 1. REAL SUPABASE WORKFLOW WORKER EXECUTION ENGINE (Zero Placeholder Outcomes)
 // ============================================================================
+export const SUPPORTED_WORKFLOW_TYPES = new Set([
+  "daily_idea_discovery",
+  "scheduled_publish_dispatch",
+  "growth_metrics_sync",
+  "website_knowledge_sync",
+]);
+
 export async function executeWorkflowWorkerBatch(
   workerId = `worker-${process.pid}`,
-  maxJobs = 5
-): Promise<{ processed: number; succeeded: number; failed: number; results: Array<{ runId: string; workflowType: string; status: string }> }> {
+  maxJobs = 5,
+  brandIdFilter?: string
+): Promise<{ processed: number; succeeded: number; failed: number; results: Array<{ runId: string; workflowType: string; status: string; summary?: Record<string, unknown>; error?: string }> }> {
   const adminDb = getAdminSupabaseClient();
-  const results: Array<{ runId: string; workflowType: string; status: string }> = [];
+  const results: Array<{ runId: string; workflowType: string; status: string; summary?: Record<string, unknown>; error?: string }> = [];
   let succeeded = 0;
   let failed = 0;
 
   for (let i = 0; i < maxJobs; i++) {
-    const { data: run, error: claimErr } = await adminDb.rpc("claim_next_workflow_run", { p_worker_id: workerId });
+    const { data: run, error: claimErr } = await adminDb.rpc("claim_next_workflow_run", {
+      p_worker_id: workerId,
+      p_brand_id: brandIdFilter ?? null,
+      p_stale_seconds: 300,
+    });
     if (claimErr || !run || !run.id) break;
 
     const stepStart = new Date().toISOString();
-    const { data: stepRow } = await adminDb
+    const { data: stepRow, error: stepInsErr } = await adminDb
       .from("workflow_steps")
       .insert({
         organization_id: run.organization_id,
@@ -102,58 +118,190 @@ export async function executeWorkflowWorkerBatch(
       })
       .select("id")
       .single();
+    if (stepInsErr) {
+      throw new Error(`Failed to persist workflow step start: ${stepInsErr.message}`);
+    }
 
     try {
+      if (!SUPPORTED_WORKFLOW_TYPES.has(run.workflow_type)) {
+        throw new Error(`Unsupported workflow_type '${run.workflow_type}' rejected by worker`);
+      }
+
       let summary: Record<string, unknown> = {};
 
       if (run.workflow_type === "daily_idea_discovery") {
-        const { data: cfg } = await adminDb
-          .from("idea_discovery_configs")
-          .select("*")
-          .eq("brand_id", run.brand_id)
-          .maybeSingle();
-        const feedUrls: string[] = Array.isArray(cfg?.feed_urls) ? cfg.feed_urls : [];
-        const dailyLimit = Number(cfg?.daily_limit ?? 2);
-        const { data: existing } = await adminDb.from("opportunities").select("fingerprint").eq("brand_id", run.brand_id);
-        const fps = new Set<string>((existing ?? []).map((e) => e.fingerprint));
+        // Load real Brand Brain context + human feedback + discovery config
+        const [cfgRes, brandRes, profRes, prodRes, audRes, fbRes, oppRes] = await Promise.all([
+          adminDb.from("idea_discovery_configs").select("*").eq("brand_id", run.brand_id).maybeSingle(),
+          adminDb.from("brands").select("name, industry").eq("id", run.brand_id).single(),
+          adminDb.from("brand_profiles").select("mission").eq("brand_id", run.brand_id).maybeSingle(),
+          adminDb.from("brand_products").select("name").eq("brand_id", run.brand_id).eq("status", "active"),
+          adminDb.from("brand_audiences").select("name").eq("brand_id", run.brand_id).eq("status", "active"),
+          adminDb.from("idea_feedback").select("decision, topic_tags").eq("brand_id", run.brand_id).order("created_at", { ascending: false }).limit(50),
+          adminDb.from("opportunities").select("fingerprint").eq("brand_id", run.brand_id),
+        ]);
+        if (brandRes.error || oppRes.error) {
+          throw new Error(`Discovery context load failed: ${brandRes.error?.message || oppRes.error?.message}`);
+        }
+
+        const payloadFeeds = Array.isArray((run.payload as Record<string, unknown>)?.feedUrls)
+          ? ((run.payload as Record<string, unknown>).feedUrls as string[])
+          : [];
+        const feedUrls: string[] =
+          payloadFeeds.length > 0
+            ? payloadFeeds
+            : Array.isArray(cfgRes.data?.feed_urls)
+            ? cfgRes.data.feed_urls
+            : [];
+        const dailyLimit = Number(cfgRes.data?.daily_limit ?? 2);
+        const fps = new Set<string>((oppRes.data ?? []).map((e) => e.fingerprint));
+
         const disc = await runAutomatedFeedDiscovery({
           brandId: run.brand_id,
           feedUrls,
           dailyLimit,
           existingFingerprints: fps,
-          brandContext: { brandName: "Brand", products: [], audiences: [] },
+          brandContext: {
+            brandName: brandRes.data.name,
+            industry: brandRes.data.industry || undefined,
+            mission: profRes.data?.mission || undefined,
+            products: (prodRes.data ?? []).map((p) => p.name),
+            audiences: (audRes.data ?? []).map((a) => a.name),
+            feedbackHistory: (fbRes.data ?? []).map((f) => ({
+              decision: f.decision,
+              topicTags: Array.isArray(f.topic_tags) ? f.topic_tags : [],
+            })),
+          },
         });
-        summary = { discovered: disc.candidates.length, errors: disc.errors.length };
+
+        let persistedCount = 0;
+        for (const c of disc.candidates) {
+          const { error: upErr } = await adminDb.from("opportunities").upsert(
+            {
+              organization_id: run.organization_id,
+              brand_id: run.brand_id,
+              fingerprint: c.fingerprint,
+              type: "new_content",
+              status: "new",
+              title: c.title,
+              summary: c.summary,
+              rationale: c.rationale,
+              priority_score: c.priorityScore,
+              confidence_score: c.confidenceScore,
+              effort_score: 45,
+              impact_score: c.priorityScore,
+              target_url: c.sourceUrls[0] || null,
+              source_signals: {
+                acquisitionMode: c.acquisitionMode,
+                sourceUrls: c.sourceUrls,
+                scoreExplanation: c.scoreExplanation,
+              },
+            },
+            { onConflict: "brand_id,fingerprint" }
+          );
+          if (upErr) throw new Error(`Failed to persist discovered opportunity: ${upErr.message}`);
+          persistedCount += 1;
+        }
+        summary = { discovered: disc.candidates.length, persisted: persistedCount, feedErrors: disc.errors.length };
       } else if (run.workflow_type === "scheduled_publish_dispatch") {
-        const { data: dueJobs } = await adminDb
+        // Query due scheduled jobs and ACTUALLY dispatch each through PublishingService!
+        const { data: dueJobs, error: dueErr } = await adminDb
           .from("publishing_jobs")
-          .select("id, article_id, scheduled_for")
+          .select("id, article_id, version_id, integration_id, organization_id, brand_id, scheduled_for")
           .eq("brand_id", run.brand_id)
+          .eq("action", "schedule")
           .eq("status", "pending")
           .lte("scheduled_for", new Date().toISOString());
-        summary = { duePublishingJobsFound: dueJobs?.length ?? 0 };
-      } else if (run.workflow_type === "growth_metrics_sync" || run.workflow_type === "content_refresh_scan") {
-        const { data: gsc } = await adminDb
-          .from("gsc_daily_metrics")
-          .select("id")
+        if (dueErr) throw new Error(`Failed to query due publishing jobs: ${dueErr.message}`);
+
+        const pubService = new PublishingService(adminDb, adminDb);
+        let publishedCount = 0;
+        const dispatchErrors: string[] = [];
+
+        for (const job of dueJobs ?? []) {
+          try {
+            await pubService.publishArticle({
+              articleId: job.article_id,
+              versionId: job.version_id,
+              brandId: job.brand_id,
+              organizationId: job.organization_id,
+              integrationId: job.integration_id,
+              status: "publish",
+            });
+            const { error: jobDoneErr } = await adminDb
+              .from("publishing_jobs")
+              .update({ status: "completed", completed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+              .eq("id", job.id);
+            if (jobDoneErr) throw new Error(jobDoneErr.message);
+            publishedCount += 1;
+          } catch (pubErr: unknown) {
+            dispatchErrors.push(`${job.article_id}: ${(pubErr as Error).message}`);
+          }
+        }
+        if (dispatchErrors.length > 0) {
+          throw new Error(`Scheduled publication failed for ${dispatchErrors.length} job(s): ${dispatchErrors.join("; ")}`);
+        }
+        summary = { dueJobs: (dueJobs ?? []).length, published: publishedCount };
+      } else if (run.workflow_type === "growth_metrics_sync") {
+        // Actually synchronize Google Search Console & GA4 via shared Growth service!
+        const syncResult = await syncBrandGoogleAnalytics(adminDb, run.brand_id);
+        summary = syncResult;
+      } else if (run.workflow_type === "website_knowledge_sync") {
+        const { data: sites, error: siteErr } = await adminDb
+          .from("websites")
+          .select("id, sitemap_url")
           .eq("brand_id", run.brand_id)
-          .limit(10);
-        summary = { inspectedMetricRows: gsc?.length ?? 0 };
-      } else {
-        summary = { handled: true, workflowType: run.workflow_type };
+          .not("sitemap_url", "is", null);
+        if (siteErr) throw new Error(`Failed to load brand websites: ${siteErr.message}`);
+        let syncedPages = 0;
+        for (const site of sites ?? []) {
+          if (!site.sitemap_url) continue;
+          const valid = await validateWordPressEndpointUrl(site.sitemap_url, { allowLocalWordPress: false });
+          const xmlRes = await fetch(valid.toString(), { signal: AbortSignal.timeout(10000) });
+          if (!xmlRes.ok) throw new Error(`Sitemap HTTP ${xmlRes.status} for ${site.sitemap_url}`);
+          const urls = parseSitemapUrls(await xmlRes.text(), 10);
+          for (const u of urls) {
+            const snap = await fetchWebsitePageSnapshot(u, 6000);
+            const { error: wpErr } = await adminDb.from("website_pages").upsert(
+              {
+                organization_id: run.organization_id,
+                brand_id: run.brand_id,
+                website_id: site.id,
+                url: snap.url,
+                canonical_url: snap.canonicalUrl,
+                title: snap.title,
+                meta_description: snap.metaDescription,
+                headings: snap.headings,
+                topic_summary: snap.topicSummary,
+                page_type: snap.pageType,
+                content_fingerprint: snap.contentFingerprint,
+                word_count: snap.wordCount,
+                source_method: "sitemap",
+                last_synced_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "brand_id,url" }
+            );
+            if (wpErr) throw new Error(`Failed to persist website_page: ${wpErr.message}`);
+            syncedPages += 1;
+          }
+        }
+        summary = { websitesChecked: (sites ?? []).length, syncedPages };
       }
 
       const doneAt = new Date().toISOString();
       if (stepRow?.id) {
-        await adminDb
+        const { error: stErr } = await adminDb
           .from("workflow_steps")
           .update({ status: "succeeded", output_summary: summary, finished_at: doneAt })
           .eq("id", stepRow.id);
+        if (stErr) throw new Error(`Failed to update workflow_steps: ${stErr.message}`);
       }
-      await adminDb
+      const { error: runUpdErr } = await adminDb
         .from("workflow_runs")
         .update({ status: "succeeded", result_summary: summary, finished_at: doneAt, error_message: null })
         .eq("id", run.id);
+      if (runUpdErr) throw new Error(`Failed to update workflow_runs: ${runUpdErr.message}`);
 
       if (run.triggered_by) {
         await adminDb.from("in_app_notifications").insert({
@@ -168,7 +316,7 @@ export async function executeWorkflowWorkerBatch(
       }
 
       succeeded += 1;
-      results.push({ runId: run.id, workflowType: run.workflow_type, status: "succeeded" });
+      results.push({ runId: run.id, workflowType: run.workflow_type, status: "succeeded", summary });
     } catch (err: unknown) {
       const errMsg = (err as Error).message || "Workflow execution failed";
       const failAt = new Date().toISOString();
@@ -192,7 +340,7 @@ export async function executeWorkflowWorkerBatch(
         .eq("id", run.id);
 
       failed += 1;
-      results.push({ runId: run.id, workflowType: run.workflow_type, status: canRetry ? "requeued" : "failed" });
+      results.push({ runId: run.id, workflowType: run.workflow_type, status: canRetry ? "requeued" : "failed", error: errMsg });
     }
   }
 
@@ -206,21 +354,35 @@ automationBillingRouter.post("/worker/tick", async (req: Request, res: Response)
   try {
     const cronSecret = process.env.CRON_SECRET;
     const headerSecret = req.headers["x-cron-secret"];
-    const authorizedByCron = Boolean(cronSecret && headerSecret === cronSecret);
+    const authorizedByCron = Boolean(cronSecret && cronSecret.length >= 16 && headerSecret === cronSecret);
+
+    let scopedBrandId: string | undefined;
 
     if (!authorizedByCron) {
-      // Fall back to authenticated org admin check
+      // Non-cron callers MUST be authenticated AND explicitly pass a tenant-scoped brandId
+      // where they hold strategist or org admin role — global worker tick is strictly CRON_SECRET only!
       await new Promise<void>((resolve) => authenticateRequest(req, res, () => resolve()));
       if (!req.securityContext?.isAuthenticated) {
-        return void res.status(401).json({ error: "Unauthorized worker tick" });
+        return void res.status(401).json({ error: "Unauthorized: CRON_SECRET or authenticated tenant admin required" });
       }
+      const requestedBrandId = typeof req.body?.brandId === "string" ? req.body.brandId.trim() : "";
+      if (!requestedBrandId) {
+        return void res.status(403).json({
+          error: "Forbidden: Global worker execution requires CRON_SECRET; admin triggers must supply a tenant-scoped brandId.",
+        });
+      }
+      const access = await resolveBrandRouteAuth(req, requestedBrandId, ["strategist"]);
+      if (!access.allowed) {
+        return void res.status(access.status).json({ error: access.error || "Forbidden" });
+      }
+      scopedBrandId = requestedBrandId;
     }
 
     if (!isLiveSupabaseConfigured()) {
-      return void res.json({ processed: 0, succeeded: 0, failed: 0, results: [], mode: "demo" });
+      return void res.json({ processed: 0, succeeded: 0, failed: 0, results: [], mode: "demo", scopedBrandId: scopedBrandId ?? null });
     }
 
-    const batch = await executeWorkflowWorkerBatch();
+    const batch = await executeWorkflowWorkerBatch(`worker-${process.pid}`, 5, scopedBrandId);
     res.json(batch);
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });

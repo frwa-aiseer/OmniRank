@@ -1081,29 +1081,24 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
     const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
     const adminDb = access.isDemo ? null : getAdminSupabaseClient();
 
-    // 1. Server-authoritative monthly Article Runs entitlement check
+    const genIdempotencyKey = `gen:${brandId}:${keywordSetId}:${outlineId}:${executionMode}:${preferredModelId || costMode}`;
+
+    // 1. Server-authoritative atomic concurrency-safe entitlement reservation BEFORE billable work
     if (adminDb && access.organizationId) {
-      const periodKey = new Date().toISOString().slice(0, 7);
-      const [subRes, ledgerRes] = await Promise.all([
-        adminDb
-          .from("org_subscriptions")
-          .select("plan_code, billing_plans(monthly_article_runs_limit)")
-          .eq("organization_id", access.organizationId)
-          .maybeSingle(),
-        adminDb
-          .from("usage_entitlement_ledger")
-          .select("quantity")
-          .eq("organization_id", access.organizationId)
-          .eq("metric_code", "article_run")
-          .eq("period_key", periodKey),
-      ]);
-      const limit =
-        Number((subRes.data?.billing_plans as unknown as { monthly_article_runs_limit?: number })?.monthly_article_runs_limit) ||
-        25;
-      const used = (ledgerRes.data ?? []).reduce((a, r) => a + (r.quantity || 0), 0);
-      if (used >= limit) {
+      const { data: entRes, error: entErr } = await adminDb.rpc("reserve_entitlement_usage", {
+        p_organization_id: access.organizationId,
+        p_brand_id: brandId,
+        p_user_id: access.userId,
+        p_metric_code: "article_run",
+        p_quantity: 1,
+        p_reference_id: genIdempotencyKey,
+      });
+      if (entErr) {
+        return void res.status(500).json({ error: `Entitlement reservation failed: ${entErr.message}` });
+      }
+      if (!entRes?.allowed) {
         return void res.status(402).json({
-          error: `ENTITLEMENT_LIMIT_REACHED: Monthly article run limit (${used}/${limit}) reached for organization.`,
+          error: `ENTITLEMENT_LIMIT_REACHED: Monthly article run limit (${entRes?.used ?? 0}/${entRes?.limit ?? 25}) reached for organization.`,
         });
       }
     }
@@ -1117,17 +1112,19 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
     let policies: Array<{ title: string; description: string; severity: string }> = [];
     let evidenceClaims: Array<{ id: string; claimText: string }> = [];
     let websitePages: WebsitePageRecord[] = [];
+    const retrievedSources: Array<{ id: string; title: string; url?: string; type?: string }> = [];
     const combinedReferences = [...referenceNotes];
 
     if (db) {
-      // 2. Verify approved keyword set & approved outline in PostgreSQL
-      const [kwRes, outRes, profRes, polRes, evRes, wpRes] = await Promise.all([
+      // 2. Verify approved keyword set & approved outline in PostgreSQL (and exact outline -> keyword_set link!)
+      const [kwRes, outRes, profRes, polRes, evRes, wpRes, docRes] = await Promise.all([
         db.from("keyword_sets").select("*, keyword_items(*)").eq("id", keywordSetId).eq("brand_id", brandId).single(),
         db.from("content_outlines").select("*").eq("id", outlineId).eq("brand_id", brandId).single(),
         db.from("brand_profiles").select("mission, positioning_statement, tone_keywords").eq("brand_id", brandId).maybeSingle(),
         db.from("brand_policies").select("title, description, severity").eq("brand_id", brandId).eq("status", "active"),
         db.from("evidence_claims").select("id, claim_text").eq("brand_id", brandId).eq("verification_status", "verified").limit(20),
         db.from("website_pages").select("*").eq("brand_id", brandId).eq("link_eligible", true).eq("excluded_by_user", false).limit(100),
+        db.from("knowledge_documents").select("id, title, url").eq("brand_id", brandId).limit(20),
       ]);
 
       if (kwRes.error || !kwRes.data) return void res.status(404).json({ error: "Keyword set not found" });
@@ -1137,6 +1134,18 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
       if (outRes.error || !outRes.data) return void res.status(404).json({ error: "Content outline not found" });
       if (outRes.data.status !== "approved") {
         return void res.status(400).json({ error: "Content outline must be approved before AI article generation" });
+      }
+      if (outRes.data.keyword_set_id && outRes.data.keyword_set_id !== keywordSetId) {
+        return void res.status(400).json({
+          error: "Outline mismatch: approved outline does not reference the selected approved keyword set.",
+        });
+      }
+      if (profRes.error || polRes.error || evRes.error || wpRes.error || docRes.error) {
+        return void res.status(500).json({ error: "Failed to read required Brand Brain context for generation" });
+      }
+
+      for (const doc of docRes.data ?? []) {
+        retrievedSources.push({ id: doc.id, title: doc.title, url: doc.url || undefined, type: "knowledge_document" });
       }
 
       resolvedTitle = resolvedTitle || outRes.data.title;
@@ -1248,6 +1257,7 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
       policies,
       evidenceClaims,
       referenceNotes: combinedReferences,
+      retrievedSources,
       internalLinks,
       costMode,
       executionMode,
@@ -1258,27 +1268,34 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
     await repo.autosaveWorkingDocument(article.id, brandId, article.organizationId, genResult.envelope, access.userId);
     const v1 = await repo.createVersion(article.id, brandId, article.organizationId, genResult.envelope, "AI Generated v1", access.userId);
 
-    // 7. Persist validated generation config, link plans, and entitlement usage
+    // 7. Checked persistence for generation config and link plans (fail closed on DB errors!)
     if (adminDb && db) {
-      await adminDb.from("content_generation_configs").insert({
-        organization_id: article.organizationId,
-        brand_id: brandId,
-        article_id: article.id,
-        keyword_set_id: keywordSetId,
-        outline_id: outlineId,
-        cost_mode: costMode,
-        execution_mode: executionMode,
-        preferred_model_id: preferredModelId || null,
-        orchestration_engine: genResult.orchestrationEngine,
-        execution_trace: genResult.executionTrace,
-        models_used: genResult.modelsUsed,
-        total_cost_usd: genResult.totalCostUsd,
-        status: "completed",
-        created_by: access.userId,
-      });
+      const { error: cfgErr } = await adminDb.from("content_generation_configs").upsert(
+        {
+          organization_id: article.organizationId,
+          brand_id: brandId,
+          article_id: article.id,
+          keyword_set_id: keywordSetId,
+          outline_id: outlineId,
+          cost_mode: costMode,
+          execution_mode: executionMode,
+          preferred_model_id: preferredModelId || null,
+          orchestration_engine: genResult.orchestrationEngine,
+          execution_trace: genResult.executionTrace,
+          models_used: genResult.modelsUsed,
+          total_cost_usd: genResult.totalCostUsd,
+          idempotency_key: genIdempotencyKey,
+          status: "completed",
+          created_by: access.userId,
+        },
+        { onConflict: "brand_id,idempotency_key" }
+      );
+      if (cfgErr) {
+        return void res.status(500).json({ error: `Failed to persist generation config: ${cfgErr.message}` });
+      }
 
       if (internalLinks.length > 0) {
-        await db.from("article_link_plans").insert(
+        const { error: lpErr } = await db.from("article_link_plans").insert(
           internalLinks.map((l) => ({
             organization_id: article.organizationId,
             brand_id: brandId,
@@ -1293,16 +1310,10 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
             status: "accepted",
           }))
         );
+        if (lpErr) {
+          return void res.status(500).json({ error: `Failed to persist article link plans: ${lpErr.message}` });
+        }
       }
-
-      await adminDb.from("usage_entitlement_ledger").insert({
-        organization_id: article.organizationId,
-        brand_id: brandId,
-        user_id: access.userId,
-        metric_code: "article_run",
-        quantity: 1,
-        reference_id: article.id,
-      });
     }
 
     res.status(201).json({
@@ -1353,65 +1364,19 @@ workflowV3Router.post("/schedule/:brandId/:articleId", async (req: Request, res:
     }
 
     const db = createScopedUserSupabaseClient(access.token);
-    const adminDb = getAdminSupabaseClient();
 
-    // 1. Verify article has an approved_version_id
-    const { data: art, error: artErr } = await db
-      .from("articles")
-      .select("id, organization_id, status, approved_version_id")
-      .eq("id", articleId)
-      .eq("brand_id", brandId)
-      .single();
-    if (artErr || !art) return void res.status(404).json({ error: "Article not found" });
-    if (!art.approved_version_id) {
-      return void res.status(400).json({
-        error: "Scheduling denied: article must have an immutable approved version before scheduling.",
-      });
-    }
-
-    // 2. Verify exact-version server_trusted Brand & Evidence audits passed with 0 blocking issues
-    const [bAudit, eAudit] = await Promise.all([
-      adminDb
-        .from("brand_audits")
-        .select("id, status, blocking_violations_count, audit_source")
-        .eq("article_id", articleId)
-        .eq("version_id", art.approved_version_id)
-        .eq("audit_source", "server_trusted")
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-      adminDb
-        .from("evidence_audits")
-        .select("id, status, unsupported_claims_count, audit_source")
-        .eq("article_id", articleId)
-        .eq("version_id", art.approved_version_id)
-        .eq("audit_source", "server_trusted")
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-    ]);
-
-    if (!bAudit.data || bAudit.data.status !== "passed" || (bAudit.data.blocking_violations_count ?? 0) > 0) {
-      return void res.status(403).json({
-        error: "Scheduling denied: exact-version server_trusted Brand Audit has not passed.",
-      });
-    }
-    if (!eAudit.data || eAudit.data.status !== "passed" || (eAudit.data.unsupported_claims_count ?? 0) > 0) {
-      return void res.status(403).json({
-        error: "Scheduling denied: exact-version server_trusted Evidence Audit has not passed.",
-      });
-    }
-
-    // 3. Resolve active WordPress integration for this brand
+    // Resolve active WordPress integration for this brand if not explicitly provided
     let resolvedIntegrationId = integrationId;
     if (!resolvedIntegrationId) {
-      const { data: integ } = await db
+      const { data: integ, error: integErr } = await db
         .from("integrations")
         .select("id")
         .eq("brand_id", brandId)
+        .eq("type", "wordpress")
         .eq("status", "active")
         .limit(1)
         .maybeSingle();
+      if (integErr) return void res.status(500).json({ error: integErr.message });
       resolvedIntegrationId = integ?.id;
     }
     if (!resolvedIntegrationId) {
@@ -1420,50 +1385,21 @@ workflowV3Router.post("/schedule/:brandId/:articleId", async (req: Request, res:
       });
     }
 
-    // 4. Create/update durable publishing_jobs record BEFORE transitioning article status
-    const idempotencyKey = `sched:${articleId}:${art.approved_version_id}:${resolvedIntegrationId}`;
-    const { data: job, error: jobErr } = await adminDb
-      .from("publishing_jobs")
-      .upsert(
-        {
-          organization_id: art.organization_id,
-          brand_id: brandId,
-          article_id: articleId,
-          version_id: art.approved_version_id,
-          integration_id: resolvedIntegrationId,
-          action: "schedule",
-          status: "pending",
-          scheduled_for: scheduledIso,
-          scheduled_timezone: timezone,
-          idempotency_key: idempotencyKey,
-          requested_by: access.userId,
-        },
-        { onConflict: "idempotency_key" }
-      )
-      .select()
-      .single();
+    // Single atomic DB-authoritative scheduling RPC (checks approved version, server_trusted audits,
+    // authorized WordPress integration, prevents rescheduling completed/in-progress jobs, creates job + updates article)
+    const { data: schedResult, error: schedErr } = await db.rpc("schedule_article_publication", {
+      p_article_id: articleId,
+      p_integration_id: resolvedIntegrationId,
+      p_scheduled_for: scheduledIso,
+      p_timezone: timezone,
+    });
 
-    if (jobErr || !job) {
-      return void res.status(500).json({ error: `Failed to reserve publishing job: ${jobErr?.message}` });
+    if (schedErr) {
+      const status = schedErr.message.includes("Forbidden") ? 403 : 400;
+      return void res.status(status).json({ error: schedErr.message });
     }
 
-    // 5. Update canonical article state ONLY after durable job exists
-    const { data: updatedArt, error: upErr } = await adminDb
-      .from("articles")
-      .update({
-        status: "scheduled",
-        planned_publish_date: scheduledIso,
-        scheduled_timezone: timezone,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", articleId)
-      .eq("brand_id", brandId)
-      .select()
-      .single();
-
-    if (upErr) return void res.status(500).json({ error: upErr.message });
-
-    res.json({ scheduled: true, article: updatedArt, job });
+    res.json(schedResult);
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -1476,28 +1412,16 @@ workflowV3Router.delete("/schedule/:brandId/:articleId", async (req: Request, re
     if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     if (access.isDemo) return void res.json({ cancelled: true });
 
-    const adminDb = getAdminSupabaseClient();
-    await adminDb
-      .from("publishing_jobs")
-      .update({ status: "failed", error_message: "Cancelled by user" })
-      .eq("article_id", articleId)
-      .eq("brand_id", brandId)
-      .eq("status", "pending");
+    const db = createScopedUserSupabaseClient(access.token);
+    const { data: cancelResult, error } = await db.rpc("cancel_article_schedule", {
+      p_article_id: articleId,
+    });
 
-    const { data: updatedArt, error } = await adminDb
-      .from("articles")
-      .update({
-        status: "approved",
-        planned_publish_date: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", articleId)
-      .eq("brand_id", brandId)
-      .select()
-      .single();
-
-    if (error) return void res.status(400).json({ error: error.message });
-    res.json({ cancelled: true, article: updatedArt });
+    if (error) {
+      const status = error.message.includes("Forbidden") ? 403 : 400;
+      return void res.status(status).json({ error: error.message });
+    }
+    res.json(cancelResult);
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -1743,8 +1667,8 @@ workflowV3Router.post("/security/rls-diagnostics", async (req: Request, res: Res
         brand_id: fixtureBrandB,
         article_id: fixtureArticleB,
         version_id: crypto.randomUUID(),
-        status: "passed",
-        blocking_violations_count: 0,
+        score: 100,
+        blocking_policy_violations: [],
       });
       const isAuthDeniedAudit = Boolean(auditErr && (auditErr.code === "42501" || auditErr.message.toLowerCase().includes("permission denied")));
       checks.push({

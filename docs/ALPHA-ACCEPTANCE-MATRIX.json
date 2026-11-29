@@ -1,97 +1,64 @@
 {
-  "version": "3.0-OR-W01-FINAL-INTEGRATION",
-  "generatedAt": "2026-11-30T00:50:00Z",
-  "overallStatus": "INTEGRATION_VERIFIED_LIVE_EXTERNAL_CREDENTIALS_PENDING",
-  "statusLegend": {
-    "FULLY_PASSED": "Implemented, unit/integration verified, and live external verification passed",
-    "INTEGRATION_VERIFIED": "Implemented and verified against isolated PostgreSQL + HTTP/API integration tests; live external credentials pending where noted",
-    "LIVE_EXTERNAL_BLOCKED": "Code and DB integration complete, but live external provider verification blocked by missing credentials/access",
-    "CODE_IMPLEMENTED": "Code implemented without full live end-to-end verification"
+  "version": "3.1-OR-W01-RUNTIME-CLOSURE",
+  "generatedAt": "2026-11-30T02:40:00Z",
+  "overallStatus": "RUNTIME_CLOSURE_VERIFIED_LIVE_EXTERNAL_CREDENTIALS_PENDING",
+  "migrationsCount": 22,
+  "migrationsVerifiedRange": "00001..00021",
+  "hostedSupabaseDeployedRange": "00001..00012",
+  "testSuiteSummary": {
+    "testFilesPassed": 24,
+    "testsPassed": 334,
+    "testsFailed": 0
   },
   "requirements": {
-    "1_ai_first_creation_workflow": {
+    "1_content_generation_runtime": {
       "status": "INTEGRATION_VERIFIED",
       "evidence": [
-        "ContentView.tsx wizard wired end-to-end: Keyword Analysis -> Selection/Custom/Primary -> Approve Keyword Set -> OpenRouter AI Outline -> Section Edit/Reorder/Delete -> Approve Outline -> POST /api/workflow/generate-article/:brandId -> Populated BlockNote Editor",
-        "Separate explicit Manual Writing (Blank Editor) option retained",
-        "Persisted validated generation config in public.content_generation_configs (migration 00020)"
+        "Section-relevant internal link placement matches placementSection heading (never arbitrary paragraph 0)",
+        "Strict URL destination validation strips unauthorized/hallucinated hrefs",
+        "Retrieved knowledge_documents preserved on canonical envelope.sources",
+        "Approved outline must match exact approved keyword_set_id before generation",
+        "Atomic reserve_entitlement_usage RPC + checked persistence for content_generation_configs and article_link_plans"
       ]
     },
-    "2_keyword_intelligence": {
+    "2_automation_runtime_worker": {
       "status": "INTEGRATION_VERIFIED",
       "evidence": [
-        "Transparent 100-pt scoring preserved; zero fabricated search volume/CPC/difficulty",
-        "PATCH /api/workflow/keywords/:brandId/:setId/items supports select/deselect, edit, primary toggle, custom add",
-        "POST /api/workflow/keywords/:brandId/:setId/approve calls DB-authoritative approve_keyword_set RPC",
-        "Strict DB error checks fail closed instead of returning empty arrays"
+        "executeWorkflowWorkerBatch executes real services: daily_idea_discovery (persists deduplicated opportunities using Brand Brain + feedback), scheduled_publish_dispatch (dispatches due jobs via PublishingService.publishArticle), growth_metrics_sync (calls syncBrandGoogleAnalytics), website_knowledge_sync (syncs sitemaps)",
+        "Unsupported workflow types rejected (never marked handled)",
+        "Stale-claim recovery + optional brand_id scoping in claim_next_workflow_run RPC (migration 00021)",
+        "Global POST /api/ops/worker/tick strictly restricted to CRON_SECRET; admin triggers require explicit tenant-scoped brandId"
       ]
     },
-    "3_editable_seo_geo_outlines": {
-      "status": "INTEGRATION_VERIFIED",
-      "evidence": [
-        "generateAiOutlineWithOmniRouter calls OmniRouter/OpenRouter with validated structured JSON output",
-        "PATCH /api/workflow/outlines/:brandId/:outlineId supports add/edit/delete/reorder and creates new draft version (invalidating approval) when editing an approved outline",
-        "approve_content_outline RPC enforces linked keyword_set approval and DB-level immutability"
-      ]
-    },
-    "4_real_openrouter_orchestration": {
-      "status": "INTEGRATION_VERIFIED",
-      "evidence": [
-        "OmniRouter.route() enforces preferredModelId and rejects paid models in free_only mode (FREE_ONLY_PAID_MODEL_REJECTED)",
-        "executeOrchestratedArticleGeneration runs genuine multi-stage specialist calls (research_synthesis -> article_draft) through OmniRouter with full execution_trace, models_used, tokens, and cost persistence"
-      ]
-    },
-    "5_brand_brain_and_intelligent_links": {
-      "status": "INTEGRATION_VERIFIED",
-      "evidence": [
-        "Website Knowledge eligible pages scored and injected as canonical InlineMark links during article generation and persisted to article_link_plans",
-        "Visual plan items explicitly tagged assetStatus: 'planned_not_generated'"
-      ]
-    },
-    "6_canonical_lifecycle_and_scheduling": {
-      "status": "INTEGRATION_VERIFIED",
-      "evidence": [
-        "POST /api/articles/:brandId persists authoritative content_type and atomically links/creates canonical opportunities pipeline row",
-        "Overview API fails closed on DB query errors (never displays DB errors as zero)",
-        "POST/DELETE /api/workflow/schedule/:brandId/:articleId verifies approved_version_id + server_trusted Brand & Evidence audits + active WordPress integration, creates durable publishing_jobs with timezone before transitioning article status"
-      ]
-    },
-    "7_growth_brain_oauth_and_sync": {
+    "3_growth_brain_db_and_oauth": {
       "status": "LIVE_EXTERNAL_BLOCKED",
-      "codeAndIntegrationStatus": "INTEGRATION_VERIFIED",
+      "codeAndDbStatus": "INTEGRATION_VERIFIED",
       "evidence": [
-        "Complete Google OAuth lifecycle implemented: expiring CSRF oauth_state_nonces, GET /api/growth/oauth/callback code exchange, AES-256-GCM encrypted token storage, refreshGoogleAccessToken with invalid_grant handling, property discovery/selection, GSC & GA4 idempotent daily sync, disconnect",
-        "GrowthView wired to Sync Now, Disconnect, Connect, and Recommendation-to-Pipeline conversion"
+        "Migration 00021 reconciles integrations.type ('google_analytics'), protected_credentials.auth_type ('oauth2_refresh_token'), growth_recommendations.fingerprint uniqueness, and atomic one-time consume_oauth_state_nonce RPC",
+        "OAuth callback rechecks brand strategist/org-admin authorization and checks every DB write",
+        "syncBrandGoogleAnalytics paginates GSC, fails closed on GA4 or GSC HTTP errors, and upserts deduplicated recommendations"
       ],
       "blocker": "GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GSC_SITE_URL, GA4_PROPERTY_ID not configured"
     },
-    "8_automation_worker_and_stripe_billing": {
-      "status": "LIVE_EXTERNAL_BLOCKED",
-      "codeAndIntegrationStatus": "INTEGRATION_VERIFIED",
+    "4_atomic_scheduling_and_lifecycle": {
+      "status": "INTEGRATION_VERIFIED",
       "evidence": [
-        "Atomic claim_next_workflow_run RPC (FOR UPDATE SKIP LOCKED) + executeWorkflowWorkerBatch + POST /api/ops/worker/tick with retries, workflow_steps, and in_app_notifications",
-        "Express rawBody capture for exact Stripe HMAC-SHA256 verification + atomic stripe_webhook_events unique deduplication + org_subscriptions updates + server-side monthly Article Runs entitlement enforcement"
+        "Migration 00021 adds atomic DB-authoritative schedule_article_publication and cancel_article_schedule RPCs",
+        "Verified against real PostgreSQL: cancel_article_schedule rejects drafting articles (never grants approval), schedule_article_publication verifies exact approved_version_id + server_trusted brand_audits & evidence_audits + active WordPress integration, prevents rescheduling completed/in-progress jobs"
+      ]
+    },
+    "5_billing_and_entitlements": {
+      "status": "LIVE_EXTERNAL_BLOCKED",
+      "codeAndDbStatus": "INTEGRATION_VERIFIED",
+      "evidence": [
+        "Raw-body HMAC-SHA256 Stripe webhook verification + atomic stripe_webhook_events unique deduplication + org_subscriptions updates",
+        "Atomic per-org advisory-locked reserve_entitlement_usage RPC verified in PostgreSQL"
       ],
       "blocker": "STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET not configured for live Stripe Sandbox checkout"
     },
-    "9_migration_00020_security_hardening": {
-      "status": "INTEGRATION_VERIFIED",
-      "evidence": [
-        "Forward migration 00020 adds fn_enforce_v3_tenant_integrity across all 16 V3 tenant tables",
-        "Revokes direct authenticated writes on google_oauth_connections, gsc_daily_metrics, ga4_daily_metrics, workflow_steps, content_generation_configs",
-        "Blocks Writer self-approval and enforces immutability/no-delete on approved keyword_sets, keyword_items, and content_outlines"
-      ]
-    },
-    "10_two_tenant_rls_diagnostics": {
-      "status": "INTEGRATION_VERIFIED",
-      "evidence": [
-        "Admin-only POST /api/workflow/security/rls-diagnostics seeds real isolated Tenant B fixtures, executes positive & negative isolation/forgery/RPC checks, distinguishes 42501 privilege errors, and cleans up fixtures in finally",
-        "Verified via real PostgreSQL two-tenant SQL integration test in or_w01_v3_integration_acceptance.test.ts"
-      ]
-    },
-    "12_hosted_supabase_migration_deployment": {
+    "6_hosted_supabase_ddl_deployment": {
       "status": "LIVE_EXTERNAL_BLOCKED",
-      "blocker": "Hosted Supabase project dmtmlrzrfztmcdqfixgw remains at migration 00012; DATABASE_URL or Supabase CLI access token is required to push migrations 00013..00020 (all 21 migrations verified in isolated PostgreSQL 17 + CI)"
+      "blocker": "Hosted Supabase project dmtmlrzrfztmcdqfixgw remains at migration 00012; DATABASE_URL or Supabase CLI token required to deploy migrations 00013..00021 (all 22 migrations verified in isolated PostgreSQL 17 + CI)"
     }
   }
 }

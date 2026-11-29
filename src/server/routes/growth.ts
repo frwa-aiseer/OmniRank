@@ -15,7 +15,9 @@
 
 import crypto from "node:crypto";
 import { Router, Request, Response } from "express";
+import { SupabaseClient } from "@supabase/supabase-js";
 import { authenticateRequest } from "../auth/middleware.ts";
+import { tenancyRepo } from "../auth/tenancy.ts";
 import {
   resolveBrandRouteAuth,
   createScopedUserSupabaseClient,
@@ -195,25 +197,21 @@ growthRouter.get("/oauth/callback", async (req: Request, res: Response) => {
     }
 
     const adminDb = getAdminSupabaseClient();
-    const { data: nonce, error: nonceErr } = await adminDb
-      .from("oauth_state_nonces")
-      .select("*")
-      .eq("state_token", state)
-      .is("consumed_at", null)
-      .maybeSingle();
+    // Atomic, one-time, expiring OAuth state consumption via DB RPC
+    const { data: nonce, error: nonceErr } = await adminDb.rpc("consume_oauth_state_nonce", {
+      p_state_token: state,
+    });
 
-    if (nonceErr || !nonce) {
-      return void res.status(400).json({ error: "Invalid or already consumed OAuth state token" });
-    }
-    if (new Date(nonce.expires_at).getTime() < Date.now()) {
-      return void res.status(400).json({ error: "Expired OAuth state token; please restart connection" });
+    if (nonceErr || !nonce || !nonce.brand_id) {
+      return void res.status(400).json({ error: "Invalid, expired, or already consumed OAuth state token" });
     }
 
-    // Consume state token atomically
-    await adminDb
-      .from("oauth_state_nonces")
-      .update({ consumed_at: new Date().toISOString() })
-      .eq("state_token", state);
+    // Recheck user's current brand strategist/org-admin authorization before completing connection
+    const brandRole = await tenancyRepo.getBrandRoleAsync(nonce.brand_id, nonce.user_id, undefined, true);
+    const orgRole = await tenancyRepo.getOrgRoleAsync(nonce.organization_id, nonce.user_id, undefined, true);
+    if (brandRole !== "strategist" && orgRole !== "owner" && orgRole !== "admin") {
+      return void res.status(403).json({ error: "Forbidden: User no longer has authorization to connect Google OAuth for this brand" });
+    }
 
     const redirectUri = `${process.env.APP_URL || "http://localhost:3000"}/api/growth/oauth/callback`;
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
@@ -247,36 +245,51 @@ growthRouter.get("/oauth/callback", async (req: Request, res: Response) => {
     };
     const enc = encryptCredentialSecret(JSON.stringify(tokenBundle));
 
-    const { data: integ } = await adminDb
+    // Reuse existing google_analytics integration for this brand or create one (checked!)
+    const { data: existingInteg } = await adminDb
       .from("integrations")
-      .upsert(
-        {
+      .select("id")
+      .eq("brand_id", nonce.brand_id)
+      .eq("type", "google_analytics")
+      .maybeSingle();
+
+    let integrationId = existingInteg?.id;
+    if (!integrationId) {
+      const { data: createdInteg, error: integErr } = await adminDb
+        .from("integrations")
+        .insert({
           organization_id: nonce.organization_id,
           brand_id: nonce.brand_id,
           type: "google_analytics",
           name: "Google Search Console & GA4",
           status: "active",
           config: { provider: "google_oauth" },
-        },
-        { onConflict: "id" }
-      )
-      .select("id")
-      .single();
+        })
+        .select("id")
+        .single();
+      if (integErr || !createdInteg) {
+        return void res.status(500).json({ error: `Failed to persist Google integration: ${integErr?.message}` });
+      }
+      integrationId = createdInteg.id;
+    }
 
     const { data: credRow, error: credErr } = await adminDb
       .from("protected_credentials")
-      .insert({
-        integration_id: integ?.id || null,
-        organization_id: nonce.organization_id,
-        brand_id: nonce.brand_id,
-        endpoint_url: "https://www.googleapis.com",
-        username: "google_oauth",
-        masked_username: "go***",
-        app_password: enc.encryptedSecret,
-        encrypted_secret: enc.encryptedSecret,
-        key_fingerprint: enc.keyFingerprint,
-        auth_type: "oauth2_refresh_token",
-      })
+      .upsert(
+        {
+          integration_id: integrationId,
+          organization_id: nonce.organization_id,
+          brand_id: nonce.brand_id,
+          endpoint_url: "https://www.googleapis.com",
+          username: "google_oauth",
+          masked_username: "go***",
+          app_password: enc.encryptedSecret,
+          encrypted_secret: enc.encryptedSecret,
+          key_fingerprint: enc.keyFingerprint,
+          auth_type: "oauth2_refresh_token",
+        },
+        { onConflict: "integration_id" }
+      )
       .select("id")
       .single();
 
@@ -284,7 +297,7 @@ growthRouter.get("/oauth/callback", async (req: Request, res: Response) => {
       return void res.status(500).json({ error: `Failed to store encrypted OAuth token: ${credErr?.message}` });
     }
 
-    await adminDb.from("google_oauth_connections").upsert(
+    const { error: connErr } = await adminDb.from("google_oauth_connections").upsert(
       {
         organization_id: nonce.organization_id,
         brand_id: nonce.brand_id,
@@ -298,6 +311,9 @@ growthRouter.get("/oauth/callback", async (req: Request, res: Response) => {
       },
       { onConflict: "brand_id" }
     );
+    if (connErr) {
+      return void res.status(500).json({ error: `Failed to persist Google OAuth connection: ${connErr.message}` });
+    }
 
     res.redirect(`/growth?brandId=${encodeURIComponent(nonce.brand_id)}&connected=true`);
   } catch (err: unknown) {
@@ -481,38 +497,44 @@ growthRouter.post("/:brandId/properties", async (req: Request, res: Response) =>
 });
 
 // ============================================================================
-// 5. Real GSC + GA4 Data Synchronization & Recommendations Generation
+// 5. Real GSC + GA4 Synchronization Service (Shared by API & Automation Worker)
 // ============================================================================
-growthRouter.post("/:brandId/sync", async (req: Request, res: Response) => {
-  try {
-    const { brandId } = req.params;
-    const access = await resolveBrandRouteAuth(req, brandId, ["strategist"]);
-    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+export async function syncBrandGoogleAnalytics(
+  adminDb: SupabaseClient,
+  brandId: string
+): Promise<{
+  synced: boolean;
+  lastSyncedAt: string;
+  gscRowsSynced: number;
+  ga4RowsSynced: number;
+  recommendationsUpserted: number;
+}> {
+  if (!isGoogleOAuthConfigured()) {
+    throw new Error("Google OAuth credentials are not configured; cannot sync live GSC/GA4 metrics.");
+  }
 
-    if (!isGoogleOAuthConfigured()) {
-      return void res.status(503).json({
-        error: "Google OAuth credentials are not configured; cannot sync live GSC/GA4 metrics.",
-        credentialRequired: true,
-      });
-    }
-    if (access.isDemo) return void res.status(400).json({ error: "Sync requires live Supabase and connected Google OAuth." });
+  const { data: conn, error: connReadErr } = await adminDb
+    .from("google_oauth_connections")
+    .select("*")
+    .eq("brand_id", brandId)
+    .maybeSingle();
+  if (connReadErr) throw new Error(`Failed to read Google OAuth connection: ${connReadErr.message}`);
+  if (!conn || conn.status !== "connected" || !conn.credential_ref) {
+    throw new Error("Brand is not connected to Google Search Console / GA4.");
+  }
 
-    const adminDb = getAdminSupabaseClient();
-    const { data: conn } = await adminDb.from("google_oauth_connections").select("*").eq("brand_id", brandId).maybeSingle();
-    if (!conn || conn.status !== "connected" || !conn.credential_ref) {
-      return void res.status(400).json({ error: "Brand is not connected to Google Search Console / GA4." });
-    }
+  const accessToken = await refreshGoogleAccessToken(brandId, conn.credential_ref);
+  const endDate = new Date().toISOString().slice(0, 10);
+  const startDate = new Date(Date.now() - 28 * 86_400_000).toISOString().slice(0, 10);
 
-    const accessToken = await refreshGoogleAccessToken(brandId, conn.credential_ref);
-    const endDate = new Date().toISOString().slice(0, 10);
-    const startDate = new Date(Date.now() - 28 * 86_400_000).toISOString().slice(0, 10);
+  let gscUpserted = 0;
+  let ga4Upserted = 0;
+  const syncedGscRows: Array<{ query: string; page_url: string; impressions: number; clicks: number; ctr: number; avg_position: number }> = [];
 
-    let gscUpserted = 0;
-    let ga4Upserted = 0;
-    const syncedGscRows: Array<{ query: string; page_url: string; impressions: number; clicks: number; ctr: number; avg_position: number }> = [];
-
-    // 1. Sync GSC Search Analytics
-    if (conn.gsc_site_url) {
+  // 1. Sync GSC Search Analytics with pagination (up to 4 pages = 1,000 rows)
+  if (conn.gsc_site_url) {
+    const pageSize = 250;
+    for (let page = 0; page < 4; page++) {
       const gscRes = await fetch(
         `https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(conn.gsc_site_url)}/searchAnalytics/query`,
         {
@@ -522,7 +544,8 @@ growthRouter.post("/:brandId/sync", async (req: Request, res: Response) => {
             startDate,
             endDate,
             dimensions: ["date", "query", "page"],
-            rowLimit: 250,
+            rowLimit: pageSize,
+            startRow: page * pageSize,
           }),
         }
       );
@@ -533,7 +556,10 @@ growthRouter.post("/:brandId/sync", async (req: Request, res: Response) => {
       const gscJson = (await gscRes.json()) as {
         rows?: Array<{ keys: [string, string, string]; clicks: number; impressions: number; ctr: number; position: number }>;
       };
-      const rows = (gscJson.rows ?? []).map((r) => {
+      const batch = gscJson.rows ?? [];
+      if (batch.length === 0) break;
+
+      const rows = batch.map((r) => {
         syncedGscRows.push({
           query: r.keys[1],
           page_url: r.keys[2],
@@ -555,86 +581,117 @@ growthRouter.post("/:brandId/sync", async (req: Request, res: Response) => {
           synced_at: new Date().toISOString(),
         };
       });
-      if (rows.length > 0) {
-        const { error: upErr } = await adminDb
-          .from("gsc_daily_metrics")
-          .upsert(rows, { onConflict: "brand_id,metric_date,query,page_url" });
-        if (upErr) throw new Error(`Failed to persist GSC metrics: ${upErr.message}`);
-        gscUpserted = rows.length;
-      }
-    }
 
-    // 2. Sync GA4 Data API
-    if (conn.ga4_property_id) {
-      const gaRes = await fetch(
-        `https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(conn.ga4_property_id)}:runReport`,
-        {
-          method: "POST",
-          headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            dateRanges: [{ startDate, endDate }],
-            dimensions: [{ name: "date" }, { name: "pagePath" }],
-            metrics: [{ name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }],
-            limit: 250,
-          }),
-        }
-      );
-      if (gaRes.ok) {
-        const gaJson = (await gaRes.json()) as {
-          rows?: Array<{ dimensionValues: Array<{ value: string }>; metricValues: Array<{ value: string }> }>;
-        };
-        const gaRows = (gaJson.rows ?? []).map((r) => {
-          const rawDate = r.dimensionValues[0]?.value || endDate.replace(/-/g, "");
-          const isoDate = rawDate.length === 8 ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : endDate;
-          return {
-            organization_id: conn.organization_id,
-            brand_id: brandId,
-            metric_date: isoDate,
-            page_path: r.dimensionValues[1]?.value || "/",
-            sessions: Number(r.metricValues[0]?.value || 0),
-            engaged_sessions: Number(r.metricValues[1]?.value || 0),
-            conversions: Number(r.metricValues[2]?.value || 0),
-            synced_at: new Date().toISOString(),
-          };
-        });
-        if (gaRows.length > 0) {
-          const { error: gaErr } = await adminDb
-            .from("ga4_daily_metrics")
-            .upsert(gaRows, { onConflict: "brand_id,metric_date,page_path" });
-          if (gaErr) throw new Error(`Failed to persist GA4 metrics: ${gaErr.message}`);
-          ga4Upserted = gaRows.length;
-        }
-      }
+      const { error: upErr } = await adminDb
+        .from("gsc_daily_metrics")
+        .upsert(rows, { onConflict: "brand_id,metric_date,query,page_url" });
+      if (upErr) throw new Error(`Failed to persist GSC metrics: ${upErr.message}`);
+      gscUpserted += rows.length;
+      if (batch.length < pageSize) break;
     }
+  }
 
-    // 3. Generate & persist data-backed Growth Recommendations
-    const recs = deriveGrowthRecommendationsFromMetrics(syncedGscRows);
-    for (const rec of recs) {
-      await adminDb.from("growth_recommendations").insert({
+  // 2. Sync GA4 Data API (FAIL CLOSED if configured GA4 property returns non-OK!)
+  if (conn.ga4_property_id) {
+    const gaRes = await fetch(
+      `https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(conn.ga4_property_id)}:runReport`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dateRanges: [{ startDate, endDate }],
+          dimensions: [{ name: "date" }, { name: "pagePath" }],
+          metrics: [{ name: "sessions" }, { name: "engagedSessions" }, { name: "conversions" }],
+          limit: 500,
+        }),
+      }
+    );
+    if (!gaRes.ok) {
+      const errText = await gaRes.text();
+      throw new Error(`GA4 sync failed (HTTP ${gaRes.status}): ${errText.slice(0, 200)}`);
+    }
+    const gaJson = (await gaRes.json()) as {
+      rows?: Array<{ dimensionValues: Array<{ value: string }>; metricValues: Array<{ value: string }> }>;
+    };
+    const gaRows = (gaJson.rows ?? []).map((r) => {
+      const rawDate = r.dimensionValues[0]?.value || endDate.replace(/-/g, "");
+      const isoDate = rawDate.length === 8 ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : endDate;
+      return {
         organization_id: conn.organization_id,
         brand_id: brandId,
+        metric_date: isoDate,
+        page_path: r.dimensionValues[1]?.value || "/",
+        sessions: Number(r.metricValues[0]?.value || 0),
+        engaged_sessions: Number(r.metricValues[1]?.value || 0),
+        conversions: Number(r.metricValues[2]?.value || 0),
+        synced_at: new Date().toISOString(),
+      };
+    });
+    if (gaRows.length > 0) {
+      const { error: gaErr } = await adminDb
+        .from("ga4_daily_metrics")
+        .upsert(gaRows, { onConflict: "brand_id,metric_date,page_path" });
+      if (gaErr) throw new Error(`Failed to persist GA4 metrics: ${gaErr.message}`);
+      ga4Upserted = gaRows.length;
+    }
+  }
+
+  // 3. Upsert deduplicated data-backed Growth Recommendations
+  const recs = deriveGrowthRecommendationsFromMetrics(syncedGscRows);
+  let recsUpserted = 0;
+  for (const rec of recs) {
+    const fp = buildIdeaFingerprint(brandId, `rec:${rec.recommendationType}:${rec.title}`);
+    const { error: recErr } = await adminDb.from("growth_recommendations").upsert(
+      {
+        organization_id: conn.organization_id,
+        brand_id: brandId,
+        fingerprint: fp,
         recommendation_type: rec.recommendationType,
         title: rec.title,
         rationale: rec.rationale,
         evidence_metrics: rec.evidenceMetrics,
         priority_score: rec.priorityScore,
         status: "new",
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "brand_id,fingerprint" }
+    );
+    if (recErr) throw new Error(`Failed to persist growth recommendation: ${recErr.message}`);
+    recsUpserted += 1;
+  }
+
+  const syncedAt = new Date().toISOString();
+  const { error: updErr } = await adminDb
+    .from("google_oauth_connections")
+    .update({ last_synced_at: syncedAt, last_error: null, updated_at: syncedAt })
+    .eq("brand_id", brandId);
+  if (updErr) throw new Error(`Failed to update last_synced_at: ${updErr.message}`);
+
+  return {
+    synced: true,
+    lastSyncedAt: syncedAt,
+    gscRowsSynced: gscUpserted,
+    ga4RowsSynced: ga4Upserted,
+    recommendationsUpserted: recsUpserted,
+  };
+}
+
+growthRouter.post("/:brandId/sync", async (req: Request, res: Response) => {
+  try {
+    const { brandId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    if (!isGoogleOAuthConfigured()) {
+      return void res.status(503).json({
+        error: "Google OAuth credentials are not configured; cannot sync live GSC/GA4 metrics.",
+        credentialRequired: true,
       });
     }
+    if (access.isDemo) return void res.status(400).json({ error: "Sync requires live Supabase and connected Google OAuth." });
 
-    const syncedAt = new Date().toISOString();
-    await adminDb
-      .from("google_oauth_connections")
-      .update({ last_synced_at: syncedAt, last_error: null, updated_at: syncedAt })
-      .eq("brand_id", brandId);
-
-    res.json({
-      synced: true,
-      lastSyncedAt: syncedAt,
-      gscRowsSynced: gscUpserted,
-      ga4RowsSynced: ga4Upserted,
-      recommendationsCreated: recs.length,
-    });
+    const result = await syncBrandGoogleAnalytics(getAdminSupabaseClient(), brandId);
+    res.json({ ...result, recommendationsCreated: result.recommendationsUpserted });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }

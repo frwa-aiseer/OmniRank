@@ -556,6 +556,7 @@ export async function executeOrchestratedArticleGeneration(
     policies?: Array<{ title: string; description: string; severity: string }>;
     evidenceClaims?: Array<{ id: string; claimText: string }>;
     referenceNotes?: string[];
+    retrievedSources?: Array<{ id: string; title: string; url?: string; type?: string }>;
     internalLinks?: InternalLinkSuggestion[];
     costMode: AiCostMode;
     executionMode: AiExecutionMode;
@@ -637,11 +638,14 @@ Output ONLY a valid JSON object:
     { "type": "heading", "content": { "level": 2, "text": "..." } },
     { "type": "paragraph", "content": { "text": "...", "marks": [{ "type": "link", "href": "https://...", "text": "anchor" }] } },
     { "type": "bulletList", "content": { "items": ["..."] } },
+    { "type": "table", "content": { "headers": ["..."], "rows": [["..."]] } },
+    { "type": "comparisonTable", "content": { "headers": ["Option", "Strength"], "rows": [{ "Option": "A", "Strength": "..." }] } },
+    { "type": "citation", "content": { "text": "...", "href": "https://..." } },
     { "type": "faq", "content": { "question": "...", "answer": "..." } }
   ]
 }
-Allowed block types: heading, paragraph, bulletList, numberedList, callout, quote, faq, cta.
-Never include raw HTML. Never fabricate statistics or external URLs not provided.`;
+Allowed block types: heading, paragraph, bulletList, numberedList, table, comparisonTable, callout, quote, citation, faq, cta.
+Never include raw HTML. Never fabricate statistics or external URLs not provided in the prompt.`;
 
   const writerUser = `Title: ${params.title}
 Primary Keyword: ${params.primaryKeyword}
@@ -703,19 +707,39 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
 
   const now = new Date().toISOString();
   const allowedEvidenceIds = new Set((params.evidenceClaims ?? []).map((e) => e.id));
+  const allowedSourceIds = new Set((params.retrievedSources ?? []).map((s) => s.id));
+  const allowedLinkUrls = new Set<string>([
+    ...(params.internalLinks ?? []).map((l) => l.targetUrl),
+    ...(params.retrievedSources ?? []).map((s) => s.url).filter((u): u is string => Boolean(u)),
+  ]);
+
   const blocks: ArticleBlock[] = rawBlocks
     .filter((b) => b && typeof b.type === "string" && VALID_BLOCK_SET.has(b.type))
     .map((b) => {
-      const content = (b.content && typeof b.content === "object" ? b.content : {}) as Record<string, unknown>;
+      const content = { ...((b.content && typeof b.content === "object" ? b.content : {}) as Record<string, unknown>) };
+
+      // Validate inline link destinations against authorized Website Knowledge + retrieved sources
+      if (Array.isArray(content.marks)) {
+        content.marks = (content.marks as Array<{ type?: string; href?: string; text?: string }>).filter(
+          (m) => m && m.type === "link" && typeof m.href === "string" && allowedLinkUrls.has(m.href)
+        );
+      }
+      if (b.type === "citation" && typeof content.href === "string" && content.href && !allowedLinkUrls.has(content.href)) {
+        delete content.href;
+      }
+
       const rawEvRefs = Array.isArray(b.evidenceRefs) ? b.evidenceRefs.map(String) : [];
       const safeEvRefs = rawEvRefs.filter((id) => allowedEvidenceIds.has(id));
+      const rawSrcRefs = Array.isArray(b.sourceRefs) ? b.sourceRefs.map(String) : [];
+      const safeSrcRefs = rawSrcRefs.filter((id) => allowedSourceIds.has(id));
+
       return {
         id: crypto.randomUUID(),
         type: b.type as BlockType,
         schemaVersion: ARTICLE_SCHEMA_VERSION,
         content,
         attributes: {},
-        sourceRefs: [],
+        sourceRefs: safeSrcRefs,
         evidenceRefs: safeEvRefs,
         provenance: {
           createdBy: params.userId,
@@ -723,12 +747,13 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
           aiGenerated: true,
           aiTaskCode: "article_draft",
           aiModelHint: draftStage.modelUsed,
+          sourceRefs: safeSrcRefs,
           evidenceRefs: safeEvRefs,
         },
       };
     });
 
-  // Ensure accepted internal links appear in at least one paragraph mark if the LLM omitted them
+  // Insert accepted internal links into their RELEVANT section paragraph (not arbitrarily paragraph 0)
   if ((params.internalLinks ?? []).length > 0) {
     const existingHrefs = new Set<string>();
     for (const blk of blocks) {
@@ -737,17 +762,50 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         if (m?.href) existingHrefs.add(m.href);
       }
     }
-    const missingLinks = (params.internalLinks ?? []).filter((l) => !existingHrefs.has(l.targetUrl)).slice(0, 3);
-    if (missingLinks.length > 0) {
-      const targetPara = blocks.find((b) => b.type === "paragraph");
+
+    for (const link of (params.internalLinks ?? []).slice(0, 5)) {
+      if (existingHrefs.has(link.targetUrl)) continue;
+
+      // Find heading matching link.placementSection, then select the first paragraph inside that section
+      const targetSectionLower = (link.placementSection || "").toLowerCase().trim();
+      let targetPara: ArticleBlock | undefined;
+      if (targetSectionLower) {
+        const headingIdx = blocks.findIndex(
+          (b) => b.type === "heading" && String(b.content.text || "").toLowerCase().includes(targetSectionLower.slice(0, 24))
+        );
+        if (headingIdx >= 0) {
+          for (let j = headingIdx + 1; j < blocks.length; j++) {
+            if (blocks[j].type === "heading") break;
+            if (blocks[j].type === "paragraph") {
+              targetPara = blocks[j];
+              break;
+            }
+          }
+        }
+      }
+      // Fallback: pick paragraph with highest lexical overlap with anchorText
+      if (!targetPara) {
+        const anchorTokens = link.anchorText.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 4);
+        let bestScore = -1;
+        for (const blk of blocks) {
+          if (blk.type !== "paragraph") continue;
+          const pText = String(blk.content.text || "").toLowerCase();
+          const score = anchorTokens.filter((t) => pText.includes(t)).length;
+          if (score > bestScore) {
+            bestScore = score;
+            targetPara = blk;
+          }
+        }
+      }
       if (targetPara) {
         const existingMarks = Array.isArray(targetPara.content.marks)
           ? (targetPara.content.marks as Array<{ type: "link"; href: string; text: string }>)
           : [];
         targetPara.content.marks = [
           ...existingMarks,
-          ...missingLinks.map((l) => ({ type: "link" as const, href: l.targetUrl, text: l.anchorText })),
+          { type: "link" as const, href: link.targetUrl, text: link.anchorText },
         ];
+        existingHrefs.add(link.targetUrl);
       }
     }
   }
@@ -772,7 +830,15 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
       secondaryKeywords: params.secondaryKeywords,
     },
     geo: {},
-    sources: [],
+    sources: (params.retrievedSources ?? []).map((s) => ({
+      id: s.id,
+      type: (s.type === "evidence_claim" || s.type === "external" ? s.type : "knowledge_source") as
+        | "evidence_claim"
+        | "knowledge_source"
+        | "external",
+      label: s.title,
+      url: s.url,
+    })),
     relationships: [],
     provenance: {
       createdBy: params.userId,
