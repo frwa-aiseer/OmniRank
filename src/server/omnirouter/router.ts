@@ -745,10 +745,14 @@ export class OmniRouter {
 // Singleton factory (cached per process)
 // ---------------------------------------------------------------------------
 let _router: OmniRouter | null = null;
+let _routerClientRef: SupabaseClient | null = null;
 
 export function getOmniRouter(serviceClient: SupabaseClient): OmniRouter {
-  if (!_router) {
+  const currentUrl = (serviceClient as unknown as { supabaseUrl?: string })?.supabaseUrl;
+  const cachedUrl = (_routerClientRef as unknown as { supabaseUrl?: string } | null)?.supabaseUrl;
+  if (!_router || (currentUrl && cachedUrl && currentUrl !== cachedUrl)) {
     _router = new OmniRouter(serviceClient);
+    _routerClientRef = serviceClient;
   }
   return _router;
 }

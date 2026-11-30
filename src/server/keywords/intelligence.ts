@@ -164,6 +164,75 @@ export async function analyzeCompetitorUrls(
   };
 }
 
+export interface DiscoveredWebKeyword {
+  keyword: string;
+  provenance: string;
+}
+
+/**
+ * Free-first permitted topic-based public web keyword discovery.
+ * Queries public Wikipedia OpenSearch & DuckDuckGo autocomplete endpoints over HTTPS
+ * (never scraping restricted SERPs and never fabricating volume/CPC/difficulty).
+ */
+export async function discoverTopicWebKeywords(
+  topic: string,
+  timeoutMs = 4000
+): Promise<DiscoveredWebKeyword[]> {
+  const cleanTopic = topic.trim();
+  if (cleanTopic.length < 3) return [];
+
+  const discovered: DiscoveredWebKeyword[] = [];
+  const seen = new Set<string>();
+  const pushItem = (raw: string, provenance: string) => {
+    const normalized = raw
+      .toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (normalized.length < 3 || normalized.length > 85 || seen.has(normalized)) return;
+    seen.add(normalized);
+    discovered.push({ keyword: normalized, provenance });
+  };
+
+  await Promise.allSettled([
+    (async () => {
+      const wikiUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(
+        cleanTopic
+      )}&limit=8&namespace=0&format=json`;
+      const res = await fetch(wikiUrl, {
+        headers: { Accept: "application/json", "User-Agent": "OmniRankKeywordDiscovery/3.2" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as unknown[];
+      const titles = Array.isArray(json?.[1]) ? (json[1] as unknown[]) : [];
+      for (const t of titles) {
+        if (typeof t === "string") pushItem(t, "web_topic_discovery:wikipedia_opensearch");
+      }
+    })(),
+    (async () => {
+      const ddgUrl = `https://duckduckgo.com/ac/?q=${encodeURIComponent(cleanTopic)}&type=list`;
+      const res = await fetch(ddgUrl, {
+        headers: { Accept: "application/json", "User-Agent": "OmniRankKeywordDiscovery/3.2" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as unknown;
+      if (Array.isArray(json)) {
+        const list = Array.isArray(json[1]) ? (json[1] as unknown[]) : json;
+        for (const entry of list) {
+          if (typeof entry === "string") pushItem(entry, "web_topic_discovery:ddg_autocomplete");
+          else if (entry && typeof entry === "object" && typeof (entry as { phrase?: string }).phrase === "string") {
+            pushItem((entry as { phrase: string }).phrase, "web_topic_discovery:ddg_autocomplete");
+          }
+        }
+      }
+    })(),
+  ]);
+
+  return discovered.slice(0, 12);
+}
+
 export interface GenerateKeywordIntelligenceInput {
   topic: string;
   seedKeywords?: string[];
@@ -171,6 +240,8 @@ export interface GenerateKeywordIntelligenceInput {
   websitePageTitles: string[];
   evidenceTexts: string[];
   referenceTexts?: string[];
+  referenceDocuments?: Array<{ id: string; title: string; text: string }>;
+  webDiscoveredKeywords?: DiscoveredWebKeyword[];
   competitorSnapshots?: ExtractedPageSnapshot[];
   gscRows?: Array<{
     query: string;
@@ -201,7 +272,12 @@ export function buildKeywordIntelligenceSet(input: GenerateKeywordIntelligenceIn
     addCandidate(seed, "user_seed");
   }
 
-  // 2. Question variants grounded in the topic
+  // 2. Permitted public web topic discovery signals
+  for (const webKw of input.webDiscoveredKeywords ?? []) {
+    addCandidate(webKw.keyword, webKw.provenance || "web_topic_discovery");
+  }
+
+  // 3. Question variants grounded in the topic
   const coreTopic = input.topic.trim().toLowerCase();
   if (coreTopic.length >= 4 && coreTopic.length <= 60) {
     addCandidate(`how to ${coreTopic}`, "topic_question_pattern");
@@ -209,7 +285,12 @@ export function buildKeywordIntelligenceSet(input: GenerateKeywordIntelligenceIn
     addCandidate(`${coreTopic} best practices`, "topic_long_tail_pattern");
   }
 
-  // 3. Extract from reference texts & competitor headings
+  // 4. Extract from reference documents (with exact document ID provenance), reference texts & competitor headings
+  for (const doc of input.referenceDocuments ?? []) {
+    for (const ng of extractNgrams(`${doc.title} ${doc.text}`, 2, 3).slice(0, 15)) {
+      addCandidate(ng, `reference_document:${doc.id}`);
+    }
+  }
   for (const ref of input.referenceTexts ?? []) {
     for (const ng of extractNgrams(ref, 2, 3).slice(0, 20)) {
       addCandidate(ng, "reference_document");

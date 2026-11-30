@@ -479,11 +479,78 @@ growthRouter.post("/:brandId/properties", async (req: Request, res: Response) =>
     if (access.isDemo) return void res.json({ updated: true });
 
     const adminDb = getAdminSupabaseClient();
+    const { data: conn, error: connErr } = await adminDb
+      .from("google_oauth_connections")
+      .select("*")
+      .eq("brand_id", brandId)
+      .maybeSingle();
+    if (connErr || !conn || conn.status !== "connected" || !conn.credential_ref) {
+      return void res.status(400).json({ error: "Active Google OAuth connection is required before selecting properties." });
+    }
+
+    const cleanGsc = gscSiteUrl?.trim() || null;
+    const cleanGa4 = ga4PropertyId?.trim()?.replace(/^properties\//, "") || null;
+
+    // Validate submitted GSC site & GA4 property against the authenticated Google account's actual authorized properties!
+    if (cleanGsc || cleanGa4) {
+      const accessToken = await refreshGoogleAccessToken(brandId, conn.credential_ref);
+      const [sitesRes, gaRes] = await Promise.all([
+        cleanGsc
+          ? fetch("https://www.googleapis.com/webmasters/v3/sites", {
+              headers: { Authorization: `Bearer ${accessToken}` },
+            })
+          : Promise.resolve(null),
+        cleanGa4
+          ? fetch("https://analyticsadmin.googleapis.com/v1beta/accountSummaries", {
+              headers: { Authorization: `Bearer ${accessToken}` },
+            })
+          : Promise.resolve(null),
+      ]);
+
+      if (cleanGsc) {
+        if (!sitesRes || !sitesRes.ok) {
+          return void res.status(502).json({ error: `Failed to verify authorized GSC sites (HTTP ${sitesRes?.status ?? 0})` });
+        }
+        const sitesJson = (await sitesRes.json()) as {
+          siteEntry?: Array<{ siteUrl: string; permissionLevel: string }>;
+        };
+        const authorizedSites = new Set(
+          (sitesJson.siteEntry ?? [])
+            .filter((s) => s.permissionLevel && s.permissionLevel !== "siteUnverifiedUser")
+            .map((s) => s.siteUrl)
+        );
+        if (!authorizedSites.has(cleanGsc)) {
+          return void res.status(403).json({
+            error: `Forbidden: GSC site '${cleanGsc}' is not authorized on the connected Google account.`,
+          });
+        }
+      }
+
+      if (cleanGa4) {
+        if (!gaRes || !gaRes.ok) {
+          return void res.status(502).json({ error: `Failed to verify authorized GA4 properties (HTTP ${gaRes?.status ?? 0})` });
+        }
+        const gaJson = (await gaRes.json()) as {
+          accountSummaries?: Array<{ propertySummaries?: Array<{ property: string }> }>;
+        };
+        const authorizedGa4Ids = new Set(
+          (gaJson.accountSummaries ?? []).flatMap((a) =>
+            (a.propertySummaries ?? []).map((p) => p.property.replace(/^properties\//, ""))
+          )
+        );
+        if (!authorizedGa4Ids.has(cleanGa4)) {
+          return void res.status(403).json({
+            error: `Forbidden: GA4 property '${cleanGa4}' is not authorized on the connected Google account.`,
+          });
+        }
+      }
+    }
+
     const { data, error } = await adminDb
       .from("google_oauth_connections")
       .update({
-        gsc_site_url: gscSiteUrl?.trim() || null,
-        ga4_property_id: ga4PropertyId?.trim() || null,
+        gsc_site_url: cleanGsc,
+        ga4_property_id: cleanGa4,
         updated_at: new Date().toISOString(),
       })
       .eq("brand_id", brandId)

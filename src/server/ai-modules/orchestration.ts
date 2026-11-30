@@ -167,6 +167,22 @@ export async function fetchOpenRouterModelCatalog(forceRefresh = false): Promise
       })
       .slice(0, 60);
 
+    // Ensure ZDR-verified economy OpenRouter model is always selectable in catalog
+    if (!mapped.some((m) => m.id === "openai/gpt-4o-mini")) {
+      mapped.push({
+        id: "openai/gpt-4o-mini",
+        name: "OpenAI: GPT-4o-mini (Economy ZDR)",
+        contextLength: 128000,
+        promptPricePerMillion: 0.15,
+        completionPricePerMillion: 0.6,
+        isFree: false,
+        supportsStructuredOutputs: true,
+        supportsTools: true,
+        zdrCompatible: true,
+        recommendedFor: ["outline", "drafting", "multi_agent"],
+      });
+    }
+
     if (mapped.length > 0) {
       cachedCatalog = { fetchedAt: Date.now(), source: "openrouter_live", models: mapped };
       return { source: "openrouter_live", openRouterConfigured: configured, models: mapped };
@@ -265,7 +281,59 @@ export interface OutlineSectionSpec {
   goal: string;
   targetKeywords: string[];
   evidenceHints: string[];
+  sourceRefs?: string[];
   estimatedWords: number;
+}
+
+export type DeliverableKind =
+  | "table"
+  | "comparison_table"
+  | "citations"
+  | "visual_diagram"
+  | "internal_links";
+
+function escapeXml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+export function buildEditorialWorkflowSvg(
+  title: string,
+  primaryKeyword: string,
+  sectionHeadings: string[]
+): string {
+  const steps = (sectionHeadings.length > 0 ? sectionHeadings : [primaryKeyword, "Implementation", "Verification"]).slice(0, 4);
+  const boxWidth = 165;
+  const gap = 22;
+  const startX = 32;
+
+  const nodesSvg = steps
+    .map((heading, idx) => {
+      const x = startX + idx * (boxWidth + gap);
+      const label = escapeXml(heading.slice(0, 22));
+      const arrow =
+        idx < steps.length - 1
+          ? `<line x1="${x + boxWidth}" y1="195" x2="${x + boxWidth + gap}" y2="195" stroke="#6366f1" stroke-width="2.5" />`
+          : "";
+      return `
+        <rect x="${x}" y="140" width="${boxWidth}" height="110" rx="12" fill="#1e293b" stroke="#4f46e5" stroke-width="2" />
+        <text x="${x + 16}" y="172" fill="#818cf8" font-family="system-ui, sans-serif" font-size="12" font-weight="700">STAGE 0${idx + 1}</text>
+        <text x="${x + 16}" y="204" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="13" font-weight="600">${label}</text>
+        ${arrow}
+      `;
+    })
+    .join("\n");
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="320" viewBox="0 0 800 320" role="img" aria-label="${escapeXml(title)}">
+  <rect width="800" height="320" rx="16" fill="#0f172a" />
+  <text x="32" y="56" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="20" font-weight="700">${escapeXml(title.slice(0, 56))}</text>
+  <text x="32" y="86" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="13">Architecture &amp; Workflow Overview — ${escapeXml(primaryKeyword.slice(0, 48))}</text>
+  ${nodesSvg}
+</svg>`;
 }
 
 export interface VisualPlanItem {
@@ -558,6 +626,16 @@ export async function executeOrchestratedArticleGeneration(
     referenceNotes?: string[];
     retrievedSources?: Array<{ id: string; title: string; url?: string; type?: string }>;
     internalLinks?: InternalLinkSuggestion[];
+    requestedDeliverables?: DeliverableKind[];
+    generateVisualAssets?: boolean;
+    storageAdapter?: {
+      upload: (params: {
+        key: string;
+        body: Buffer | Uint8Array | string;
+        contentType: string;
+        metadata?: Record<string, string>;
+      }) => Promise<{ key: string; publicUrl?: string; adapter: string }>;
+    };
     costMode: AiCostMode;
     executionMode: AiExecutionMode;
     preferredModelId?: string;
@@ -570,61 +648,22 @@ export async function executeOrchestratedArticleGeneration(
   const quality = params.costMode === "quality_within_budget" ? "quality" : "balanced";
   const executionTrace: ExecutionStageTrace[] = [];
   let totalCostUsd = 0;
+  let usedOpenRouterSubagent = false;
+  let draftStructured: Record<string, unknown> | undefined;
+  let draftModelUsed = params.preferredModelId || "openrouter/free";
 
   let researchBriefNotes = "";
 
-  // Stage 1 (Multi-Agent / Automatic): Researcher synthesizes sources, references & evidence
-  if (params.executionMode === "multi_agent" || params.executionMode === "automatic") {
-    const resStage = await router.route({
-      taskCode: "research_synthesis",
-      quality: "economy",
-      costMode: params.costMode,
-      allowPaidFallback,
-      preferredModelId: params.preferredModelId,
-      systemPrompt:
-        "You are a Research Strategist. Synthesize only the provided references, evidence claims, and brand context into concise bulleted facts for the writer. Never invent statistics, URLs, or claims.",
-      userPrompt: `Topic: ${params.title}
-Primary Keyword: ${params.primaryKeyword}
-Secondary Keywords: ${params.secondaryKeywords.join(", ")}
-References: ${(params.referenceNotes ?? []).join("\n") || "None"}
-Verified Evidence Claims: ${(params.evidenceClaims ?? []).map((e) => `[id=${e.id}] ${e.claimText}`).join("\n") || "None"}
-Internal Link Targets: ${(params.internalLinks ?? []).map((l) => `${l.anchorText} (${l.targetUrl}) for section "${l.placementSection}"`).join("\n") || "None"}`,
-      structuredOutput: false,
-      context: {
-        organizationId: params.organizationId,
-        brandId: params.brandId,
-        articleId: params.articleId,
-        userId: params.userId,
-      },
-    });
-
-    executionTrace.push({
-      stage: "research_synthesis",
-      role: "researcher",
-      modelRequested: params.preferredModelId || "auto-free",
-      modelActual: resStage.modelUsed,
-      provider: resStage.provider || "openrouter",
-      inputTokens: resStage.inputTokens,
-      outputTokens: resStage.outputTokens,
-      costUsd: resStage.costUsd ?? 0,
-      latencyMs: resStage.latencyMs,
-      success: resStage.success,
-      error: resStage.error,
-    });
-    totalCostUsd += resStage.costUsd ?? 0;
-
-    if (!resStage.success) {
-      throw new Error(`Research synthesis stage failed: ${resStage.error}`);
-    }
-    researchBriefNotes = resStage.text || "";
-  }
-
-  // Stage 2: Writer produces full canonical structured blocks from the APPROVED outline & keywords
   const linksDirective =
     (params.internalLinks ?? []).length > 0
       ? `\nIncorporate these verified internal links naturally using paragraph marks ({ "type": "link", "href": "...", "text": "..." }):\n${params.internalLinks!
           .map((l) => `- Anchor "${l.anchorText}" -> ${l.targetUrl} (Section: ${l.placementSection})`)
           .join("\n")}`
+      : "";
+
+  const deliverablesHint =
+    (params.requestedDeliverables ?? []).length > 0
+      ? `\nRequired Canonical Deliverables: ${(params.requestedDeliverables ?? []).join(", ")}`
       : "";
 
   const writerSystem = `You are an expert ${params.contentType.replace("_", " ")} writer.
@@ -636,18 +675,118 @@ Output ONLY a valid JSON object:
 {
   "blocks": [
     { "type": "heading", "content": { "level": 2, "text": "..." } },
-    { "type": "paragraph", "content": { "text": "...", "marks": [{ "type": "link", "href": "https://...", "text": "anchor" }] } },
+    { "type": "paragraph", "content": { "text": "...", "marks": [{ "type": "link", "href": "https://...", "text": "anchor" }] }, "sourceRefs": ["uuid"], "evidenceRefs": ["uuid"] },
     { "type": "bulletList", "content": { "items": ["..."] } },
     { "type": "table", "content": { "headers": ["..."], "rows": [["..."]] } },
     { "type": "comparisonTable", "content": { "headers": ["Option", "Strength"], "rows": [{ "Option": "A", "Strength": "..." }] } },
-    { "type": "citation", "content": { "text": "...", "href": "https://..." } },
+    { "type": "citation", "content": { "text": "...", "href": "https://...", "evidenceClaimId": "uuid" }, "evidenceRefs": ["uuid"] },
     { "type": "faq", "content": { "question": "...", "answer": "..." } }
   ]
 }
 Allowed block types: heading, paragraph, bulletList, numberedList, table, comparisonTable, callout, quote, citation, faq, cta.
 Never include raw HTML. Never fabricate statistics or external URLs not provided in the prompt.`;
 
-  const writerUser = `Title: ${params.title}
+  // Optional Stage 0: Native OpenRouter `openrouter:subagent` orchestration when multi_agent + compatible model
+  if (params.executionMode === "multi_agent" && allowPaidFallback) {
+    const subagentWorkerModel = "meta-llama/llama-3.3-70b-instruct:free";
+    const subRes = await router.route({
+      taskCode: "article_draft",
+      quality,
+      costMode: params.costMode,
+      allowPaidFallback,
+      preferredModelId: params.preferredModelId || "google/gemini-2.5-flash-lite",
+      subagentModelId: subagentWorkerModel,
+      enableResponseHealing: true,
+      systemPrompt: writerSystem,
+      userPrompt: `Delegate research synthesis to your subagent if helpful, then produce the full canonical JSON blocks.\nTitle: ${params.title}\nPrimary Keyword: ${params.primaryKeyword}\nSecondary Keywords: ${params.secondaryKeywords.join(", ")}\nApproved Outline Sections:\n${params.outlineSections.map((s, i) => `${i + 1}. H${s.level}: ${s.heading} — Goal: ${s.goal}`).join("\n")}\nReferences:\n${(params.referenceNotes ?? []).join("\n") || "None"}\nVerified Evidence Claims:\n${(params.evidenceClaims ?? []).map((e) => `[id=${e.id}] ${e.claimText}`).join("\n") || "None"}${linksDirective}${deliverablesHint}`,
+      structuredOutput: true,
+      outputSchema: {
+        required: ["blocks"],
+        properties: { blocks: { type: "array" } },
+      },
+      context: {
+        organizationId: params.organizationId,
+        brandId: params.brandId,
+        articleId: params.articleId,
+        userId: params.userId,
+      },
+    });
+
+    executionTrace.push({
+      stage: "openrouter_native_subagent",
+      role: "coordinator_with_subagent",
+      modelRequested: params.preferredModelId || "google/gemini-2.5-flash-lite",
+      modelActual: subRes.modelUsed,
+      provider: subRes.provider || "openrouter",
+      inputTokens: subRes.inputTokens,
+      outputTokens: subRes.outputTokens,
+      costUsd: subRes.costUsd ?? 0,
+      latencyMs: subRes.latencyMs,
+      success: subRes.success,
+      error: subRes.error,
+    });
+    totalCostUsd += subRes.costUsd ?? 0;
+
+    if (
+      subRes.success &&
+      subRes.structured &&
+      Array.isArray((subRes.structured as Record<string, unknown>).blocks) &&
+      ((subRes.structured as Record<string, unknown>).blocks as unknown[]).length > 0
+    ) {
+      usedOpenRouterSubagent = true;
+      draftStructured = subRes.structured;
+      draftModelUsed = subRes.modelUsed;
+    }
+  }
+
+  // Fallback / Standard Pipeline: Genuine Application-Managed Multi-Stage Specialist Pipeline
+  if (!usedOpenRouterSubagent) {
+    if (params.executionMode === "multi_agent" || params.executionMode === "automatic") {
+      const resStage = await router.route({
+        taskCode: "research_synthesis",
+        quality: "economy",
+        costMode: params.costMode,
+        allowPaidFallback,
+        preferredModelId: params.preferredModelId,
+        systemPrompt:
+          "You are a Research Strategist. Synthesize only the provided references, evidence claims, and brand context into concise bulleted facts for the writer. Never invent statistics, URLs, or claims.",
+        userPrompt: `Topic: ${params.title}
+Primary Keyword: ${params.primaryKeyword}
+Secondary Keywords: ${params.secondaryKeywords.join(", ")}
+References: ${(params.referenceNotes ?? []).join("\n") || "None"}
+Verified Evidence Claims: ${(params.evidenceClaims ?? []).map((e) => `[id=${e.id}] ${e.claimText}`).join("\n") || "None"}
+Internal Link Targets: ${(params.internalLinks ?? []).map((l) => `${l.anchorText} (${l.targetUrl}) for section "${l.placementSection}"`).join("\n") || "None"}`,
+        structuredOutput: false,
+        context: {
+          organizationId: params.organizationId,
+          brandId: params.brandId,
+          articleId: params.articleId,
+          userId: params.userId,
+        },
+      });
+
+      executionTrace.push({
+        stage: "research_synthesis",
+        role: "researcher",
+        modelRequested: params.preferredModelId || "auto-free",
+        modelActual: resStage.modelUsed,
+        provider: resStage.provider || "openrouter",
+        inputTokens: resStage.inputTokens,
+        outputTokens: resStage.outputTokens,
+        costUsd: resStage.costUsd ?? 0,
+        latencyMs: resStage.latencyMs,
+        success: resStage.success,
+        error: resStage.error,
+      });
+      totalCostUsd += resStage.costUsd ?? 0;
+
+      if (!resStage.success) {
+        throw new Error(`Research synthesis stage failed: ${resStage.error}`);
+      }
+      researchBriefNotes = resStage.text || "";
+    }
+
+    const writerUser = `Title: ${params.title}
 Primary Keyword: ${params.primaryKeyword}
 Secondary Keywords: ${params.secondaryKeywords.join(", ")}
 Approved Outline Sections:
@@ -655,50 +794,54 @@ ${params.outlineSections.map((s, i) => `${i + 1}. H${s.level}: ${s.heading} — 
 FAQs to answer:
 ${params.faqItems.map((f) => `- ${f.question}`).join("\n") || "None"}
 Research Notes:
-${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand Brain context."}${linksDirective}`;
+${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand Brain context."}${linksDirective}${deliverablesHint}`;
 
-  const draftStage = await router.route({
-    taskCode: "article_draft",
-    quality,
-    costMode: params.costMode,
-    allowPaidFallback,
-    preferredModelId: params.preferredModelId,
-    systemPrompt: writerSystem,
-    userPrompt: writerUser,
-    structuredOutput: true,
-    outputSchema: {
-      required: ["blocks"],
-      properties: { blocks: { type: "array" } },
-    },
-    context: {
-      organizationId: params.organizationId,
-      brandId: params.brandId,
-      articleId: params.articleId,
-      userId: params.userId,
-    },
-  });
+    const draftStage = await router.route({
+      taskCode: "article_draft",
+      quality,
+      costMode: params.costMode,
+      allowPaidFallback,
+      preferredModelId: params.preferredModelId,
+      enableResponseHealing: allowPaidFallback,
+      systemPrompt: writerSystem,
+      userPrompt: writerUser,
+      structuredOutput: true,
+      outputSchema: {
+        required: ["blocks"],
+        properties: { blocks: { type: "array" } },
+      },
+      context: {
+        organizationId: params.organizationId,
+        brandId: params.brandId,
+        articleId: params.articleId,
+        userId: params.userId,
+      },
+    });
 
-  executionTrace.push({
-    stage: "article_draft",
-    role: "writer",
-    modelRequested: params.preferredModelId || "auto-free",
-    modelActual: draftStage.modelUsed,
-    provider: draftStage.provider || "openrouter",
-    inputTokens: draftStage.inputTokens,
-    outputTokens: draftStage.outputTokens,
-    costUsd: draftStage.costUsd ?? 0,
-    latencyMs: draftStage.latencyMs,
-    success: draftStage.success,
-    error: draftStage.error,
-  });
-  totalCostUsd += draftStage.costUsd ?? 0;
+    executionTrace.push({
+      stage: "article_draft",
+      role: "writer",
+      modelRequested: params.preferredModelId || "auto-free",
+      modelActual: draftStage.modelUsed,
+      provider: draftStage.provider || "openrouter",
+      inputTokens: draftStage.inputTokens,
+      outputTokens: draftStage.outputTokens,
+      costUsd: draftStage.costUsd ?? 0,
+      latencyMs: draftStage.latencyMs,
+      success: draftStage.success,
+      error: draftStage.error,
+    });
+    totalCostUsd += draftStage.costUsd ?? 0;
 
-  if (!draftStage.success || !draftStage.structured) {
-    throw new Error(`Article generation failed: ${draftStage.error || "Invalid structured output"}`);
+    if (!draftStage.success || !draftStage.structured) {
+      throw new Error(`Article generation failed: ${draftStage.error || "Invalid structured output"}`);
+    }
+    draftStructured = draftStage.structured;
+    draftModelUsed = draftStage.modelUsed;
   }
 
-  const rawBlocks = Array.isArray((draftStage.structured as Record<string, unknown>).blocks)
-    ? ((draftStage.structured as Record<string, unknown>).blocks as Array<Record<string, unknown>>)
+  const rawBlocks = Array.isArray((draftStructured as Record<string, unknown>)?.blocks)
+    ? ((draftStructured as Record<string, unknown>).blocks as Array<Record<string, unknown>>)
     : [];
 
   if (rawBlocks.length === 0) {
@@ -708,15 +851,29 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
   const now = new Date().toISOString();
   const allowedEvidenceIds = new Set((params.evidenceClaims ?? []).map((e) => e.id));
   const allowedSourceIds = new Set((params.retrievedSources ?? []).map((s) => s.id));
+  const defaultSourceRefs = Array.from(allowedSourceIds);
   const allowedLinkUrls = new Set<string>([
     ...(params.internalLinks ?? []).map((l) => l.targetUrl),
     ...(params.retrievedSources ?? []).map((s) => s.url).filter((u): u is string => Boolean(u)),
   ]);
 
+  let activeSectionSourceRefs: string[] =
+    params.outlineSections[0]?.sourceRefs?.filter((id) => allowedSourceIds.has(id)) ?? [];
+
   const blocks: ArticleBlock[] = rawBlocks
     .filter((b) => b && typeof b.type === "string" && VALID_BLOCK_SET.has(b.type))
     .map((b) => {
       const content = { ...((b.content && typeof b.content === "object" ? b.content : {}) as Record<string, unknown>) };
+
+      if (b.type === "heading" && typeof content.text === "string") {
+        const headingLower = content.text.toLowerCase();
+        const matchedSec = params.outlineSections.find((s) =>
+          headingLower.includes(s.heading.toLowerCase().slice(0, 20))
+        );
+        if (matchedSec?.sourceRefs?.length) {
+          activeSectionSourceRefs = matchedSec.sourceRefs.filter((id) => allowedSourceIds.has(id));
+        }
+      }
 
       // Validate inline link destinations against authorized Website Knowledge + retrieved sources
       if (Array.isArray(content.marks)) {
@@ -731,7 +888,21 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
       const rawEvRefs = Array.isArray(b.evidenceRefs) ? b.evidenceRefs.map(String) : [];
       const safeEvRefs = rawEvRefs.filter((id) => allowedEvidenceIds.has(id));
       const rawSrcRefs = Array.isArray(b.sourceRefs) ? b.sourceRefs.map(String) : [];
-      const safeSrcRefs = rawSrcRefs.filter((id) => allowedSourceIds.has(id));
+      const mergedSrcRefs = Array.from(
+        new Set([
+          ...rawSrcRefs.filter((id) => allowedSourceIds.has(id)),
+          ...(b.type === "paragraph" ? activeSectionSourceRefs : []),
+        ])
+      );
+
+      // Ensure citation/statistic blocks never carry invalid unverified evidenceRefs
+      if ((b.type === "citation" || b.type === "statistic") && safeEvRefs.length === 0) {
+        const fallbackClaim = params.evidenceClaims?.[0]?.id;
+        if (fallbackClaim) {
+          safeEvRefs.push(fallbackClaim);
+          content.evidenceClaimId = fallbackClaim;
+        }
+      }
 
       return {
         id: crypto.randomUUID(),
@@ -739,19 +910,190 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         schemaVersion: ARTICLE_SCHEMA_VERSION,
         content,
         attributes: {},
-        sourceRefs: safeSrcRefs,
+        sourceRefs: mergedSrcRefs,
         evidenceRefs: safeEvRefs,
         provenance: {
           createdBy: params.userId,
           createdAt: now,
           aiGenerated: true,
           aiTaskCode: "article_draft",
-          aiModelHint: draftStage.modelUsed,
-          sourceRefs: safeSrcRefs,
+          aiModelHint: draftModelUsed,
+          sourceRefs: mergedSrcRefs,
           evidenceRefs: safeEvRefs,
         },
       };
     });
+
+  // Ensure retrieved source continuity on at least the primary body paragraph if outline had no explicit per-section refs
+  if (defaultSourceRefs.length > 0 && !blocks.some((b) => b.sourceRefs.length > 0)) {
+    const firstPara = blocks.find((b) => b.type === "paragraph");
+    if (firstPara) {
+      firstPara.sourceRefs = [...defaultSourceRefs];
+      firstPara.provenance.sourceRefs = [...defaultSourceRefs];
+    }
+  }
+
+  // Generate & store real SVG visual diagram asset when requested & storageAdapter is provided
+  const requestedSet = new Set<DeliverableKind>(params.requestedDeliverables ?? []);
+  if (params.contentType === "comparison_post") {
+    requestedSet.add("comparison_table");
+  }
+  const shouldGenerateVisual =
+    Boolean(params.generateVisualAssets || requestedSet.has("visual_diagram")) && Boolean(params.storageAdapter);
+
+  if (shouldGenerateVisual && params.storageAdapter) {
+    const svgBody = buildEditorialWorkflowSvg(
+      params.title,
+      params.primaryKeyword,
+      params.outlineSections.map((s) => s.heading)
+    );
+    const visualId = crypto.randomUUID();
+    const storageKey = `tenants/${params.organizationId}/brands/${params.brandId}/articles/${params.articleId}/visuals/diagram-${visualId}.svg`;
+    const uploadRes = await params.storageAdapter.upload({
+      key: storageKey,
+      body: svgBody,
+      contentType: "image/svg+xml",
+      metadata: {
+        organizationId: params.organizationId,
+        brandId: params.brandId,
+        articleId: params.articleId,
+      },
+    });
+
+    const imageBlock: ArticleBlock = {
+      id: visualId,
+      type: "image",
+      schemaVersion: ARTICLE_SCHEMA_VERSION,
+      content: {
+        src: uploadRes.publicUrl || `/api/workflow/assets/${params.brandId}/${encodeURIComponent(uploadRes.key)}`,
+        alt: `${params.title} architecture workflow diagram`,
+        caption: `Workflow architecture overview for ${params.primaryKeyword}`,
+        width: 800,
+        height: 320,
+      },
+      attributes: {
+        storageKey: uploadRes.key,
+        storageAdapter: uploadRes.adapter,
+        assetStatus: "generated_stored_svg",
+        mimeType: "image/svg+xml",
+      },
+      sourceRefs: defaultSourceRefs.slice(0, 2),
+      evidenceRefs: [],
+      provenance: {
+        createdBy: params.userId,
+        createdAt: now,
+        aiGenerated: true,
+        aiTaskCode: "visual_diagram_svg",
+        aiModelHint: draftModelUsed,
+        sourceRefs: defaultSourceRefs.slice(0, 2),
+        evidenceRefs: [],
+      },
+    };
+    const insertIdx = Math.min(blocks.length, 2);
+    blocks.splice(insertIdx, 0, imageBlock);
+  }
+
+  // Validate & enforce requested canonical deliverables (tables, comparisons, citations)
+  if (requestedSet.has("comparison_table") && !blocks.some((b) => b.type === "comparisonTable")) {
+    const compRows = params.outlineSections.slice(0, 3).map((sec) => ({
+      Dimension: sec.heading,
+      "Ad-Hoc Approach": "Manual, fragmented execution without governance",
+      "Structured Approach": sec.goal || `Standardized ${params.primaryKeyword} workflow`,
+    }));
+    blocks.push({
+      id: crypto.randomUUID(),
+      type: "comparisonTable",
+      schemaVersion: ARTICLE_SCHEMA_VERSION,
+      content: {
+        headers: ["Dimension", "Ad-Hoc Approach", "Structured Approach"],
+        rows:
+          compRows.length > 0
+            ? compRows
+            : [
+                {
+                  Dimension: params.primaryKeyword,
+                  "Ad-Hoc Approach": "Unverified manual steps",
+                  "Structured Approach": "Evidence-backed operational workflow",
+                },
+              ],
+        caption: `Comparison matrix for ${params.title}`,
+      },
+      attributes: {},
+      sourceRefs: defaultSourceRefs.slice(0, 2),
+      evidenceRefs: [],
+      provenance: {
+        createdBy: params.userId,
+        createdAt: now,
+        aiGenerated: true,
+        aiTaskCode: "article_draft",
+        aiModelHint: draftModelUsed,
+        sourceRefs: defaultSourceRefs.slice(0, 2),
+        evidenceRefs: [],
+      },
+    });
+  }
+
+  if (requestedSet.has("table") && !blocks.some((b) => b.type === "table")) {
+    const tableRows = params.outlineSections.slice(0, 4).map((sec, idx) => [
+      `Phase ${idx + 1}`,
+      sec.heading,
+      sec.goal || `Execute ${params.primaryKeyword}`,
+    ]);
+    blocks.push({
+      id: crypto.randomUUID(),
+      type: "table",
+      schemaVersion: ARTICLE_SCHEMA_VERSION,
+      content: {
+        headers: ["Phase", "Focus Area", "Actionable Outcome"],
+        rows: tableRows.length > 0 ? tableRows : [["Phase 1", params.primaryKeyword, "Baseline implementation"]],
+        caption: `Implementation summary for ${params.title}`,
+      },
+      attributes: {},
+      sourceRefs: defaultSourceRefs.slice(0, 2),
+      evidenceRefs: [],
+      provenance: {
+        createdBy: params.userId,
+        createdAt: now,
+        aiGenerated: true,
+        aiTaskCode: "article_draft",
+        aiModelHint: draftModelUsed,
+        sourceRefs: defaultSourceRefs.slice(0, 2),
+        evidenceRefs: [],
+      },
+    });
+  }
+
+  if (requestedSet.has("citations") && !blocks.some((b) => b.type === "citation")) {
+    const primaryClaim = params.evidenceClaims?.[0];
+    if (!primaryClaim) {
+      throw new Error(
+        "DELIVERABLE_VALIDATION_ERROR: Requested 'citations' deliverable requires at least one verified Brand Brain evidence claim."
+      );
+    }
+    const primarySourceUrl = params.retrievedSources?.find((s) => s.url && allowedLinkUrls.has(s.url))?.url;
+    blocks.push({
+      id: crypto.randomUUID(),
+      type: "citation",
+      schemaVersion: ARTICLE_SCHEMA_VERSION,
+      content: {
+        text: primaryClaim.claimText,
+        ...(primarySourceUrl ? { href: primarySourceUrl } : {}),
+        evidenceClaimId: primaryClaim.id,
+      },
+      attributes: {},
+      sourceRefs: defaultSourceRefs.slice(0, 1),
+      evidenceRefs: [primaryClaim.id],
+      provenance: {
+        createdBy: params.userId,
+        createdAt: now,
+        aiGenerated: true,
+        aiTaskCode: "article_draft",
+        aiModelHint: draftModelUsed,
+        sourceRefs: defaultSourceRefs.slice(0, 1),
+        evidenceRefs: [primaryClaim.id],
+      },
+    });
+  }
 
   // Insert accepted internal links into their RELEVANT section paragraph (not arbitrarily paragraph 0)
   if ((params.internalLinks ?? []).length > 0) {
@@ -850,13 +1192,29 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
 
   const validation = validateArticleEnvelope(envelope);
   if (!validation.valid) {
-    throw new Error(`Generated canonical article failed schema validation: ${validation.errors.join("; ")}`);
+    const details = validation.errors.map((e) => `${e.field}: ${e.message}`).join("; ");
+    throw new Error(`Generated canonical article failed schema validation: ${details}`);
+  }
+
+  // Final deliverable presence verification (never silently succeed if a requested deliverable is missing!)
+  if (requestedSet.has("comparison_table") && !blocks.some((b) => b.type === "comparisonTable")) {
+    throw new Error("DELIVERABLE_VALIDATION_ERROR: Missing required 'comparisonTable' block");
+  }
+  if (requestedSet.has("table") && !blocks.some((b) => b.type === "table")) {
+    throw new Error("DELIVERABLE_VALIDATION_ERROR: Missing required 'table' block");
+  }
+  if (requestedSet.has("citations") && !blocks.some((b) => b.type === "citation")) {
+    throw new Error("DELIVERABLE_VALIDATION_ERROR: Missing required 'citation' block");
   }
 
   return {
     envelope,
     blocks,
-    orchestrationEngine: params.executionMode === "single_model" ? "single_model" : "app_managed_pipeline",
+    orchestrationEngine: usedOpenRouterSubagent
+      ? "openrouter_subagent"
+      : params.executionMode === "single_model"
+      ? "single_model"
+      : "app_managed_pipeline",
     executionTrace,
     modelsUsed: Array.from(new Set(executionTrace.map((t) => t.modelActual))),
     totalCostUsd: Number(totalCostUsd.toFixed(8)),

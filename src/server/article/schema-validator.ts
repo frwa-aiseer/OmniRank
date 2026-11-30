@@ -192,11 +192,9 @@ function scanObjectForUnsafe(
     if (containsUnsafeHtml(obj)) {
       errors.push({ blockId, field, message: `Unsafe HTML/JS detected in ${field}` });
     }
-    if (!isSafeUri(obj) && (obj.includes(":") || obj.startsWith("javascript"))) {
-      // Only flag if it looks like a URI attempt (has scheme-like chars)
-      if (!isSafeUri(obj)) {
-        errors.push({ blockId, field, message: `Unsafe URI scheme detected in ${field}` });
-      }
+    // Only flag non-URI prose strings if they start with an explicit dangerous URI scheme (not ordinary English colons like "Step 1: Overview")
+    if (/^\s*(javascript|vbscript|data|file):/i.test(obj)) {
+      errors.push({ blockId, field, message: `Unsafe URI scheme detected in ${field}` });
     }
     return;
   }

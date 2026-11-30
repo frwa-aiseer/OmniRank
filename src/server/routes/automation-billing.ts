@@ -104,6 +104,18 @@ export async function executeWorkflowWorkerBatch(
     if (claimErr || !run || !run.id) break;
 
     const stepStart = new Date().toISOString();
+    const leaseToken = (run as Record<string, unknown>).lease_token as string | undefined;
+    const heartbeatTimer = leaseToken
+      ? setInterval(async () => {
+          try {
+            await adminDb.rpc("heartbeat_workflow_run", { p_run_id: run.id, p_lease_token: leaseToken });
+          } catch {
+            // ignore transient heartbeat network error
+          }
+        }, 30_000)
+      : null;
+    heartbeatTimer?.unref?.();
+
     const { data: stepRow, error: stepInsErr } = await adminDb
       .from("workflow_steps")
       .insert({
@@ -119,6 +131,7 @@ export async function executeWorkflowWorkerBatch(
       .select("id")
       .single();
     if (stepInsErr) {
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
       throw new Error(`Failed to persist workflow step start: ${stepInsErr.message}`);
     }
 
@@ -204,14 +217,25 @@ export async function executeWorkflowWorkerBatch(
         }
         summary = { discovered: disc.candidates.length, persisted: persistedCount, feedErrors: disc.errors.length };
       } else if (run.workflow_type === "scheduled_publish_dispatch") {
-        // Query due scheduled jobs and ACTUALLY dispatch each through PublishingService!
-        const { data: dueJobs, error: dueErr } = await adminDb
+        // Query due scheduled jobs and dispatch via narrowly scoped trusted worker publishing operation!
+        const targetJobId =
+          typeof (run.payload as Record<string, unknown>)?.publishingJobId === "string"
+            ? ((run.payload as Record<string, unknown>).publishingJobId as string)
+            : null;
+
+        let dueQuery = adminDb
           .from("publishing_jobs")
           .select("id, article_id, version_id, integration_id, organization_id, brand_id, scheduled_for")
           .eq("brand_id", run.brand_id)
           .eq("action", "schedule")
           .eq("status", "pending")
           .lte("scheduled_for", new Date().toISOString());
+
+        if (targetJobId) {
+          dueQuery = dueQuery.eq("id", targetJobId);
+        }
+
+        const { data: dueJobs, error: dueErr } = await dueQuery;
         if (dueErr) throw new Error(`Failed to query due publishing jobs: ${dueErr.message}`);
 
         const pubService = new PublishingService(adminDb, adminDb);
@@ -220,19 +244,7 @@ export async function executeWorkflowWorkerBatch(
 
         for (const job of dueJobs ?? []) {
           try {
-            await pubService.publishArticle({
-              articleId: job.article_id,
-              versionId: job.version_id,
-              brandId: job.brand_id,
-              organizationId: job.organization_id,
-              integrationId: job.integration_id,
-              status: "publish",
-            });
-            const { error: jobDoneErr } = await adminDb
-              .from("publishing_jobs")
-              .update({ status: "completed", completed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-              .eq("id", job.id);
-            if (jobDoneErr) throw new Error(jobDoneErr.message);
+            await pubService.publishScheduledJobAsWorker(job.id, workerId);
             publishedCount += 1;
           } catch (pubErr: unknown) {
             dispatchErrors.push(`${job.article_id}: ${(pubErr as Error).message}`);
@@ -290,6 +302,23 @@ export async function executeWorkflowWorkerBatch(
       }
 
       const doneAt = new Date().toISOString();
+      if (leaseToken) {
+        const { error: completeErr } = await adminDb.rpc("complete_workflow_run", {
+          p_run_id: run.id,
+          p_lease_token: leaseToken,
+          p_summary: summary,
+        });
+        if (completeErr) {
+          throw new Error(`Failed to complete fenced workflow_run: ${completeErr.message}`);
+        }
+      } else {
+        const { error: runUpdErr } = await adminDb
+          .from("workflow_runs")
+          .update({ status: "succeeded", result_summary: summary, finished_at: doneAt, error_message: null })
+          .eq("id", run.id);
+        if (runUpdErr) throw new Error(`Failed to update workflow_runs: ${runUpdErr.message}`);
+      }
+
       if (stepRow?.id) {
         const { error: stErr } = await adminDb
           .from("workflow_steps")
@@ -297,11 +326,6 @@ export async function executeWorkflowWorkerBatch(
           .eq("id", stepRow.id);
         if (stErr) throw new Error(`Failed to update workflow_steps: ${stErr.message}`);
       }
-      const { error: runUpdErr } = await adminDb
-        .from("workflow_runs")
-        .update({ status: "succeeded", result_summary: summary, finished_at: doneAt, error_message: null })
-        .eq("id", run.id);
-      if (runUpdErr) throw new Error(`Failed to update workflow_runs: ${runUpdErr.message}`);
 
       if (run.triggered_by) {
         await adminDb.from("in_app_notifications").insert({
@@ -329,18 +353,34 @@ export async function executeWorkflowWorkerBatch(
           .eq("id", stepRow.id);
       }
 
-      await adminDb
-        .from("workflow_runs")
-        .update({
-          status: canRetry ? "queued" : "failed",
-          error_message: errMsg,
-          next_retry_at: canRetry ? new Date(Date.now() + 60_000 * (run.attempts ?? 1)).toISOString() : null,
-          finished_at: canRetry ? null : failAt,
-        })
-        .eq("id", run.id);
+      if (!errMsg.includes("STALE_WORKER_LEASE")) {
+        if (leaseToken) {
+          try {
+            await adminDb.rpc("fail_workflow_run", {
+              p_run_id: run.id,
+              p_lease_token: leaseToken,
+              p_error: errMsg,
+            });
+          } catch {
+            // ignore secondary error
+          }
+        } else {
+          await adminDb
+            .from("workflow_runs")
+            .update({
+              status: canRetry ? "queued" : "failed",
+              error_message: errMsg,
+              next_retry_at: canRetry ? new Date(Date.now() + 60_000 * (run.attempts ?? 1)).toISOString() : null,
+              finished_at: canRetry ? null : failAt,
+            })
+            .eq("id", run.id);
+        }
+      }
 
       failed += 1;
       results.push({ runId: run.id, workflowType: run.workflow_type, status: canRetry ? "requeued" : "failed", error: errMsg });
+    } finally {
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
     }
   }
 
@@ -382,8 +422,14 @@ automationBillingRouter.post("/worker/tick", async (req: Request, res: Response)
       return void res.json({ processed: 0, succeeded: 0, failed: 0, results: [], mode: "demo", scopedBrandId: scopedBrandId ?? null });
     }
 
+    const adminDb = getAdminSupabaseClient();
+    const { data: enqData } = await adminDb.rpc("enqueue_due_scheduled_workflows", {
+      p_brand_id: scopedBrandId ?? null,
+      p_now: new Date().toISOString(),
+    });
+
     const batch = await executeWorkflowWorkerBatch(`worker-${process.pid}`, 5, scopedBrandId);
-    res.json(batch);
+    res.json({ ...batch, enqueued: Number((enqData as { enqueued?: number } | null)?.enqueued ?? 0) });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -510,14 +556,7 @@ automationBillingRouter.post("/automations/:brandId/runs/:runId/cancel", authent
     if (access.isDemo) return void res.json({ cancelled: true });
 
     const db = createScopedUserSupabaseClient(access.token);
-    const { data, error } = await db
-      .from("workflow_runs")
-      .update({ status: "cancelled", finished_at: new Date().toISOString() })
-      .eq("id", runId)
-      .eq("brand_id", brandId)
-      .in("status", ["queued", "running"])
-      .select()
-      .single();
+    const { data, error } = await db.rpc("cancel_workflow_run", { p_run_id: runId });
     if (error) return void res.status(400).json({ error: error.message });
     res.json({ run: data });
   } catch (err: unknown) {
@@ -653,33 +692,112 @@ automationBillingRouter.post("/billing/stripe/webhook", async (req: Request, res
 
     const adminDb = getAdminSupabaseClient();
 
-    // Atomic event deduplication via UNIQUE constraint on stripe_event_id
+    // 1. Durable recoverable event reservation: NEVER mark 'processed' before business processing succeeds!
     const { error: insErr } = await adminDb.from("stripe_webhook_events").insert({
       stripe_event_id: stripeEventId,
       event_type: eventType,
       organization_id: orgId,
       payload: event,
-      status: "processed",
+      status: "processing",
+      attempts: 1,
+      updated_at: new Date().toISOString(),
     });
 
     if (insErr) {
-      if (insErr.code === "23505") {
+      if (insErr.code !== "23505") {
+        return void res.status(500).json({ error: `Failed to persist Stripe event: ${insErr.message}` });
+      }
+      const { data: existingEvt, error: readEvtErr } = await adminDb
+        .from("stripe_webhook_events")
+        .select("status, attempts, updated_at")
+        .eq("stripe_event_id", stripeEventId)
+        .single();
+      if (readEvtErr || !existingEvt) {
+        return void res.status(500).json({ error: `Failed to inspect existing Stripe event: ${readEvtErr?.message}` });
+      }
+      if (existingEvt.status === "processed" || existingEvt.status === "ignored") {
         return void res.json({ received: true, deduplicated: true });
       }
-      return void res.status(500).json({ error: `Failed to persist Stripe event: ${insErr.message}` });
+      const ageMs = existingEvt.updated_at ? Date.now() - new Date(existingEvt.updated_at).getTime() : 999_999;
+      if (existingEvt.status === "processing" && ageMs < 120_000) {
+        return void res.status(409).json({ error: "Stripe event is currently in progress" });
+      }
+      // Recoverable retry of a previously failed (or timed-out processing) event
+      const { error: retryClaimErr } = await adminDb
+        .from("stripe_webhook_events")
+        .update({
+          status: "processing",
+          attempts: Number(existingEvt.attempts ?? 1) + 1,
+          error_message: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("stripe_event_id", stripeEventId);
+      if (retryClaimErr) {
+        return void res.status(500).json({ error: `Failed to reclaim failed Stripe event: ${retryClaimErr.message}` });
+      }
     }
 
-    // Apply real subscription & entitlement updates
-    if (
-      orgId &&
-      (eventType === "checkout.session.completed" ||
-        eventType === "customer.subscription.updated" ||
-        eventType === "customer.subscription.deleted")
-    ) {
+    const markFailedAndRespond = async (httpStatus: number, message: string) => {
+      await adminDb
+        .from("stripe_webhook_events")
+        .update({
+          status: "failed",
+          error_message: message.slice(0, 500),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("stripe_event_id", stripeEventId);
+      res.status(httpStatus).json({ error: message });
+    };
+
+    const isSubscriptionEvent =
+      eventType === "checkout.session.completed" ||
+      eventType === "customer.subscription.updated" ||
+      eventType === "customer.subscription.deleted";
+
+    if (isSubscriptionEvent) {
+      if (!orgId) {
+        return await markFailedAndRespond(400, "Missing metadata.organization_id on Stripe subscription event");
+      }
+
       const planCode =
         eventType === "customer.subscription.deleted"
           ? "alpha_free"
           : meta.plan_code || "growth_sandbox";
+      const incomingCustomer = typeof obj.customer === "string" && obj.customer.trim() ? obj.customer.trim() : null;
+      const incomingSubId =
+        typeof obj.subscription === "string" && obj.subscription.trim()
+          ? obj.subscription.trim()
+          : typeof obj.id === "string" && eventType.startsWith("customer.subscription")
+          ? obj.id.trim()
+          : null;
+
+      // 2. Validate organization, active billing_plans entry, and customer/subscription ownership consistency
+      const [orgCheck, planCheck, existingSubCheck] = await Promise.all([
+        adminDb.from("organizations").select("id").eq("id", orgId).maybeSingle(),
+        adminDb.from("billing_plans").select("code, active").eq("code", planCode).maybeSingle(),
+        adminDb.from("org_subscriptions").select("stripe_customer_id, stripe_subscription_id").eq("organization_id", orgId).maybeSingle(),
+      ]);
+
+      if (orgCheck.error || !orgCheck.data) {
+        return await markFailedAndRespond(400, `Invalid organization_id '${orgId}' on Stripe event`);
+      }
+      if (planCheck.error || !planCheck.data || !planCheck.data.active) {
+        return await markFailedAndRespond(400, `Invalid or inactive billing plan '${planCode}'`);
+      }
+      if (existingSubCheck.error) {
+        return await markFailedAndRespond(500, `Failed to verify existing subscription: ${existingSubCheck.error.message}`);
+      }
+      if (
+        existingSubCheck.data?.stripe_customer_id &&
+        incomingCustomer &&
+        existingSubCheck.data.stripe_customer_id !== incomingCustomer
+      ) {
+        return await markFailedAndRespond(
+          400,
+          `Stripe customer mismatch: expected '${existingSubCheck.data.stripe_customer_id}', got '${incomingCustomer}'`
+        );
+      }
+
       const subStatus =
         eventType === "customer.subscription.deleted"
           ? "canceled"
@@ -689,13 +807,8 @@ automationBillingRouter.post("/billing/stripe/webhook", async (req: Request, res
         {
           organization_id: orgId,
           plan_code: planCode,
-          stripe_customer_id: typeof obj.customer === "string" ? obj.customer : null,
-          stripe_subscription_id:
-            typeof obj.subscription === "string"
-              ? obj.subscription
-              : typeof obj.id === "string" && eventType.startsWith("customer.subscription")
-              ? obj.id
-              : null,
+          stripe_customer_id: incomingCustomer ?? existingSubCheck.data?.stripe_customer_id ?? null,
+          stripe_subscription_id: incomingSubId ?? existingSubCheck.data?.stripe_subscription_id ?? null,
           status: ["active", "trialing", "past_due", "canceled", "incomplete"].includes(subStatus)
             ? subStatus
             : "active",
@@ -705,12 +818,22 @@ automationBillingRouter.post("/billing/stripe/webhook", async (req: Request, res
       );
 
       if (subErr) {
-        await adminDb
-          .from("stripe_webhook_events")
-          .update({ status: "failed" })
-          .eq("stripe_event_id", stripeEventId);
-        return void res.status(500).json({ error: `Failed to update subscription: ${subErr.message}` });
+        return await markFailedAndRespond(500, `Failed to update subscription: ${subErr.message}`);
       }
+    }
+
+    // 3. Mark event 'processed' ONLY AFTER business persistence succeeded!
+    const { error: finalizeErr } = await adminDb
+      .from("stripe_webhook_events")
+      .update({
+        status: isSubscriptionEvent ? "processed" : "ignored",
+        error_message: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("stripe_event_id", stripeEventId);
+
+    if (finalizeErr) {
+      return void res.status(500).json({ error: `Subscription updated, but event finalization failed: ${finalizeErr.message}` });
     }
 
     res.json({ received: true, deduplicated: false });

@@ -41,6 +41,7 @@ import {
 import {
   analyzeCompetitorUrls,
   buildKeywordIntelligenceSet,
+  discoverTopicWebKeywords,
 } from "../keywords/intelligence.ts";
 import {
   fetchOpenRouterModelCatalog,
@@ -54,14 +55,36 @@ import {
   AiExecutionMode,
   SocialPlatform,
   OutlineSectionSpec,
+  DeliverableKind,
 } from "../ai-modules/orchestration.ts";
 import { getOmniRouter } from "../omnirouter/router.ts";
 import { isOpenRouterConfigured } from "../omnirouter/openrouter-adapter.ts";
 import { getArticleRepository } from "../article/repository.ts";
 import { validateWordPressEndpointUrl } from "../publishing/endpoint-security.ts";
+import { r2Storage, validateTenantStorageKey } from "../storage/r2.ts";
 
 export const workflowV3Router = Router();
 workflowV3Router.use(authenticateRequest);
+
+// Authenticated tenant-scoped private visual asset retrieval
+workflowV3Router.get("/assets/:brandId/:encodedKey", async (req: Request, res: Response) => {
+  try {
+    const { brandId, encodedKey } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    const storageKey = decodeURIComponent(encodedKey);
+    validateTenantStorageKey(storageKey, {
+      organizationId: access.organizationId || undefined,
+      brandId,
+    });
+    const obj = await r2Storage.retrieveObject(storageKey, access.token);
+    res.setHeader("Content-Type", obj.contentType || "image/svg+xml");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.send(obj.body);
+  } catch (err: unknown) {
+    res.status(404).json({ error: (err as Error).message });
+  }
+});
 
 // ============================================================================
 // 1. OPENROUTER DYNAMIC MODEL CATALOG & ORCHESTRATION PLANNER
@@ -558,14 +581,18 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
       topic,
       seedKeywords = [],
       competitorUrls = [],
+      referenceUrls = [],
       referenceTexts = [],
+      enableWebDiscovery = true,
       articleId,
       opportunityId,
     } = req.body as {
       topic?: string;
       seedKeywords?: string[];
       competitorUrls?: string[];
+      referenceUrls?: string[];
       referenceTexts?: string[];
+      enableWebDiscovery?: boolean;
       articleId?: string;
       opportunityId?: string;
     };
@@ -576,6 +603,7 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
     let websitePageTitles: string[] = [];
     let evidenceTexts: string[] = [];
     let gscRows: Array<{ query: string; impressions: number; clicks: number; ctr: number; avgPosition: number }> = [];
+    const referenceDocuments: Array<{ id: string; title: string; text: string }> = [];
     const combinedRefs = [...referenceTexts];
 
     const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
@@ -585,7 +613,7 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
         db.from("brand_products").select("name, category").eq("brand_id", brandId).eq("status", "active"),
         db.from("website_pages").select("title, topic_summary").eq("brand_id", brandId).limit(100),
         db.from("evidence_claims").select("claim_text").eq("brand_id", brandId).eq("verification_status", "verified").limit(50),
-        db.from("knowledge_documents").select("title, extracted_text").eq("brand_id", brandId).limit(15),
+        db.from("knowledge_documents").select("id, title, extracted_text").eq("brand_id", brandId).limit(20),
         db.from("gsc_daily_metrics").select("query, impressions, clicks, ctr, avg_position").eq("brand_id", brandId).order("impressions", { ascending: false }).limit(50),
       ]);
 
@@ -603,7 +631,14 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
       websitePageTitles = (pagesRes.data ?? []).map((p) => `${p.title} ${p.topic_summary}`);
       evidenceTexts = (claimsRes.data ?? []).map((c) => c.claim_text);
       for (const doc of docsRes.data ?? []) {
-        if (doc.extracted_text) combinedRefs.push(`${doc.title}: ${String(doc.extracted_text).slice(0, 600)}`);
+        if (doc.extracted_text) {
+          referenceDocuments.push({
+            id: doc.id,
+            title: doc.title,
+            text: String(doc.extracted_text).slice(0, 1200),
+          });
+          combinedRefs.push(`${doc.title}: ${String(doc.extracted_text).slice(0, 600)}`);
+        }
       }
       gscRows = (gscRes.data ?? []).map((g) => ({
         query: g.query,
@@ -614,10 +649,21 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
       }));
     }
 
-    const { snapshots, gapSummary } = await analyzeCompetitorUrls(competitorUrls, [
-      ...brandTerms,
-      ...websitePageTitles,
+    // Retrieve SSRF-safe content from explicit referenceUrls when provided
+    for (const refUrl of referenceUrls.slice(0, 3)) {
+      try {
+        const snap = await fetchWebsitePageSnapshot(refUrl.trim());
+        combinedRefs.push(`${snap.title}: ${snap.topicSummary} ${snap.headings.join(" ")}`);
+      } catch {
+        // Non-fatal if an optional external reference URL is unreachable
+      }
+    }
+
+    const [competitorResult, webDiscoveredKeywords] = await Promise.all([
+      analyzeCompetitorUrls(competitorUrls, [...brandTerms, ...websitePageTitles]),
+      enableWebDiscovery ? discoverTopicWebKeywords(topic.trim()) : Promise.resolve([]),
     ]);
+    const { snapshots, gapSummary } = competitorResult;
 
     const items = buildKeywordIntelligenceSet({
       topic: topic.trim(),
@@ -626,6 +672,8 @@ workflowV3Router.post("/keywords/:brandId/analyze", async (req: Request, res: Re
       websitePageTitles,
       evidenceTexts,
       referenceTexts: combinedRefs,
+      referenceDocuments,
+      webDiscoveredKeywords,
       competitorSnapshots: snapshots,
       gscRows,
     });
@@ -828,6 +876,7 @@ workflowV3Router.post("/outlines/:brandId/generate", async (req: Request, res: R
     let evidenceSnippets: string[] = [];
     let resolvedPrimary = primaryKeyword.trim() || topic.trim();
     let resolvedSecondary = [...secondaryKeywords];
+    const provenanceSourceIds = new Set<string>();
 
     const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
     if (db) {
@@ -835,7 +884,7 @@ workflowV3Router.post("/outlines/:brandId/generate", async (req: Request, res: R
       if (keywordSetId) {
         const { data: kwSet, error: kwErr } = await db
           .from("keyword_sets")
-          .select("id, status, keyword_items(keyword, keyword_role, selected)")
+          .select("id, status, keyword_items(keyword, keyword_role, selected, source_provenance)")
           .eq("id", keywordSetId)
           .eq("brand_id", brandId)
           .single();
@@ -845,25 +894,47 @@ workflowV3Router.post("/outlines/:brandId/generate", async (req: Request, res: R
             error: "Keyword set must be approved before generating an SEO/GEO outline.",
           });
         }
-        const selected = ((kwSet.keyword_items as Array<{ keyword: string; keyword_role: string; selected: boolean }>) ?? []).filter(
-          (i) => i.selected
-        );
+        const selected = (
+          (kwSet.keyword_items as Array<{
+            keyword: string;
+            keyword_role: string;
+            selected: boolean;
+            source_provenance?: string[];
+          }>) ?? []
+        ).filter((i) => i.selected);
         const prim = selected.find((i) => i.keyword_role === "primary");
         if (prim) resolvedPrimary = prim.keyword;
         resolvedSecondary = selected.filter((i) => i.keyword !== resolvedPrimary).map((i) => i.keyword);
+        for (const item of selected) {
+          for (const prov of item.source_provenance ?? []) {
+            if (prov.startsWith("reference_document:")) {
+              provenanceSourceIds.add(prov.slice("reference_document:".length));
+            }
+          }
+        }
       }
 
-      const [bRes, pRes, eRes] = await Promise.all([
+      const [bRes, pRes, eRes, dRes] = await Promise.all([
         db.from("brands").select("name").eq("id", brandId).maybeSingle(),
         db.from("brand_profiles").select("mission").eq("brand_id", brandId).maybeSingle(),
         db.from("evidence_claims").select("claim_text").eq("brand_id", brandId).eq("verification_status", "verified").limit(5),
+        db.from("knowledge_documents").select("id, title, extracted_text").eq("brand_id", brandId).limit(10),
       ]);
-      if (bRes.error || pRes.error || eRes.error) {
+      if (bRes.error || pRes.error || eRes.error || dRes.error) {
         return void res.status(500).json({ error: "Failed to read Brand Brain context for outline" });
       }
       brandName = bRes.data?.name || "Brand";
       brandMission = pRes.data?.mission || "";
-      evidenceSnippets = (eRes.data ?? []).map((e) => e.claim_text);
+      evidenceSnippets = [
+        ...(eRes.data ?? []).map((e) => e.claim_text),
+        ...(dRes.data ?? [])
+          .filter((d) => d.extracted_text)
+          .slice(0, 3)
+          .map((d) => `${d.title}: ${String(d.extracted_text).slice(0, 240)}`),
+      ];
+      for (const doc of dRes.data ?? []) {
+        provenanceSourceIds.add(doc.id);
+      }
     }
 
     // Use real OpenRouter via OmniRouter when configured; otherwise honest deterministic fallback in demo/offline mode
@@ -895,6 +966,14 @@ workflowV3Router.post("/outlines/:brandId/generate", async (req: Request, res: R
         evidenceSnippets,
         competitorMissingAngles,
       });
+    }
+
+    if (provenanceSourceIds.size > 0) {
+      const srcIds = Array.from(provenanceSourceIds);
+      proposal.sections = proposal.sections.map((sec) => ({
+        ...sec,
+        sourceRefs: Array.from(new Set([...(sec.sourceRefs ?? []), ...srcIds])),
+      }));
     }
 
     if (!db) {
@@ -1039,8 +1118,10 @@ workflowV3Router.post("/outlines/:brandId/:outlineId/approve", async (req: Reque
 });
 
 // ============================================================================
-// 6. REAL AI-FIRST ORCHESTRATED ARTICLE GENERATION (Complete Connected Pipeline)
+// 6. REAL AI-FIRST ORCHESTRATED ARTICLE GENERATION (Idempotent, Durable & Validated)
 // ============================================================================
+const inFlightGenerationRuns = new Map<string, Promise<{ status: number; body: Record<string, unknown> }>>();
+
 workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Response) => {
   try {
     const { brandId } = req.params;
@@ -1057,6 +1138,9 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
       executionMode = "automatic",
       preferredModelId,
       referenceNotes = [],
+      requestedDeliverables = [],
+      generateVisualAssets = false,
+      idempotencyKey,
     } = req.body as {
       title?: string;
       contentType?: string;
@@ -1067,6 +1151,9 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
       executionMode?: AiExecutionMode;
       preferredModelId?: string;
       referenceNotes?: string[];
+      requestedDeliverables?: DeliverableKind[];
+      generateVisualAssets?: boolean;
+      idempotencyKey?: string;
     };
 
     const modelCheck = validateModelSelectionForCostMode(preferredModelId, costMode);
@@ -1078,257 +1165,438 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
       });
     }
 
-    const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
-    const adminDb = access.isDemo ? null : getAdminSupabaseClient();
+    const genIdempotencyKey =
+      idempotencyKey?.trim() ||
+      `gen:${brandId}:${keywordSetId}:${outlineId}:${executionMode}:${preferredModelId || costMode}`;
+    const coalescingKey = `${brandId}:${genIdempotencyKey}`;
 
-    const genIdempotencyKey = `gen:${brandId}:${keywordSetId}:${outlineId}:${executionMode}:${preferredModelId || costMode}`;
-
-    // 1. Server-authoritative atomic concurrency-safe entitlement reservation BEFORE billable work
-    if (adminDb && access.organizationId) {
-      const { data: entRes, error: entErr } = await adminDb.rpc("reserve_entitlement_usage", {
-        p_organization_id: access.organizationId,
-        p_brand_id: brandId,
-        p_user_id: access.userId,
-        p_metric_code: "article_run",
-        p_quantity: 1,
-        p_reference_id: genIdempotencyKey,
-      });
-      if (entErr) {
-        return void res.status(500).json({ error: `Entitlement reservation failed: ${entErr.message}` });
-      }
-      if (!entRes?.allowed) {
-        return void res.status(402).json({
-          error: `ENTITLEMENT_LIMIT_REACHED: Monthly article run limit (${entRes?.used ?? 0}/${entRes?.limit ?? 25}) reached for organization.`,
-        });
-      }
+    const existingInFlight = inFlightGenerationRuns.get(coalescingKey);
+    if (existingInFlight) {
+      const sharedOutcome = await existingInFlight;
+      return void res.status(sharedOutcome.status).json({ ...sharedOutcome.body, deduplicated: true });
     }
 
-    let resolvedTitle = title?.trim() || "";
-    let primaryKeyword = resolvedTitle;
-    let secondaryKeywords: string[] = [];
-    let outlineSections: OutlineSectionSpec[] = [];
-    let faqItems: Array<{ question: string; angle: string }> = [];
-    let brandProfile: { mission?: string; positioning?: string; toneKeywords?: string[] } | undefined;
-    let policies: Array<{ title: string; description: string; severity: string }> = [];
-    let evidenceClaims: Array<{ id: string; claimText: string }> = [];
-    let websitePages: WebsitePageRecord[] = [];
-    const retrievedSources: Array<{ id: string; title: string; url?: string; type?: string }> = [];
-    const combinedReferences = [...referenceNotes];
+    const runPromise = (async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+      const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
+      const adminDb = access.isDemo ? null : getAdminSupabaseClient();
+      const repo = getArticleRepository(access.token);
 
-    if (db) {
-      // 2. Verify approved keyword set & approved outline in PostgreSQL (and exact outline -> keyword_set link!)
-      const [kwRes, outRes, profRes, polRes, evRes, wpRes, docRes] = await Promise.all([
-        db.from("keyword_sets").select("*, keyword_items(*)").eq("id", keywordSetId).eq("brand_id", brandId).single(),
-        db.from("content_outlines").select("*").eq("id", outlineId).eq("brand_id", brandId).single(),
-        db.from("brand_profiles").select("mission, positioning_statement, tone_keywords").eq("brand_id", brandId).maybeSingle(),
-        db.from("brand_policies").select("title, description, severity").eq("brand_id", brandId).eq("status", "active"),
-        db.from("evidence_claims").select("id, claim_text").eq("brand_id", brandId).eq("verification_status", "verified").limit(20),
-        db.from("website_pages").select("*").eq("brand_id", brandId).eq("link_eligible", true).eq("excluded_by_user", false).limit(100),
-        db.from("knowledge_documents").select("id, title, url").eq("brand_id", brandId).limit(20),
-      ]);
+      let resolvedTitle = title?.trim() || "";
+      let primaryKeyword = resolvedTitle;
+      let secondaryKeywords: string[] = [];
+      let outlineSections: OutlineSectionSpec[] = [];
+      let faqItems: Array<{ question: string; angle: string }> = [];
+      let brandProfile: { mission?: string; positioning?: string; toneKeywords?: string[] } | undefined;
+      let policies: Array<{ title: string; description: string; severity: string }> = [];
+      let evidenceClaims: Array<{ id: string; claimText: string }> = [];
+      let websitePages: WebsitePageRecord[] = [];
+      const retrievedSources: Array<{ id: string; title: string; url?: string; type?: string }> = [];
+      const combinedReferences = [...referenceNotes];
 
-      if (kwRes.error || !kwRes.data) return void res.status(404).json({ error: "Keyword set not found" });
-      if (kwRes.data.status !== "approved") {
-        return void res.status(400).json({ error: "Keyword set must be approved before AI article generation" });
-      }
-      if (outRes.error || !outRes.data) return void res.status(404).json({ error: "Content outline not found" });
-      if (outRes.data.status !== "approved") {
-        return void res.status(400).json({ error: "Content outline must be approved before AI article generation" });
-      }
-      if (outRes.data.keyword_set_id && outRes.data.keyword_set_id !== keywordSetId) {
-        return void res.status(400).json({
-          error: "Outline mismatch: approved outline does not reference the selected approved keyword set.",
-        });
-      }
-      if (profRes.error || polRes.error || evRes.error || wpRes.error || docRes.error) {
-        return void res.status(500).json({ error: "Failed to read required Brand Brain context for generation" });
-      }
+      // 1. Validate ALL approved inputs & relationships BEFORE consuming any entitlement or creating articles!
+      if (db) {
+        const [kwRes, outRes, profRes, polRes, evRes, wpRes, docRes] = await Promise.all([
+          db.from("keyword_sets").select("*, keyword_items(*)").eq("id", keywordSetId).eq("brand_id", brandId).single(),
+          db.from("content_outlines").select("*").eq("id", outlineId).eq("brand_id", brandId).single(),
+          db.from("brand_profiles").select("mission, positioning_statement, tone_keywords").eq("brand_id", brandId).maybeSingle(),
+          db.from("brand_policies").select("title, description, severity").eq("brand_id", brandId).eq("status", "active"),
+          db.from("evidence_claims").select("id, claim_text").eq("brand_id", brandId).eq("verification_status", "verified").limit(20),
+          db.from("website_pages").select("*").eq("brand_id", brandId).eq("link_eligible", true).eq("excluded_by_user", false).limit(100),
+          db.from("knowledge_documents").select("id, title, url, extracted_text").eq("brand_id", brandId).limit(20),
+        ]);
 
-      for (const doc of docRes.data ?? []) {
-        retrievedSources.push({ id: doc.id, title: doc.title, url: doc.url || undefined, type: "knowledge_document" });
-      }
+        if (kwRes.error || !kwRes.data) {
+          return { status: 404, body: { error: "Keyword set not found" } };
+        }
+        if (kwRes.data.status !== "approved") {
+          return { status: 400, body: { error: "Keyword set must be approved before AI article generation" } };
+        }
+        if (outRes.error || !outRes.data) {
+          return { status: 404, body: { error: "Content outline not found" } };
+        }
+        if (outRes.data.status !== "approved") {
+          return { status: 400, body: { error: "Content outline must be approved before AI article generation" } };
+        }
+        // Require exact NON-NULL outline -> keyword_set_id association!
+        if (!outRes.data.keyword_set_id || outRes.data.keyword_set_id !== keywordSetId) {
+          return {
+            status: 400,
+            body: {
+              error: "Outline mismatch: approved outline must have a non-null keyword_set_id matching the approved keyword set.",
+            },
+          };
+        }
+        if (outRes.data.article_id && kwRes.data.article_id && outRes.data.article_id !== kwRes.data.article_id) {
+          return { status: 400, body: { error: "Conflicting article_id links on outline and keyword set" } };
+        }
+        if (profRes.error || polRes.error || evRes.error || wpRes.error || docRes.error) {
+          return { status: 500, body: { error: "Failed to read required Brand Brain context for generation" } };
+        }
 
-      resolvedTitle = resolvedTitle || outRes.data.title;
-      const selectedKw = ((kwRes.data.keyword_items as Array<{ keyword: string; keyword_role: string; selected: boolean }>) ?? []).filter(
-        (i) => i.selected
-      );
-      primaryKeyword = selectedKw.find((k) => k.keyword_role === "primary")?.keyword || resolvedTitle;
-      secondaryKeywords = selectedKw.filter((k) => k.keyword !== primaryKeyword).map((k) => k.keyword);
-      outlineSections = Array.isArray(outRes.data.sections) ? outRes.data.sections : [];
-      faqItems = Array.isArray(outRes.data.faq_items) ? outRes.data.faq_items : [];
-      if (profRes.data) {
-        brandProfile = {
-          mission: profRes.data.mission,
-          positioning: profRes.data.positioning_statement,
-          toneKeywords: Array.isArray(profRes.data.tone_keywords) ? profRes.data.tone_keywords : [],
-        };
-      }
-      policies = (polRes.data ?? []).map((p) => ({ title: p.title, description: p.description, severity: p.severity }));
-      evidenceClaims = (evRes.data ?? []).map((e) => ({ id: e.id, claimText: e.claim_text }));
-      websitePages = (wpRes.data ?? []).map((r) => ({
-        id: r.id,
-        organizationId: r.organization_id,
-        brandId: r.brand_id,
-        websiteId: r.website_id,
-        url: r.url,
-        canonicalUrl: r.canonical_url,
-        title: r.title,
-        metaDescription: r.meta_description,
-        headings: Array.isArray(r.headings) ? r.headings : [],
-        topicSummary: r.topic_summary,
-        pageType: r.page_type,
-        contentFingerprint: r.content_fingerprint,
-        wordCount: r.word_count,
-        linkEligible: r.link_eligible,
-        excludedByUser: r.excluded_by_user,
-        sourceMethod: r.source_method,
-        lastSyncedAt: r.last_synced_at,
-      }));
-
-      // Carry forward original idea/opportunity references
-      if (opportunityId) {
-        const { data: opp } = await db
-          .from("opportunities")
-          .select("title, summary, target_url, source_signals")
-          .eq("id", opportunityId)
-          .eq("brand_id", brandId)
-          .maybeSingle();
-        if (opp) {
+        if (opportunityId) {
+          const { data: opp, error: oppErr } = await db
+            .from("opportunities")
+            .select("id, title, summary, target_url, source_signals")
+            .eq("id", opportunityId)
+            .eq("brand_id", brandId)
+            .maybeSingle();
+          if (oppErr || !opp) {
+            return { status: 400, body: { error: "Linked opportunityId not found for this brand" } };
+          }
           combinedReferences.push(`Original Idea: ${opp.title} — ${opp.summary}`);
           if (opp.target_url) combinedReferences.push(`Reference URL: ${opp.target_url}`);
         }
-      }
-    }
 
-    // 3. Plan intelligent internal links from Website Knowledge
-    const internalLinks = suggestInternalLinksFromPages(websitePages, {
-      topic: resolvedTitle,
-      keywords: [primaryKeyword, ...secondaryKeywords],
-      sectionHeadings: outlineSections.map((s) => s.heading),
-      maxSuggestions: 5,
-    });
-
-    // 4. Create the canonical article record first (with authoritative content_type & opportunity_id)
-    const slug = `${resolvedTitle.toLowerCase().replace(/[^a-z0-9\s-]/g, "").replace(/\s+/g, "-").slice(0, 60)}-${Date.now().toString(36).slice(-4)}`;
-    const repo = getArticleRepository(access.token);
-    const article = await repo.createArticle({
-      organizationId: access.organizationId || "11111111-1111-4000-8000-111111111111",
-      brandId,
-      schemaVersion: "1.0",
-      status: "drafting",
-      title: resolvedTitle,
-      slug,
-      locale: "en",
-      seo: { primaryKeyword, secondaryKeywords },
-      geo: {},
-      metadata: { contentType, targetKeyword: primaryKeyword },
-      sources: [],
-      relationships: [],
-      createdBy: access.userId,
-    });
-
-    // Persist authoritative V3.0 columns on articles
-    if (db) {
-      await db
-        .from("articles")
-        .update({
-          content_type: contentType,
-          opportunity_id: opportunityId || null,
-        })
-        .eq("id", article.id)
-        .eq("brand_id", brandId);
-    }
-
-    // 5. Execute REAL OmniRouter orchestrated generation
-    const router = getOmniRouter(getAdminSupabaseClient());
-    const genResult = await executeOrchestratedArticleGeneration(router, {
-      articleId: article.id,
-      organizationId: article.organizationId,
-      brandId,
-      userId: access.userId,
-      title: resolvedTitle,
-      slug: article.slug,
-      contentType,
-      primaryKeyword,
-      secondaryKeywords,
-      outlineSections: outlineSections.length > 0 ? outlineSections : [{ id: "s1", heading: resolvedTitle, level: 2, goal: "Main overview", targetKeywords: [primaryKeyword], evidenceHints: [], estimatedWords: 300 }],
-      faqItems,
-      brandProfile,
-      policies,
-      evidenceClaims,
-      referenceNotes: combinedReferences,
-      retrievedSources,
-      internalLinks,
-      costMode,
-      executionMode,
-      preferredModelId,
-    });
-
-    // 6. Persist populated working document + immutable v1 snapshot
-    await repo.autosaveWorkingDocument(article.id, brandId, article.organizationId, genResult.envelope, access.userId);
-    const v1 = await repo.createVersion(article.id, brandId, article.organizationId, genResult.envelope, "AI Generated v1", access.userId);
-
-    // 7. Checked persistence for generation config and link plans (fail closed on DB errors!)
-    if (adminDb && db) {
-      const { error: cfgErr } = await adminDb.from("content_generation_configs").upsert(
-        {
-          organization_id: article.organizationId,
-          brand_id: brandId,
-          article_id: article.id,
-          keyword_set_id: keywordSetId,
-          outline_id: outlineId,
-          cost_mode: costMode,
-          execution_mode: executionMode,
-          preferred_model_id: preferredModelId || null,
-          orchestration_engine: genResult.orchestrationEngine,
-          execution_trace: genResult.executionTrace,
-          models_used: genResult.modelsUsed,
-          total_cost_usd: genResult.totalCostUsd,
-          idempotency_key: genIdempotencyKey,
-          status: "completed",
-          created_by: access.userId,
-        },
-        { onConflict: "brand_id,idempotency_key" }
-      );
-      if (cfgErr) {
-        return void res.status(500).json({ error: `Failed to persist generation config: ${cfgErr.message}` });
-      }
-
-      if (internalLinks.length > 0) {
-        const { error: lpErr } = await db.from("article_link_plans").insert(
-          internalLinks.map((l) => ({
-            organization_id: article.organizationId,
-            brand_id: brandId,
-            article_id: article.id,
-            website_page_id: l.websitePageId || null,
-            link_type: "internal",
-            target_url: l.targetUrl,
-            anchor_text: l.anchorText,
-            placement_section: l.placementSection,
-            rationale: l.rationale,
-            relevance_score: l.relevanceScore,
-            status: "accepted",
-          }))
-        );
-        if (lpErr) {
-          return void res.status(500).json({ error: `Failed to persist article link plans: ${lpErr.message}` });
+        for (const doc of docRes.data ?? []) {
+          retrievedSources.push({ id: doc.id, title: doc.title, url: doc.url || undefined, type: "knowledge_document" });
+          if (doc.extracted_text) {
+            combinedReferences.push(`Reference Document (${doc.title}): ${String(doc.extracted_text).slice(0, 800)}`);
+          }
         }
-      }
-    }
 
-    res.status(201).json({
-      article,
-      version: v1,
-      workingDocument: genResult.envelope,
-      orchestrationEngine: genResult.orchestrationEngine,
-      modelsUsed: genResult.modelsUsed,
-      totalCostUsd: genResult.totalCostUsd,
-      executionTrace: genResult.executionTrace,
-      internalLinksInserted: internalLinks.length,
-    });
+        resolvedTitle = resolvedTitle || outRes.data.title;
+        const selectedKw = (
+          (kwRes.data.keyword_items as Array<{ keyword: string; keyword_role: string; selected: boolean }>) ?? []
+        ).filter((i) => i.selected);
+        primaryKeyword = selectedKw.find((k) => k.keyword_role === "primary")?.keyword || resolvedTitle;
+        secondaryKeywords = selectedKw.filter((k) => k.keyword !== primaryKeyword).map((k) => k.keyword);
+        outlineSections = Array.isArray(outRes.data.sections) ? outRes.data.sections : [];
+        faqItems = Array.isArray(outRes.data.faq_items) ? outRes.data.faq_items : [];
+        if (profRes.data) {
+          brandProfile = {
+            mission: profRes.data.mission,
+            positioning: profRes.data.positioning_statement,
+            toneKeywords: Array.isArray(profRes.data.tone_keywords) ? profRes.data.tone_keywords : [],
+          };
+        }
+        policies = (polRes.data ?? []).map((p) => ({ title: p.title, description: p.description, severity: p.severity }));
+        evidenceClaims = (evRes.data ?? []).map((e) => ({ id: e.id, claimText: e.claim_text }));
+        websitePages = (wpRes.data ?? []).map((r) => ({
+          id: r.id,
+          organizationId: r.organization_id,
+          brandId: r.brand_id,
+          websiteId: r.website_id,
+          url: r.url,
+          canonicalUrl: r.canonical_url,
+          title: r.title,
+          metaDescription: r.meta_description,
+          headings: Array.isArray(r.headings) ? r.headings : [],
+          topicSummary: r.topic_summary,
+          pageType: r.page_type,
+          contentFingerprint: r.content_fingerprint,
+          wordCount: r.word_count,
+          linkEligible: r.link_eligible,
+          excludedByUser: r.excluded_by_user,
+          sourceMethod: r.source_method,
+          lastSyncedAt: r.last_synced_at,
+        }));
+      }
+
+      const candidateSlug = `${resolvedTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, "")
+        .replace(/\s+/g, "-")
+        .slice(0, 60)}-${crypto.createHash("sha256").update(genIdempotencyKey).digest("hex").slice(0, 6)}`;
+
+      let reservedConfigId: string | null = null;
+      let articleId: string;
+      let articleSlug: string = candidateSlug;
+      const orgId = access.organizationId || "11111111-1111-4000-8000-111111111111";
+
+      // 2. Durable database-authoritative generation reservation BEFORE creating duplicate articles or invoking AI!
+      if (adminDb && db && access.organizationId) {
+        const { data: resv, error: resvErr } = await adminDb.rpc("reserve_generation_run", {
+          p_organization_id: access.organizationId,
+          p_brand_id: brandId,
+          p_user_id: access.userId,
+          p_idempotency_key: genIdempotencyKey,
+          p_keyword_set_id: keywordSetId,
+          p_outline_id: outlineId,
+          p_opportunity_id: opportunityId || null,
+          p_title: resolvedTitle,
+          p_slug: candidateSlug,
+          p_content_type: contentType,
+          p_primary_keyword: primaryKeyword,
+          p_secondary_keywords: secondaryKeywords,
+          p_cost_mode: costMode,
+          p_execution_mode: executionMode,
+          p_preferred_model_id: preferredModelId || null,
+        });
+
+        if (resvErr) {
+          const errMsg = resvErr.message || "Generation reservation failed";
+          if (errMsg.includes("VALIDATION_NOT_FOUND")) return { status: 404, body: { error: errMsg } };
+          if (errMsg.includes("VALIDATION_ERROR")) return { status: 400, body: { error: errMsg } };
+          return { status: 500, body: { error: errMsg } };
+        }
+
+        const outcome = String(resv?.outcome || "");
+        if (outcome === "entitlement_exceeded") {
+          const ent = resv?.entitlement ?? {};
+          return {
+            status: 402,
+            body: {
+              error: `ENTITLEMENT_LIMIT_REACHED: Monthly article run limit (${ent.used ?? 0}/${ent.limit ?? 25}) reached for organization.`,
+            },
+          };
+        }
+
+        if (outcome === "existing_completed" || outcome === "existing_in_progress") {
+          // If another process is currently finishing the run, poll briefly until completed
+          const existingArtId = String(resv.article_id);
+          if (outcome === "existing_in_progress") {
+            for (let attempt = 0; attempt < 20; attempt++) {
+              await new Promise((r) => setTimeout(r, 150));
+              const { data: cfgCheck } = await adminDb
+                .from("content_generation_configs")
+                .select("status")
+                .eq("id", resv.config_id)
+                .maybeSingle();
+              if (cfgCheck?.status === "completed") break;
+              if (cfgCheck?.status === "failed") {
+                return { status: 500, body: { error: "Concurrent generation run failed; retry to resume." } };
+              }
+            }
+          }
+
+          const existingArticle = await repo.getArticle(existingArtId, brandId);
+          const existingDoc = await repo.getWorkingDocument(existingArtId, brandId);
+          const existingVersions = await repo.listVersions(existingArtId, brandId);
+          if (!existingArticle) {
+            return { status: 500, body: { error: "Existing generation run article could not be loaded" } };
+          }
+          return {
+            status: 200,
+            body: {
+              article: existingArticle,
+              version: existingVersions[0] ?? null,
+              workingDocument: existingDoc?.content ?? null,
+              orchestrationEngine: resv.orchestration_engine || "app_managed_pipeline",
+              modelsUsed: resv.models_used ?? [],
+              totalCostUsd: Number(resv.total_cost_usd ?? 0),
+              executionTrace: resv.execution_trace ?? [],
+              deduplicated: true,
+            },
+          };
+        }
+
+        reservedConfigId = String(resv.config_id);
+        articleId = String(resv.article_id);
+        articleSlug = String(resv.article_slug || candidateSlug);
+      } else {
+        const created = await repo.createArticle({
+          organizationId: orgId,
+          brandId,
+          schemaVersion: "1.0",
+          status: "drafting",
+          title: resolvedTitle,
+          slug: candidateSlug,
+          locale: "en",
+          seo: { primaryKeyword, secondaryKeywords },
+          geo: {},
+          metadata: { contentType, targetKeyword: primaryKeyword },
+          sources: [],
+          relationships: [],
+          createdBy: access.userId,
+        });
+        articleId = created.id;
+        articleSlug = created.slug;
+      }
+
+      // 3. Plan intelligent internal links from Website Knowledge
+      const internalLinks = suggestInternalLinksFromPages(websitePages, {
+        topic: resolvedTitle,
+        keywords: [primaryKeyword, ...secondaryKeywords],
+        sectionHeadings: outlineSections.map((s) => s.heading),
+        maxSuggestions: 5,
+      });
+
+      try {
+        // 4. Execute REAL OmniRouter orchestrated generation
+        const router = getOmniRouter(getAdminSupabaseClient());
+        const genResult = await executeOrchestratedArticleGeneration(router, {
+          articleId,
+          organizationId: orgId,
+          brandId,
+          userId: access.userId,
+          title: resolvedTitle,
+          slug: articleSlug,
+          contentType,
+          primaryKeyword,
+          secondaryKeywords,
+          outlineSections:
+            outlineSections.length > 0
+              ? outlineSections
+              : [
+                  {
+                    id: "s1",
+                    heading: resolvedTitle,
+                    level: 2,
+                    goal: "Main overview",
+                    targetKeywords: [primaryKeyword],
+                    evidenceHints: [],
+                    estimatedWords: 300,
+                  },
+                ],
+          faqItems,
+          brandProfile,
+          policies,
+          evidenceClaims,
+          referenceNotes: combinedReferences,
+          retrievedSources,
+          internalLinks,
+          requestedDeliverables,
+          generateVisualAssets,
+          storageAdapter: {
+            upload: (p) => r2Storage.uploadObject({ ...p, accessToken: access.token }),
+          },
+          costMode,
+          executionMode,
+          preferredModelId,
+        });
+
+        // 5. Checked persistence of working document, v1 snapshot, canonical article metadata, generation config & link plans
+        await repo.autosaveWorkingDocument(articleId, brandId, orgId, genResult.envelope, access.userId);
+        const existingVersions = await repo.listVersions(articleId, brandId);
+        const v1 =
+          existingVersions.length > 0
+            ? existingVersions[0]
+            : await repo.createVersion(articleId, brandId, orgId, genResult.envelope, "AI Generated v1", access.userId);
+
+        if (db) {
+          const { error: artUpdErr } = await db
+            .from("articles")
+            .update({
+              content_type: contentType,
+              opportunity_id: opportunityId || null,
+              sources: genResult.envelope.sources,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", articleId)
+            .eq("brand_id", brandId);
+          if (artUpdErr) {
+            throw new Error(`Failed to update article metadata: ${artUpdErr.message}`);
+          }
+        }
+
+        if (adminDb && db) {
+          const { error: cfgErr } = reservedConfigId
+            ? await adminDb
+                .from("content_generation_configs")
+                .update({
+                  orchestration_engine: genResult.orchestrationEngine,
+                  execution_trace: genResult.executionTrace,
+                  models_used: genResult.modelsUsed,
+                  total_cost_usd: genResult.totalCostUsd,
+                  status: "completed",
+                  error_message: null,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("id", reservedConfigId)
+            : await adminDb.from("content_generation_configs").upsert(
+                {
+                  organization_id: orgId,
+                  brand_id: brandId,
+                  article_id: articleId,
+                  keyword_set_id: keywordSetId,
+                  outline_id: outlineId,
+                  cost_mode: costMode,
+                  execution_mode: executionMode,
+                  preferred_model_id: preferredModelId || null,
+                  orchestration_engine: genResult.orchestrationEngine,
+                  execution_trace: genResult.executionTrace,
+                  models_used: genResult.modelsUsed,
+                  total_cost_usd: genResult.totalCostUsd,
+                  idempotency_key: genIdempotencyKey,
+                  status: "completed",
+                  created_by: access.userId,
+                },
+                { onConflict: "brand_id,idempotency_key" }
+              );
+
+          if (cfgErr) {
+            throw new Error(`Failed to persist generation config: ${cfgErr.message}`);
+          }
+
+          if (internalLinks.length > 0) {
+            await db.from("article_link_plans").delete().eq("article_id", articleId).eq("brand_id", brandId);
+            const { error: lpErr } = await db.from("article_link_plans").insert(
+              internalLinks.map((l) => ({
+                organization_id: orgId,
+                brand_id: brandId,
+                article_id: articleId,
+                website_page_id: l.websitePageId || null,
+                link_type: "internal",
+                target_url: l.targetUrl,
+                anchor_text: l.anchorText,
+                placement_section: l.placementSection,
+                rationale: l.rationale,
+                relevance_score: l.relevanceScore,
+                status: "accepted",
+              }))
+            );
+            if (lpErr) {
+              throw new Error(`Failed to persist article link plans: ${lpErr.message}`);
+            }
+          }
+        }
+
+        const finalArticle = (await repo.getArticle(articleId, brandId)) ?? {
+          id: articleId,
+          organizationId: orgId,
+          brandId,
+          schemaVersion: "1.0",
+          status: "drafting",
+          title: resolvedTitle,
+          slug: articleSlug,
+          locale: "en",
+        };
+
+        return {
+          status: 201,
+          body: {
+            article: finalArticle,
+            version: v1,
+            workingDocument: genResult.envelope,
+            orchestrationEngine: genResult.orchestrationEngine,
+            modelsUsed: genResult.modelsUsed,
+            totalCostUsd: genResult.totalCostUsd,
+            executionTrace: genResult.executionTrace,
+            internalLinksInserted: internalLinks.length,
+            deduplicated: false,
+          },
+        };
+      } catch (genErr: unknown) {
+        const errMsg = (genErr as Error).message || "Generation execution failed";
+        if (adminDb && reservedConfigId) {
+          await adminDb
+            .from("content_generation_configs")
+            .update({
+              status: "failed",
+              error_message: errMsg.slice(0, 500),
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", reservedConfigId);
+        }
+        throw genErr;
+      }
+    })();
+
+    inFlightGenerationRuns.set(coalescingKey, runPromise);
+    try {
+      const outcome = await runPromise;
+      res.status(outcome.status).json(outcome.body);
+    } finally {
+      inFlightGenerationRuns.delete(coalescingKey);
+    }
   } catch (err: unknown) {
     const msg = (err as Error).message || "AI article generation failed";
-    const status = msg.includes("FREE_ONLY_PAID_MODEL_REJECTED") || msg.includes("must be approved") ? 400 : 500;
+    const status =
+      msg.includes("FREE_ONLY_PAID_MODEL_REJECTED") ||
+      msg.includes("DELIVERABLE_VALIDATION_ERROR") ||
+      msg.includes("must be approved")
+        ? 400
+        : 500;
     res.status(status).json({ error: msg });
   }
 });

@@ -12,11 +12,12 @@ import { overviewRouter } from "./src/server/routes/overview.ts";
 import { workflowV3Router } from "./src/server/routes/workflow-v3.ts";
 import { growthRouter } from "./src/server/routes/growth.ts";
 import { automationBillingRouter } from "./src/server/routes/automation-billing.ts";
+import { startDurableRecurringScheduler } from "./src/server/automation/scheduler.ts";
 
 async function startServer() {
   const app = express();
   const env = getServerEnv();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT || env.PORT || 3000);
 
   app.use(
     express.json({
@@ -95,6 +96,9 @@ async function startServer() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`[OmniRank] Server running on http://0.0.0.0:${PORT}`);
+    if (process.env.DISABLE_RECURRING_SCHEDULER !== "true") {
+      startDurableRecurringScheduler(Number(process.env.SCHEDULER_INTERVAL_MS || 30_000));
+    }
   });
 }
 

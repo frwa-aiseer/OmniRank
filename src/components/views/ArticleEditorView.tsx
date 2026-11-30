@@ -842,10 +842,11 @@ export function ArticleEditorView({
     setAuditLoading("brand");
     try {
       const token = await getAuthToken();
+      const targetVersionId = versions[0]?.id || approvedVersionId || undefined;
       const res = await fetch(`/api/articles/${brandId}/${articleId}/audits/brand`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ organizationId }),
+        body: JSON.stringify({ organizationId, versionId: targetVersionId }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
@@ -877,10 +878,11 @@ export function ArticleEditorView({
     setAuditLoading("evidence");
     try {
       const token = await getAuthToken();
+      const targetVersionId = versions[0]?.id || approvedVersionId || undefined;
       const res = await fetch(`/api/articles/${brandId}/${articleId}/audits/evidence`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ organizationId, versionId: approvedVersionId || undefined }),
+        body: JSON.stringify({ organizationId, versionId: targetVersionId }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);

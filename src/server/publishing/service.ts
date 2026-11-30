@@ -68,11 +68,14 @@ export function encryptCredentialSecret(plainSecret: string): {
 
 export function decryptCredentialSecret(storedValue: string): string {
   if (!storedValue) return "";
-  if (!storedValue.startsWith(ENCRYPTION_PREFIX)) {
-    return storedValue;
+  const normalized = storedValue.startsWith("\\x")
+    ? Buffer.from(storedValue.slice(2), "hex").toString("utf8")
+    : storedValue;
+  if (!normalized.startsWith(ENCRYPTION_PREFIX)) {
+    return normalized;
   }
   const { key } = getCredentialEncryptionKey();
-  const raw = storedValue.slice(ENCRYPTION_PREFIX.length);
+  const raw = normalized.slice(ENCRYPTION_PREFIX.length);
   const [ivB64, tagB64, dataB64] = raw.split(":");
   if (!ivB64 || !tagB64 || !dataB64) {
     throw new Error("Malformed encrypted credential payload");
@@ -595,6 +598,189 @@ export class PublishingService {
         });
         if (failErr) {
           throw new Error(`${errMsg} (additionally failed to persist publishing_jobs failure state: ${failErr.message})`);
+        }
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Narrowly scoped trusted background worker operation for scheduled publications.
+   * Calls `claim_due_scheduled_publishing_job` (service_role only), which atomically
+   * locks the scheduled job + article, revalidates exact approved_version_id +
+   * approval_requirements + LATEST server_trusted Brand & Evidence audits + active
+   * WordPress integration, issues a lease_token, publishes to WordPress, and persists
+   * the verified remote result via `complete_worker_publishing_job`.
+   *
+   * Leaves the human-authenticated `claim_publishing_job` RPC completely unweakened.
+   */
+  async publishScheduledJobAsWorker(
+    jobId: string,
+    workerId: string
+  ): Promise<{ remotePostId: string; remoteUrl: string; status: string; idempotent: boolean }> {
+    const { data: claim, error: claimErr } = await this.adminClient.rpc("claim_due_scheduled_publishing_job", {
+      p_job_id: jobId,
+      p_worker_id: workerId,
+    });
+
+    if (claimErr) {
+      throw new Error(claimErr.message || `Failed to claim due scheduled job ${jobId}`);
+    }
+    if (!claim || typeof claim !== "object") {
+      throw new Error(`Empty response from claim_due_scheduled_publishing_job for ${jobId}`);
+    }
+
+    if (claim.outcome === "already_completed") {
+      return {
+        remotePostId: String(claim.remote_post_id || ""),
+        remoteUrl: String(claim.remote_url || ""),
+        status: "publish",
+        idempotent: true,
+      };
+    }
+
+    if (claim.outcome !== "claimed" || !claim.lease_token) {
+      throw new Error(`Unexpected worker claim outcome '${String(claim.outcome)}' for job ${jobId}`);
+    }
+
+    const leaseToken = String(claim.lease_token);
+    const integrationId = String(claim.integration_id);
+    const brandId = String(claim.brand_id);
+    const organizationId = String(claim.organization_id);
+
+    let remoteCallReached = false;
+    try {
+      const { data: creds, error: credErr } = await this.adminClient
+        .from("protected_credentials")
+        .select("endpoint_url, username, app_password, encrypted_secret, brand_id, organization_id")
+        .eq("integration_id", integrationId)
+        .eq("brand_id", brandId)
+        .single();
+
+      if (credErr || !creds) {
+        throw new Error(`Integration credentials read failed (${credErr?.message ?? "not configured"})`);
+      }
+      if (creds.organization_id !== organizationId) {
+        throw new Error("Cross-organization integration credentials rejected");
+      }
+
+      await validateWordPressEndpointUrl(creds.endpoint_url, this.endpointSecurityOptions);
+
+      const rawDecrypted = decryptCredentialSecret(creds.encrypted_secret || creds.app_password);
+      let resolvedPassword = rawDecrypted;
+      let resolvedUsername = creds.username;
+      let resolvedEndpoint = creds.endpoint_url;
+      if (rawDecrypted.trim().startsWith("{")) {
+        try {
+          const parsedCred = JSON.parse(rawDecrypted) as {
+            appPassword?: string;
+            username?: string;
+            endpointUrl?: string;
+          };
+          if (parsedCred.appPassword) resolvedPassword = parsedCred.appPassword;
+          if (parsedCred.username) resolvedUsername = parsedCred.username;
+          if (parsedCred.endpointUrl) resolvedEndpoint = parsedCred.endpointUrl;
+        } catch {
+          // Keep rawDecrypted as application password string
+        }
+      }
+
+      const wpClient = new WordPressClient(
+        {
+          endpointUrl: resolvedEndpoint,
+          username: resolvedUsername,
+          appPassword: resolvedPassword,
+        },
+        this.endpointSecurityOptions
+      );
+
+      const contentObj = (claim.version_content ?? {}) as Record<string, any>;
+      const blocks: ArticleBlock[] = contentObj?.document?.blocks ?? contentObj?.blocks ?? [];
+      const title: string = contentObj?.title || String(claim.article_title || "Untitled Article");
+      const slug: string =
+        contentObj?.slug ||
+        String(claim.article_slug || "") ||
+        title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "");
+
+      const sanitizedHtml = serializeDocumentToWordPressHtml(blocks);
+
+      let targetRemotePostId: string | number | undefined = claim.existing_remote_post_id || undefined;
+      if (!targetRemotePostId && Number(claim.attempts ?? 1) > 1 && slug) {
+        const recovered = await wpClient.findPostBySlug(slug, { strict: true });
+        if (recovered?.id) {
+          targetRemotePostId = recovered.id;
+        }
+      }
+
+      remoteCallReached = true;
+      const remotePost = targetRemotePostId
+        ? await wpClient.updatePost(targetRemotePostId, {
+            title,
+            content: sanitizedHtml,
+            status: "publish",
+            slug,
+          })
+        : await wpClient.createPost({
+            title,
+            content: sanitizedHtml,
+            status: "publish",
+            slug,
+          });
+
+      if (!remotePost || remotePost.id === undefined || remotePost.id === null) {
+        throw new Error("WordPress returned an invalid post payload without id");
+      }
+
+      const remotePostId = String(remotePost.id);
+      const remoteUrl = String(remotePost.link ?? "");
+
+      const { error: completeErr } = await this.adminClient.rpc("complete_worker_publishing_job", {
+        p_job_id: jobId,
+        p_lease_token: leaseToken,
+        p_remote_post_id: remotePostId,
+        p_remote_url: remoteUrl,
+        p_metadata: {
+          wp_date: remotePost.date ?? null,
+          published_by_worker: workerId,
+        },
+      });
+
+      if (completeErr) {
+        try {
+          await this.adminClient.rpc("fail_worker_publishing_job", {
+            p_job_id: jobId,
+            p_lease_token: leaseToken,
+            p_error_message: `Remote post ${remotePostId} published, but DB completion failed: ${completeErr.message}`,
+            p_is_ambiguous: true,
+          });
+        } catch {
+          // Best-effort secondary update before throwing
+        }
+        throw new Error(`Failed to persist worker publishing completion for remote post ${remotePostId}: ${completeErr.message}`);
+      }
+
+      return {
+        remotePostId,
+        remoteUrl,
+        status: "publish",
+        idempotent: false,
+      };
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (!errMsg.startsWith("Failed to persist worker publishing completion")) {
+        const ambiguous = remoteCallReached && isAmbiguousRemoteError(err);
+        try {
+          await this.adminClient.rpc("fail_worker_publishing_job", {
+            p_job_id: jobId,
+            p_lease_token: leaseToken,
+            p_error_message: errMsg.slice(0, 500),
+            p_is_ambiguous: ambiguous,
+          });
+        } catch {
+          // ignore secondary error
         }
       }
       throw err;

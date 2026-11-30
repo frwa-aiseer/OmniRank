@@ -65,6 +65,10 @@ export interface RouterRequest {
   maxCostUsd?: number;
   /** Privacy / ZDR routing enforcement (defaults to strict ZDR in Alpha) */
   privacy?: RouterPrivacyPolicy;
+  /** Optional OpenRouter native subagent worker model ID (`openrouter:subagent` tool) */
+  subagentModelId?: string;
+  /** Optional OpenRouter response_healing plugin toggle for structured JSON resilience */
+  enableResponseHealing?: boolean;
   /** Override timeout in ms */
   timeoutMs?: number;
   /** Context references for cost tracking */

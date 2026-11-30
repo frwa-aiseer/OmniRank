@@ -234,8 +234,24 @@ export async function callOpenRouter(
   };
 
   const requiresStructured = Boolean(request.structuredOutput || request.outputSchema);
-  if (requiresStructured && !modelId.endsWith(":free") && modelId !== "openrouter/free") {
+  const isFreeRoute = modelId.endsWith(":free") || modelId === "openrouter/free";
+  if (requiresStructured && !isFreeRoute) {
     body.response_format = { type: "json_object" };
+  }
+
+  if (request.subagentModelId && request.subagentModelId.trim()) {
+    body.tools = [
+      {
+        type: "openrouter:subagent",
+        parameters: {
+          model: request.subagentModelId.trim(),
+        },
+      },
+    ];
+  }
+
+  if ((requiresStructured && !isFreeRoute) || request.enableResponseHealing) {
+    body.plugins = [{ id: "response-healing" }];
   }
 
   let responseText = "";
