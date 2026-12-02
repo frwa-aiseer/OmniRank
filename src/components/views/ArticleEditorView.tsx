@@ -384,12 +384,14 @@ function omniBlockToBnPartial(block: ArticleBlock): Record<string, unknown> {
         type: "paragraph",
         content: [{ type: "text", text: `FAQ: ${String(c.question ?? "")}\nA: ${String(c.answer ?? "")}`, styles: {} }],
       };
-    case "citation":
+    case "citation": {
+      const citeText = String(c.text ?? "").trim();
       return {
         id: block.id,
         type: "paragraph",
-        content: [{ type: "text", text: `[Citation]: ${String(c.text ?? "")}`, styles: {} }],
+        content: [{ type: "text", text: citeText.startsWith("[Citation]:") ? citeText : `[Citation]: ${citeText}`, styles: {} }],
       };
+    }
     default:
       return {
         id: block.id,

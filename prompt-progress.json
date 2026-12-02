@@ -110,10 +110,10 @@
     },
     {
       "code": "OR-P13",
-      "status": "v32_browser_and_runtime_verified_live_external_credentials_pending",
+      "status": "v33_deployment_readiness_and_real_wp_browser_verified",
       "startedAt": "2026-11-28T05:00:00.000Z",
       "completedAt": null,
-      "notes": "OR-W01 V3.2 acceptance-test-driven release closure complete (migration 00022, 25/25 test files, 342/342 tests passing in PostgreSQL 17 + CI). Verified trusted worker background publishing, simultaneous generation idempotency & recovery, automatic recurring scheduler & lease fencing, web keyword discovery + source continuity + native openrouter:subagent + stored SVG visuals + deliverable validation, Google property auth validation, recoverable Stripe webhook retry, security regression fixes, and full authenticated browser E2E journey with live OpenRouter ($0.00252455 cumulative spend) and local WordPress. Remaining live external blockers: hosted Supabase DDL push (00013..00022), Google OAuth credentials, and Stripe Sandbox credentials."
+      "notes": "OR-W01 V3.3 deployment readiness & real user acceptance complete (migration 00023, 26/26 test files, 347/347 tests passing in PostgreSQL 17, tsc & production build clean). Verified accurate 5-field cron + brand timezone next_run_at, Content Studio deliverable/opportunity/reference wiring, claim-to-source citation validation, dynamic ZDR openrouter:subagent verification, bounded parent+worker+tool cost estimation, HTTP 202 concurrent generation + lease_token/input_fingerprint fencing, recoverable worker scheduled publishing + REMOTE_SLUG_CONFLICT guard, real local WordPress 6.x (@wp-playground/cli) integration, full authenticated browser E2E journey from FinOps research URL to published WordPress Post #4, and read-only hosted Supabase preflight (00001..00012 deployed, 00013..00023 pending explicit authorization). Remaining live external blockers: hosted DDL authorization, Google OAuth/GSC/GA4 credentials, and Stripe Sandbox credentials."
     }
   ]
 }

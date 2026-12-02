@@ -115,6 +115,27 @@ export function isAmbiguousRemoteError(err: unknown): boolean {
   );
 }
 
+function assertRecoveredPostOwnership(
+  recovered: { id: number; slug?: string; title?: { rendered?: string }; content?: { rendered?: string } },
+  articleId: string,
+  expectedTitle: string
+): void {
+  const marker = `omnirank:article:${articleId}`;
+  const contentRendered = String(recovered.content?.rendered ?? "");
+  if (contentRendered.includes(marker)) {
+    return;
+  }
+  const norm = (s: string) => s.toLowerCase().replace(/<[^>]*>/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const remoteTitle = norm(String(recovered.title?.rendered ?? ""));
+  const localTitle = norm(expectedTitle);
+  if (remoteTitle && localTitle && remoteTitle === localTitle) {
+    return;
+  }
+  throw new Error(
+    `REMOTE_SLUG_CONFLICT: Remote WordPress post #${recovered.id} with slug '${recovered.slug || ""}' does not match OmniRank article ${articleId}; refusing to overwrite unrelated post.`
+  );
+}
+
 export class PublishingService {
   constructor(
     private userClient: SupabaseClient,
@@ -482,7 +503,7 @@ export class PublishingService {
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-|-$/g, "");
 
-    const sanitizedHtml = serializeDocumentToWordPressHtml(blocks);
+    const sanitizedHtml = serializeDocumentToWordPressHtml(blocks, options.articleId);
 
     // 7. Execute external WordPress side effects with checked persistence & ambiguous retry recovery
     let remoteCallReached = false;
@@ -507,9 +528,10 @@ export class PublishingService {
 
       let targetRemotePostId: string | number | undefined = existingMapping?.remote_post_id;
       if (!targetRemotePostId && requiresRemoteReconciliation && slug) {
-        // Strict lookup during ambiguous retry recovery so we never blindly create a duplicate
+        // Strict ownership-verified lookup during ambiguous retry recovery so we never blindly overwrite an unrelated post
         const recovered = await wpClient.findPostBySlug(slug, { strict: true });
         if (recovered?.id) {
+          assertRecoveredPostOwnership(recovered, options.articleId, title);
           targetRemotePostId = recovered.id;
         }
       }
@@ -705,12 +727,13 @@ export class PublishingService {
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-|-$/g, "");
 
-      const sanitizedHtml = serializeDocumentToWordPressHtml(blocks);
+      const sanitizedHtml = serializeDocumentToWordPressHtml(blocks, String(claim.article_id));
 
       let targetRemotePostId: string | number | undefined = claim.existing_remote_post_id || undefined;
-      if (!targetRemotePostId && Number(claim.attempts ?? 1) > 1 && slug) {
+      if (!targetRemotePostId && (Boolean(claim.requires_reconciliation) || Number(claim.attempts ?? 1) > 1) && slug) {
         const recovered = await wpClient.findPostBySlug(slug, { strict: true });
         if (recovered?.id) {
+          assertRecoveredPostOwnership(recovered, String(claim.article_id), title);
           targetRemotePostId = recovered.id;
         }
       }

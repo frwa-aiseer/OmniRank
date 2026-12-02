@@ -622,7 +622,7 @@ export async function executeOrchestratedArticleGeneration(
     faqItems: Array<{ question: string; angle: string }>;
     brandProfile?: { mission?: string; positioning?: string; toneKeywords?: string[] };
     policies?: Array<{ title: string; description: string; severity: string }>;
-    evidenceClaims?: Array<{ id: string; claimText: string }>;
+    evidenceClaims?: Array<{ id: string; claimText: string; sourceIds?: string[] }>;
     referenceNotes?: string[];
     retrievedSources?: Array<{ id: string; title: string; url?: string; type?: string }>;
     internalLinks?: InternalLinkSuggestion[];
@@ -686,16 +686,28 @@ Output ONLY a valid JSON object:
 Allowed block types: heading, paragraph, bulletList, numberedList, table, comparisonTable, callout, quote, citation, faq, cta.
 Never include raw HTML. Never fabricate statistics or external URLs not provided in the prompt.`;
 
-  // Optional Stage 0: Native OpenRouter `openrouter:subagent` orchestration when multi_agent + compatible model
+  // Optional Stage 0: Native OpenRouter `openrouter:subagent` orchestration when multi_agent + compatible dynamic model
   if (params.executionMode === "multi_agent" && allowPaidFallback) {
-    const subagentWorkerModel = "meta-llama/llama-3.3-70b-instruct:free";
+    const catalog = await fetchOpenRouterModelCatalog().catch(() => ({ models: FALLBACK_OPENROUTER_MODELS }));
+    const toolCapableModels = catalog.models.filter((m) => m.supportsTools && m.zdrCompatible);
+    const coordinatorModel =
+      params.preferredModelId?.trim() ||
+      toolCapableModels.find((m) => !m.isFree)?.id ||
+      toolCapableModels[0]?.id ||
+      "openai/gpt-4o-mini";
+    const subagentWorkerModel =
+      toolCapableModels.find((m) => m.isFree && m.id !== coordinatorModel)?.id ||
+      toolCapableModels.find((m) => m.id !== coordinatorModel)?.id ||
+      coordinatorModel;
+
     const subRes = await router.route({
       taskCode: "article_draft",
       quality,
       costMode: params.costMode,
       allowPaidFallback,
-      preferredModelId: params.preferredModelId || "google/gemini-2.5-flash-lite",
+      preferredModelId: coordinatorModel,
       subagentModelId: subagentWorkerModel,
+      expectedToolCallsCount: 2,
       enableResponseHealing: true,
       systemPrompt: writerSystem,
       userPrompt: `Delegate research synthesis to your subagent if helpful, then produce the full canonical JSON blocks.\nTitle: ${params.title}\nPrimary Keyword: ${params.primaryKeyword}\nSecondary Keywords: ${params.secondaryKeywords.join(", ")}\nApproved Outline Sections:\n${params.outlineSections.map((s, i) => `${i + 1}. H${s.level}: ${s.heading} — Goal: ${s.goal}`).join("\n")}\nReferences:\n${(params.referenceNotes ?? []).join("\n") || "None"}\nVerified Evidence Claims:\n${(params.evidenceClaims ?? []).map((e) => `[id=${e.id}] ${e.claimText}`).join("\n") || "None"}${linksDirective}${deliverablesHint}`,
@@ -712,23 +724,29 @@ Never include raw HTML. Never fabricate statistics or external URLs not provided
       },
     });
 
+    const actuallyDelegated = Boolean(subRes.subagentDelegated);
     executionTrace.push({
       stage: "openrouter_native_subagent",
       role: "coordinator_with_subagent",
-      modelRequested: params.preferredModelId || "google/gemini-2.5-flash-lite",
+      modelRequested: coordinatorModel,
       modelActual: subRes.modelUsed,
       provider: subRes.provider || "openrouter",
       inputTokens: subRes.inputTokens,
       outputTokens: subRes.outputTokens,
       costUsd: subRes.costUsd ?? 0,
       latencyMs: subRes.latencyMs,
-      success: subRes.success,
-      error: subRes.error,
+      success: subRes.success && actuallyDelegated,
+      error: !subRes.success
+        ? subRes.error
+        : !actuallyDelegated
+        ? "NO_SUBAGENT_DELEGATION: Model did not invoke openrouter:subagent tool; falling back to app_managed_pipeline"
+        : undefined,
     });
     totalCostUsd += subRes.costUsd ?? 0;
 
     if (
       subRes.success &&
+      actuallyDelegated &&
       subRes.structured &&
       Array.isArray((subRes.structured as Record<string, unknown>).blocks) &&
       ((subRes.structured as Record<string, unknown>).blocks as unknown[]).length > 0
@@ -851,6 +869,12 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
   const now = new Date().toISOString();
   const allowedEvidenceIds = new Set((params.evidenceClaims ?? []).map((e) => e.id));
   const allowedSourceIds = new Set((params.retrievedSources ?? []).map((s) => s.id));
+  const claimSourceMap = new Map<string, string[]>();
+  for (const claim of params.evidenceClaims ?? []) {
+    const linked = (claim.sourceIds ?? []).filter((id) => allowedSourceIds.has(id));
+    if (linked.length > 0) claimSourceMap.set(claim.id, linked);
+  }
+  const sourceById = new Map((params.retrievedSources ?? []).map((s) => [s.id, s]));
   const defaultSourceRefs = Array.from(allowedSourceIds);
   const allowedLinkUrls = new Set<string>([
     ...(params.internalLinks ?? []).map((l) => l.targetUrl),
@@ -888,12 +912,33 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
       const rawEvRefs = Array.isArray(b.evidenceRefs) ? b.evidenceRefs.map(String) : [];
       const safeEvRefs = rawEvRefs.filter((id) => allowedEvidenceIds.has(id));
       const rawSrcRefs = Array.isArray(b.sourceRefs) ? b.sourceRefs.map(String) : [];
-      const mergedSrcRefs = Array.from(
-        new Set([
-          ...rawSrcRefs.filter((id) => allowedSourceIds.has(id)),
-          ...(b.type === "paragraph" ? activeSectionSourceRefs : []),
-        ])
-      );
+      let mergedSrcRefs: string[];
+
+      if (b.type === "citation" || b.type === "statistic") {
+        // Citations MUST only attach sources actually linked to their referenced evidence claims (never unrelated default sources!)
+        const inlineClaimId =
+          typeof content.evidenceClaimId === "string" && allowedEvidenceIds.has(content.evidenceClaimId)
+            ? content.evidenceClaimId
+            : safeEvRefs[0];
+        if (inlineClaimId && !safeEvRefs.includes(inlineClaimId)) {
+          safeEvRefs.push(inlineClaimId);
+        }
+        const claimLinkedSources = safeEvRefs.flatMap((cid) => claimSourceMap.get(cid) ?? []);
+        mergedSrcRefs = Array.from(
+          new Set(
+            claimLinkedSources.length > 0
+              ? claimLinkedSources
+              : rawSrcRefs.filter((id) => allowedSourceIds.has(id))
+          )
+        );
+      } else {
+        mergedSrcRefs = Array.from(
+          new Set([
+            ...rawSrcRefs.filter((id) => allowedSourceIds.has(id)),
+            ...(b.type === "paragraph" ? activeSectionSourceRefs : []),
+          ])
+        );
+      }
 
       // Ensure citation/statistic blocks never carry invalid unverified evidenceRefs
       if ((b.type === "citation" || b.type === "statistic") && safeEvRefs.length === 0) {
@@ -901,6 +946,10 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         if (fallbackClaim) {
           safeEvRefs.push(fallbackClaim);
           content.evidenceClaimId = fallbackClaim;
+          const fallbackClaimSources = claimSourceMap.get(fallbackClaim) ?? [];
+          if (fallbackClaimSources.length > 0 && mergedSrcRefs.length === 0) {
+            mergedSrcRefs = [...fallbackClaimSources];
+          }
         }
       }
 
@@ -977,7 +1026,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         assetStatus: "generated_stored_svg",
         mimeType: "image/svg+xml",
       },
-      sourceRefs: defaultSourceRefs.slice(0, 2),
+      sourceRefs: [],
       evidenceRefs: [],
       provenance: {
         createdBy: params.userId,
@@ -985,7 +1034,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         aiGenerated: true,
         aiTaskCode: "visual_diagram_svg",
         aiModelHint: draftModelUsed,
-        sourceRefs: defaultSourceRefs.slice(0, 2),
+        sourceRefs: [],
         evidenceRefs: [],
       },
     };
@@ -1019,7 +1068,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         caption: `Comparison matrix for ${params.title}`,
       },
       attributes: {},
-      sourceRefs: defaultSourceRefs.slice(0, 2),
+      sourceRefs: [],
       evidenceRefs: [],
       provenance: {
         createdBy: params.userId,
@@ -1027,7 +1076,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         aiGenerated: true,
         aiTaskCode: "article_draft",
         aiModelHint: draftModelUsed,
-        sourceRefs: defaultSourceRefs.slice(0, 2),
+        sourceRefs: [],
         evidenceRefs: [],
       },
     });
@@ -1049,7 +1098,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         caption: `Implementation summary for ${params.title}`,
       },
       attributes: {},
-      sourceRefs: defaultSourceRefs.slice(0, 2),
+      sourceRefs: [],
       evidenceRefs: [],
       provenance: {
         createdBy: params.userId,
@@ -1057,7 +1106,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         aiGenerated: true,
         aiTaskCode: "article_draft",
         aiModelHint: draftModelUsed,
-        sourceRefs: defaultSourceRefs.slice(0, 2),
+        sourceRefs: [],
         evidenceRefs: [],
       },
     });
@@ -1070,18 +1119,22 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         "DELIVERABLE_VALIDATION_ERROR: Requested 'citations' deliverable requires at least one verified Brand Brain evidence claim."
       );
     }
-    const primarySourceUrl = params.retrievedSources?.find((s) => s.url && allowedLinkUrls.has(s.url))?.url;
+    // Use ONLY sources actually linked to this claim (never unrelated defaultSourceRefs!)
+    const linkedSourceIds = claimSourceMap.get(primaryClaim.id) ?? [];
+    const linkedSourceUrl = linkedSourceIds
+      .map((id) => sourceById.get(id)?.url)
+      .find((u): u is string => Boolean(u && allowedLinkUrls.has(u)));
     blocks.push({
       id: crypto.randomUUID(),
       type: "citation",
       schemaVersion: ARTICLE_SCHEMA_VERSION,
       content: {
         text: primaryClaim.claimText,
-        ...(primarySourceUrl ? { href: primarySourceUrl } : {}),
+        ...(linkedSourceUrl ? { href: linkedSourceUrl } : {}),
         evidenceClaimId: primaryClaim.id,
       },
       attributes: {},
-      sourceRefs: defaultSourceRefs.slice(0, 1),
+      sourceRefs: linkedSourceIds,
       evidenceRefs: [primaryClaim.id],
       provenance: {
         createdBy: params.userId,
@@ -1089,7 +1142,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
         aiGenerated: true,
         aiTaskCode: "article_draft",
         aiModelHint: draftModelUsed,
-        sourceRefs: defaultSourceRefs.slice(0, 1),
+        sourceRefs: linkedSourceIds,
         evidenceRefs: [primaryClaim.id],
       },
     });

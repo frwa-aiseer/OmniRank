@@ -69,6 +69,8 @@ export interface RouterRequest {
   subagentModelId?: string;
   /** Optional OpenRouter response_healing plugin toggle for structured JSON resilience */
   enableResponseHealing?: boolean;
+  /** Estimated multiplier for parent + worker + server-tool budget bounding */
+  expectedToolCallsCount?: number;
   /** Override timeout in ms */
   timeoutMs?: number;
   /** Context references for cost tracking */
@@ -116,6 +118,8 @@ export interface RouterResponse {
   taskRunId?: string;
   zdrEnforced?: boolean;
   providerRequestId?: string;
+  toolCalls?: Array<{ id?: string; type?: string; function?: { name?: string; arguments?: string } }>;
+  subagentDelegated?: boolean;
   attempts?: RouterAttemptRecord[];
   error?: string;
 }

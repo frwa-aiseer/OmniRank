@@ -602,16 +602,29 @@ export class SupabaseArticleRepository implements IArticleRepository {
     }
 
     if (sourceRefs.length > 0) {
-      const { data: chunks, error } = await this.client
-        .from("knowledge_chunks")
-        .select("id, brand_id")
-        .in("id", sourceRefs);
-      if (error) throw new Error(`DB query error: ${error.message}`);
-      if (!chunks || chunks.length !== sourceRefs.length) {
+      const [chunksRes, docsRes, researchRes] = await Promise.all([
+        this.client.from("knowledge_chunks").select("id, brand_id").in("id", sourceRefs),
+        this.client.from("knowledge_documents").select("id, brand_id").in("id", sourceRefs),
+        this.client.from("research_sources").select("id, brand_id").in("id", sourceRefs),
+      ]);
+      if (chunksRes.error) throw new Error(`DB query error: ${chunksRes.error.message}`);
+      if (docsRes.error) throw new Error(`DB query error: ${docsRes.error.message}`);
+      if (researchRes.error) throw new Error(`DB query error: ${researchRes.error.message}`);
+
+      const foundSources = new Map<string, string>();
+      for (const row of [
+        ...(chunksRes.data ?? []),
+        ...(docsRes.data ?? []),
+        ...(researchRes.data ?? []),
+      ]) {
+        foundSources.set(row.id as string, row.brand_id as string);
+      }
+
+      if (foundSources.size !== sourceRefs.length) {
         throw new Error("Missing, inaccessible, or foreign reference");
       }
-      for (const chunk of chunks) {
-        const err = assertSameBrandReference(brandId, chunk.brand_id, "sourceRefs");
+      for (const [, sourceBrandId] of foundSources) {
+        const err = assertSameBrandReference(brandId, sourceBrandId, "sourceRefs");
         if (err) throw new Error(err.message);
       }
     }

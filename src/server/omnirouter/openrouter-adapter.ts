@@ -33,6 +33,11 @@ interface OpenRouterChatResponse {
     message?: {
       role?: string;
       content?: string | null;
+      tool_calls?: Array<{
+        id?: string;
+        type?: string;
+        function?: { name?: string; arguments?: string };
+      }>;
     };
     finish_reason?: string;
   }>;
@@ -255,6 +260,8 @@ export async function callOpenRouter(
   }
 
   let responseText = "";
+  let toolCalls: Array<{ id?: string; type?: string; function?: { name?: string; arguments?: string } }> = [];
+  let subagentDelegated = false;
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheTokens = 0;
@@ -306,7 +313,17 @@ export async function callOpenRouter(
       };
     }
 
-    responseText = json.choices?.[0]?.message?.content ?? "";
+    const firstMsg = json.choices?.[0]?.message;
+    responseText = firstMsg?.content ?? "";
+    toolCalls = Array.isArray(firstMsg?.tool_calls) ? firstMsg.tool_calls : [];
+    subagentDelegated = Boolean(
+      request.subagentModelId &&
+        toolCalls.some(
+          (tc) =>
+            tc?.type === "openrouter:subagent" ||
+            String(tc?.function?.name || "").toLowerCase().includes("subagent")
+        )
+    );
     inputTokens = Number(json.usage?.prompt_tokens ?? 0);
     outputTokens = Number(json.usage?.completion_tokens ?? 0);
     cacheTokens = Number(json.usage?.prompt_tokens_details?.cached_tokens ?? 0);
@@ -428,6 +445,8 @@ export async function callOpenRouter(
     provider: "openrouter",
     modelUsed: actualModel,
     providerRequestId,
+    toolCalls,
+    subagentDelegated,
     zdrEnforced: privacy.requireZdr,
     taskCode: request.taskCode,
   };

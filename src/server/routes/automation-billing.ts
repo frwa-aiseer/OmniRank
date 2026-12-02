@@ -223,37 +223,43 @@ export async function executeWorkflowWorkerBatch(
             ? ((run.payload as Record<string, unknown>).publishingJobId as string)
             : null;
 
-        let dueQuery = adminDb
-          .from("publishing_jobs")
-          .select("id, article_id, version_id, integration_id, organization_id, brand_id, scheduled_for")
-          .eq("brand_id", run.brand_id)
-          .eq("action", "schedule")
-          .eq("status", "pending")
-          .lte("scheduled_for", new Date().toISOString());
-
         if (targetJobId) {
-          dueQuery = dueQuery.eq("id", targetJobId);
-        }
-
-        const { data: dueJobs, error: dueErr } = await dueQuery;
-        if (dueErr) throw new Error(`Failed to query due publishing jobs: ${dueErr.message}`);
-
-        const pubService = new PublishingService(adminDb, adminDb);
-        let publishedCount = 0;
-        const dispatchErrors: string[] = [];
-
-        for (const job of dueJobs ?? []) {
+          const pubService = new PublishingService(adminDb, adminDb);
+          let publishedCount = 0;
           try {
-            await pubService.publishScheduledJobAsWorker(job.id, workerId);
-            publishedCount += 1;
+            await pubService.publishScheduledJobAsWorker(targetJobId, workerId);
+            publishedCount = 1;
           } catch (pubErr: unknown) {
-            dispatchErrors.push(`${job.article_id}: ${(pubErr as Error).message}`);
+            throw new Error(`Scheduled publication failed for 1 job(s): ${targetJobId}: ${(pubErr as Error).message}`);
           }
+          summary = { dueJobs: 1, published: publishedCount };
+        } else {
+          const { data: dueJobs, error: dueErr } = await adminDb
+            .from("publishing_jobs")
+            .select("id, article_id, version_id, integration_id, organization_id, brand_id, scheduled_for, status")
+            .eq("brand_id", run.brand_id)
+            .eq("action", "schedule")
+            .in("status", ["pending", "ambiguous", "failed"])
+            .lte("scheduled_for", new Date().toISOString());
+          if (dueErr) throw new Error(`Failed to query due publishing jobs: ${dueErr.message}`);
+
+          const pubService = new PublishingService(adminDb, adminDb);
+          let publishedCount = 0;
+          const dispatchErrors: string[] = [];
+
+          for (const job of dueJobs ?? []) {
+            try {
+              await pubService.publishScheduledJobAsWorker(job.id, workerId);
+              publishedCount += 1;
+            } catch (pubErr: unknown) {
+              dispatchErrors.push(`${job.article_id}: ${(pubErr as Error).message}`);
+            }
+          }
+          if (dispatchErrors.length > 0) {
+            throw new Error(`Scheduled publication failed for ${dispatchErrors.length} job(s): ${dispatchErrors.join("; ")}`);
+          }
+          summary = { dueJobs: (dueJobs ?? []).length, published: publishedCount };
         }
-        if (dispatchErrors.length > 0) {
-          throw new Error(`Scheduled publication failed for ${dispatchErrors.length} job(s): ${dispatchErrors.join("; ")}`);
-        }
-        summary = { dueJobs: (dueJobs ?? []).length, published: publishedCount };
       } else if (run.workflow_type === "growth_metrics_sync") {
         // Actually synchronize Google Search Console & GA4 via shared Growth service!
         const syncResult = await syncBrandGoogleAnalytics(adminDb, run.brand_id);

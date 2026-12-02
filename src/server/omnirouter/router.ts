@@ -52,7 +52,7 @@ export interface OpenRouterRouteEntry {
 const DEFAULT_FREE_ROUTE: OpenRouterRouteEntry = {
   primary: "openrouter/free",
   freeFallback: "meta-llama/llama-3.3-70b-instruct:free",
-  paidFallback: "google/gemini-2.0-flash-001",
+  paidFallback: "openai/gpt-4o-mini",
 };
 
 // ---------------------------------------------------------------------------
@@ -191,13 +191,28 @@ export class OmniRouter {
   }
 
   private estimatePreFlightCost(modelId: string, request: RouterRequest): number {
-    if (isFreeOpenRouterModel(modelId)) return 0;
     const approxInputTokens = Math.max(
       250,
       Math.ceil(((request.systemPrompt?.length ?? 0) + (request.userPrompt?.length ?? 0)) / 3.5)
     );
     const approxMaxOutputTokens = 4096;
-    return Math.max(0.0005, this.estimateCost(modelId, approxInputTokens, approxMaxOutputTokens));
+    const parentCost = isFreeOpenRouterModel(modelId)
+      ? 0
+      : Math.max(0.0005, this.estimateCost(modelId, approxInputTokens, approxMaxOutputTokens));
+
+    let workerAndToolCost = 0;
+    if (request.subagentModelId) {
+      const subId = request.subagentModelId.trim();
+      const toolLoops = Math.max(1, Number(request.expectedToolCallsCount ?? 2));
+      if (!isFreeOpenRouterModel(subId)) {
+        workerAndToolCost += Math.max(0.0005, this.estimateCost(subId, approxInputTokens, 2048)) * toolLoops;
+      }
+      // Account for parent coordinator re-ingestion of worker tool output
+      if (!isFreeOpenRouterModel(modelId)) {
+        workerAndToolCost += Math.max(0.0003, this.estimateCost(modelId, 2048 * toolLoops, 1024));
+      }
+    }
+    return Number((parentCost + workerAndToolCost).toFixed(6));
   }
 
   async route(request: RouterRequest): Promise<RouterResponse> {
@@ -356,8 +371,12 @@ export class OmniRouter {
         }
 
         // Pre-flight persistent concurrency-safe budget reservation BEFORE any potentially paid call
+        // (covers paid parent model OR paid subagent worker/tool execution)
+        const hasPaidSubagent = Boolean(
+          request.subagentModelId && !isFreeOpenRouterModel(request.subagentModelId.trim())
+        );
         let reservation: BudgetReservationHandle | null = null;
-        if (candidate.isPaid) {
+        if (candidate.isPaid || hasPaidSubagent) {
           const estimatedPreFlight = this.estimatePreFlightCost(candidate.modelId, request);
           try {
             reservation = await this.budgetLedger.reserve({

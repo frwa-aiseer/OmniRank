@@ -137,6 +137,11 @@ export function ContentView() {
   const [wizardTopic, setWizardTopic] = useState("");
   const [wizardSeeds, setWizardSeeds] = useState("");
   const [wizardCompetitors, setWizardCompetitors] = useState("");
+  const [opportunitiesList, setOpportunitiesList] = useState<Array<{ id: string; title: string; targetUrl?: string; summary?: string }>>([]);
+  const [selectedOpportunityId, setSelectedOpportunityId] = useState<string>("");
+  const [referenceUrlsInput, setReferenceUrlsInput] = useState<string>("");
+  const [referenceNotesInput, setReferenceNotesInput] = useState<string>("");
+  const [selectedDeliverables, setSelectedDeliverables] = useState<string[]>(["table", "citations", "internal_links"]);
   const [costMode, setCostMode] = useState<"free_only" | "economy_within_budget" | "quality_within_budget">("free_only");
   const [executionMode, setExecutionMode] = useState<"automatic" | "single_model" | "multi_agent">("automatic");
   const [catalogModels, setCatalogModels] = useState<CatalogModel[]>([]);
@@ -200,25 +205,48 @@ export function ContentView() {
     loadArticles();
   }, [loadArticles]);
 
-  // Load OpenRouter dynamic model catalog when Create tab is opened
+  // Load OpenRouter dynamic model catalog & brand opportunities when Create tab is opened
   useEffect(() => {
-    if (activeTab !== "create" || catalogModels.length > 0) return;
-    (async () => {
-      try {
-        const res = await fetch("/api/workflow/ai/models", { headers: await getAuthHeaders(isLiveSupabase) });
-        if (res.ok) {
-          const data = await res.json();
-          const list: CatalogModel[] = data.models ?? [];
-          setCatalogModels(list);
-          if (list.length > 0 && !selectedModelId) {
-            setSelectedModelId(list[0].id);
+    if (activeTab !== "create") return;
+    if (catalogModels.length === 0) {
+      (async () => {
+        try {
+          const res = await fetch("/api/workflow/ai/models", { headers: await getAuthHeaders(isLiveSupabase) });
+          if (res.ok) {
+            const data = await res.json();
+            const list: CatalogModel[] = data.models ?? [];
+            setCatalogModels(list);
+            if (list.length > 0 && !selectedModelId) {
+              setSelectedModelId(list[0].id);
+            }
           }
+        } catch {
+          // non-fatal
         }
-      } catch {
-        // non-fatal
-      }
-    })();
-  }, [activeTab, catalogModels.length, isLiveSupabase, selectedModelId]);
+      })();
+    }
+    if (brandId && isLiveSupabase) {
+      (async () => {
+        try {
+          const res = await fetch(`/api/opportunities/${brandId}`, { headers: await getAuthHeaders(isLiveSupabase) });
+          if (res.ok) {
+            const data = await res.json();
+            const list = Array.isArray(data.opportunities) ? data.opportunities : [];
+            setOpportunitiesList(
+              list.map((o: any) => ({
+                id: o.id,
+                title: o.title,
+                targetUrl: o.targetUrl || o.target_url || undefined,
+                summary: o.summary || undefined,
+              }))
+            );
+          }
+        } catch {
+          // non-fatal
+        }
+      })();
+    }
+  }, [activeTab, catalogModels.length, isLiveSupabase, selectedModelId, brandId]);
 
   // Load social outputs when Publish tab is opened
   useEffect(() => {
@@ -276,7 +304,19 @@ export function ContentView() {
           apiGetWorkingDocument(article.id, article.brandId),
           apiListVersions(article.id, article.brandId),
         ]);
-        setEditingWorkingDoc(workingDoc ?? undefined);
+        let resolvedDoc = workingDoc ?? undefined;
+        try {
+          const backupRaw = localStorage.getItem(`omnirank_unsaved_doc:${article.id}`);
+          if (backupRaw) {
+            const backup = JSON.parse(backupRaw) as { savedAt?: number; content?: ArticleEnvelope };
+            if (backup?.content && backup.content.articleId === article.id) {
+              resolvedDoc = backup.content;
+            }
+          }
+        } catch {
+          // ignore localStorage read errors
+        }
+        setEditingWorkingDoc(resolvedDoc);
         setEditingVersions(versionList);
       } finally {
         setEditorLoading(false);
@@ -296,6 +336,14 @@ export function ContentView() {
   const apiAutosave = useCallback(
     async (content: ArticleEnvelope): Promise<void> => {
       if (!editingArticle) return;
+      try {
+        localStorage.setItem(
+          `omnirank_unsaved_doc:${editingArticle.id}`,
+          JSON.stringify({ savedAt: Date.now(), content })
+        );
+      } catch {
+        // ignore quota errors
+      }
       if (isLiveSupabase) {
         const res = await fetch(
           `/api/articles/${editingArticle.brandId}/${editingArticle.id}/autosave`,
@@ -308,6 +356,11 @@ export function ContentView() {
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.error || `Autosave failed (${res.status})`);
+        }
+        try {
+          localStorage.removeItem(`omnirank_unsaved_doc:${editingArticle.id}`);
+        } catch {
+          // ignore
         }
         return;
       }
@@ -430,6 +483,8 @@ export function ContentView() {
     setWizardError(null);
     setWizardStatus(null);
     try {
+      const refUrls = referenceUrlsInput.split("\n").map((u) => u.trim()).filter(Boolean).slice(0, 3);
+      const refNotes = referenceNotesInput.split("\n").map((n) => n.trim()).filter(Boolean);
       const res = await fetch(`/api/workflow/keywords/${brandId}/analyze`, {
         method: "POST",
         headers: await getAuthHeaders(isLiveSupabase),
@@ -437,6 +492,9 @@ export function ContentView() {
           topic: wizardTopic.trim(),
           seedKeywords: wizardSeeds.split(",").map((s) => s.trim()).filter(Boolean),
           competitorUrls: wizardCompetitors.split("\n").map((u) => u.trim()).filter(Boolean).slice(0, 5),
+          referenceUrls: refUrls,
+          referenceTexts: refNotes,
+          opportunityId: selectedOpportunityId || undefined,
         }),
       });
       const data = await res.json();
@@ -628,6 +686,10 @@ export function ContentView() {
     setWizardError(null);
     setWizardStatus("Running OpenRouter orchestration pipeline and building canonical article blocks…");
     try {
+      const refNotes = [
+        ...referenceNotesInput.split("\n").map((n) => n.trim()).filter(Boolean),
+        ...referenceUrlsInput.split("\n").map((u) => u.trim()).filter(Boolean).map((u) => `Reference URL: ${u}`),
+      ];
       const res = await fetch(`/api/workflow/generate-article/${brandId}`, {
         method: "POST",
         headers: await getAuthHeaders(isLiveSupabase),
@@ -636,12 +698,20 @@ export function ContentView() {
           contentType,
           keywordSetId,
           outlineId: String(outlineDraft.id),
+          opportunityId: selectedOpportunityId || undefined,
           costMode,
           executionMode,
           preferredModelId: selectedModelId || undefined,
+          requestedDeliverables: selectedDeliverables,
+          generateVisualAssets: selectedDeliverables.includes("visual_diagram"),
+          referenceNotes: refNotes,
         }),
       });
       const data = await res.json();
+      if (res.status === 202 || data.status === "running") {
+        setWizardStatus(`Generation is still running in background (articleId: ${data.articleId}). Please wait a moment and retry.`);
+        return;
+      }
       if (!res.ok) throw new Error(data.error || "AI article generation failed");
 
       const created: Article = data.article;
@@ -1042,15 +1112,89 @@ export function ContentView() {
                   />
                 </div>
               </div>
-              <div className="space-y-1">
-                <label className="font-medium text-neutral-700">Competitor URLs for Content-Gap Analysis (up to 5, one per line)</label>
-                <textarea
-                  rows={2}
-                  value={wizardCompetitors}
-                  onChange={(e) => setWizardCompetitors(e.target.value)}
-                  placeholder="https://competitor.example.com/guide"
-                  className="w-full px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-medium text-neutral-700">Linked Pipeline Idea / Opportunity (optional)</label>
+                  <select
+                    value={selectedOpportunityId}
+                    onChange={(e) => {
+                      const oppId = e.target.value;
+                      setSelectedOpportunityId(oppId);
+                      const opp = opportunitiesList.find((o) => o.id === oppId);
+                      if (opp) {
+                        if (!wizardTopic.trim()) setWizardTopic(opp.title);
+                        if (opp.targetUrl && !referenceUrlsInput.includes(opp.targetUrl)) {
+                          setReferenceUrlsInput((prev) => (prev ? `${prev}\n${opp.targetUrl}` : opp.targetUrl!));
+                        }
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg bg-white"
+                  >
+                    <option value="">None (Standalone Topic)</option>
+                    {opportunitiesList.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-medium text-neutral-700">Reference URLs (up to 3, one per line)</label>
+                  <textarea
+                    rows={2}
+                    value={referenceUrlsInput}
+                    onChange={(e) => setReferenceUrlsInput(e.target.value)}
+                    placeholder="https://docs.example.com/architecture"
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-medium text-neutral-700">Reference Notes / Collection Context</label>
+                  <textarea
+                    rows={2}
+                    value={referenceNotesInput}
+                    onChange={(e) => setReferenceNotesInput(e.target.value)}
+                    placeholder="Key facts, internal context, or source excerpts to ground the article"
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-medium text-neutral-700">Competitor URLs for Content-Gap Analysis (up to 5, one per line)</label>
+                  <textarea
+                    rows={2}
+                    value={wizardCompetitors}
+                    onChange={(e) => setWizardCompetitors(e.target.value)}
+                    placeholder="https://competitor.example.com/guide"
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="font-medium text-neutral-700">Requested Canonical Deliverables</label>
+                <div className="flex flex-wrap gap-3">
+                  {[
+                    { id: "table", label: "Summary Table" },
+                    { id: "comparison_table", label: "Comparison Matrix" },
+                    { id: "citations", label: "Verified Citations" },
+                    { id: "visual_diagram", label: "SVG Workflow Diagram" },
+                    { id: "internal_links", label: "Intelligent Internal Links" },
+                  ].map((deliv) => (
+                    <label key={deliv.id} className="inline-flex items-center gap-1.5 cursor-pointer text-neutral-700">
+                      <input
+                        type="checkbox"
+                        checked={selectedDeliverables.includes(deliv.id)}
+                        onChange={(e) => {
+                          setSelectedDeliverables((prev) =>
+                            e.target.checked ? [...prev, deliv.id] : prev.filter((d) => d !== deliv.id)
+                          );
+                        }}
+                      />
+                      <span>{deliv.label}</span>
+                    </label>
+                  ))}
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button

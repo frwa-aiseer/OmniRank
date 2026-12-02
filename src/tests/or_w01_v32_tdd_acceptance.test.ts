@@ -448,8 +448,8 @@ describe.skipIf(!hasPg)("OR-W01 V3.2 — Acceptance-Test-Driven Release Closure 
         VALUES ('${orgId}'::uuid, '${brandId}'::uuid, true, 2, '["${rssUrl}"]'::jsonb)
         ON CONFLICT (brand_id) DO UPDATE SET enabled = true, feed_urls = EXCLUDED.feed_urls;
 
-        INSERT INTO public.automation_rules (organization_id, brand_id, name, template_code, schedule_cron, enabled, created_by)
-        VALUES ('${orgId}'::uuid, '${brandId}'::uuid, 'Auto Daily Discovery', 'daily_idea_discovery', '0 * * * *', true, '${strategistId}'::uuid);
+        INSERT INTO public.automation_rules (organization_id, brand_id, name, template_code, schedule_cron, next_run_at, enabled, created_by)
+        VALUES ('${orgId}'::uuid, '${brandId}'::uuid, 'Auto Daily Discovery', 'daily_idea_discovery', '0 * * * *', NOW() - INTERVAL '1 minute', true, '${strategistId}'::uuid);
       `);
 
       // Execute recurring scheduler tick WITHOUT calling manual Run Now endpoint!

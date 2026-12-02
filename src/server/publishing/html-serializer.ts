@@ -156,6 +156,10 @@ export function renderBlockToWordPressHtml(block: ArticleBlock): string {
   }
 }
 
-export function serializeDocumentToWordPressHtml(blocks: ArticleBlock[]): string {
-  return blocks.map(renderBlockToWordPressHtml).join("\n\n");
+export function serializeDocumentToWordPressHtml(blocks: ArticleBlock[], articleId?: string): string {
+  const html = blocks.map(renderBlockToWordPressHtml).join("\n\n");
+  if (articleId) {
+    return `${html}\n\n<!-- omnirank:article:${escapeHtml(articleId)} -->`;
+  }
+  return html;
 }

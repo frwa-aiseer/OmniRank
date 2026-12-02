@@ -1188,14 +1188,14 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
       let faqItems: Array<{ question: string; angle: string }> = [];
       let brandProfile: { mission?: string; positioning?: string; toneKeywords?: string[] } | undefined;
       let policies: Array<{ title: string; description: string; severity: string }> = [];
-      let evidenceClaims: Array<{ id: string; claimText: string }> = [];
+      let evidenceClaims: Array<{ id: string; claimText: string; sourceIds?: string[] }> = [];
       let websitePages: WebsitePageRecord[] = [];
       const retrievedSources: Array<{ id: string; title: string; url?: string; type?: string }> = [];
       const combinedReferences = [...referenceNotes];
 
       // 1. Validate ALL approved inputs & relationships BEFORE consuming any entitlement or creating articles!
       if (db) {
-        const [kwRes, outRes, profRes, polRes, evRes, wpRes, docRes] = await Promise.all([
+        const [kwRes, outRes, profRes, polRes, evRes, wpRes, docRes, resSrcRes] = await Promise.all([
           db.from("keyword_sets").select("*, keyword_items(*)").eq("id", keywordSetId).eq("brand_id", brandId).single(),
           db.from("content_outlines").select("*").eq("id", outlineId).eq("brand_id", brandId).single(),
           db.from("brand_profiles").select("mission, positioning_statement, tone_keywords").eq("brand_id", brandId).maybeSingle(),
@@ -1203,6 +1203,12 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
           db.from("evidence_claims").select("id, claim_text").eq("brand_id", brandId).eq("verification_status", "verified").limit(20),
           db.from("website_pages").select("*").eq("brand_id", brandId).eq("link_eligible", true).eq("excluded_by_user", false).limit(100),
           db.from("knowledge_documents").select("id, title, url, extracted_text").eq("brand_id", brandId).limit(20),
+          db
+            .from("research_sources")
+            .select("id, title, url, evidence_claim_id, knowledge_document_id, knowledge_source_id, evidence_source_id")
+            .eq("brand_id", brandId)
+            .not("evidence_claim_id", "is", null)
+            .limit(100),
         ]);
 
         if (kwRes.error || !kwRes.data) {
@@ -1269,8 +1275,32 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
             toneKeywords: Array.isArray(profRes.data.tone_keywords) ? profRes.data.tone_keywords : [],
           };
         }
+        const claimSourceIdsMap = new Map<string, Set<string>>();
+        for (const rs of resSrcRes.data ?? []) {
+          if (!rs.evidence_claim_id) continue;
+          const set = claimSourceIdsMap.get(rs.evidence_claim_id) ?? new Set<string>();
+          if (rs.knowledge_document_id) {
+            set.add(rs.knowledge_document_id);
+          } else {
+            set.add(rs.id);
+            if (!retrievedSources.some((s) => s.id === rs.id)) {
+              retrievedSources.push({
+                id: rs.id,
+                title: rs.title || "Research Source",
+                url: rs.url || undefined,
+                type: "external",
+              });
+            }
+          }
+          claimSourceIdsMap.set(rs.evidence_claim_id, set);
+        }
+
         policies = (polRes.data ?? []).map((p) => ({ title: p.title, description: p.description, severity: p.severity }));
-        evidenceClaims = (evRes.data ?? []).map((e) => ({ id: e.id, claimText: e.claim_text }));
+        evidenceClaims = (evRes.data ?? []).map((e) => ({
+          id: e.id,
+          claimText: e.claim_text,
+          sourceIds: Array.from(claimSourceIdsMap.get(e.id) ?? []),
+        }));
         websitePages = (wpRes.data ?? []).map((r) => ({
           id: r.id,
           organizationId: r.organization_id,
@@ -1298,7 +1328,28 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
         .replace(/\s+/g, "-")
         .slice(0, 60)}-${crypto.createHash("sha256").update(genIdempotencyKey).digest("hex").slice(0, 6)}`;
 
+      const inputFingerprint = crypto
+        .createHash("sha256")
+        .update(
+          JSON.stringify({
+            brandId,
+            keywordSetId,
+            outlineId,
+            opportunityId: opportunityId || null,
+            title: resolvedTitle,
+            contentType,
+            costMode,
+            executionMode,
+            preferredModelId: preferredModelId || null,
+            requestedDeliverables: [...requestedDeliverables].sort(),
+            generateVisualAssets: Boolean(generateVisualAssets),
+            referenceNotes: [...referenceNotes],
+          })
+        )
+        .digest("hex");
+
       let reservedConfigId: string | null = null;
+      let generationLeaseToken: string | null = null;
       let articleId: string;
       let articleSlug: string = candidateSlug;
       const orgId = access.organizationId || "11111111-1111-4000-8000-111111111111";
@@ -1321,6 +1372,7 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
           p_cost_mode: costMode,
           p_execution_mode: executionMode,
           p_preferred_model_id: preferredModelId || null,
+          p_input_fingerprint: inputFingerprint,
         });
 
         if (resvErr) {
@@ -1342,21 +1394,38 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
         }
 
         if (outcome === "existing_completed" || outcome === "existing_in_progress") {
-          // If another process is currently finishing the run, poll briefly until completed
           const existingArtId = String(resv.article_id);
+          let resolvedStatus = outcome === "existing_completed" ? "completed" : "running";
           if (outcome === "existing_in_progress") {
-            for (let attempt = 0; attempt < 20; attempt++) {
+            for (let attempt = 0; attempt < 8; attempt++) {
               await new Promise((r) => setTimeout(r, 150));
               const { data: cfgCheck } = await adminDb
                 .from("content_generation_configs")
                 .select("status")
                 .eq("id", resv.config_id)
                 .maybeSingle();
-              if (cfgCheck?.status === "completed") break;
+              if (cfgCheck?.status === "completed") {
+                resolvedStatus = "completed";
+                break;
+              }
               if (cfgCheck?.status === "failed") {
                 return { status: 500, body: { error: "Concurrent generation run failed; retry to resume." } };
               }
             }
+          }
+
+          if (resolvedStatus !== "completed") {
+            return {
+              status: 202,
+              body: {
+                status: "running",
+                inProgress: true,
+                deduplicated: true,
+                articleId: existingArtId,
+                configId: resv.config_id,
+                message: "Generation is currently in progress.",
+              },
+            };
           }
 
           const existingArticle = await repo.getArticle(existingArtId, brandId);
@@ -1368,6 +1437,7 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
           return {
             status: 200,
             body: {
+              status: "completed",
               article: existingArticle,
               version: existingVersions[0] ?? null,
               workingDocument: existingDoc?.content ?? null,
@@ -1381,6 +1451,7 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
         }
 
         reservedConfigId = String(resv.config_id);
+        generationLeaseToken = resv.lease_token ? String(resv.lease_token) : null;
         articleId = String(resv.article_id);
         articleSlug = String(resv.article_slug || candidateSlug);
       } else {
@@ -1480,20 +1551,17 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
         }
 
         if (adminDb && db) {
-          const { error: cfgErr } = reservedConfigId
-            ? await adminDb
-                .from("content_generation_configs")
-                .update({
-                  orchestration_engine: genResult.orchestrationEngine,
-                  execution_trace: genResult.executionTrace,
-                  models_used: genResult.modelsUsed,
-                  total_cost_usd: genResult.totalCostUsd,
-                  status: "completed",
-                  error_message: null,
-                  updated_at: new Date().toISOString(),
+          const { error: cfgErr } =
+            reservedConfigId && generationLeaseToken
+              ? await adminDb.rpc("complete_generation_run", {
+                  p_config_id: reservedConfigId,
+                  p_lease_token: generationLeaseToken,
+                  p_orchestration_engine: genResult.orchestrationEngine,
+                  p_execution_trace: genResult.executionTrace,
+                  p_models_used: genResult.modelsUsed,
+                  p_total_cost_usd: genResult.totalCostUsd,
                 })
-                .eq("id", reservedConfigId)
-            : await adminDb.from("content_generation_configs").upsert(
+              : await adminDb.from("content_generation_configs").upsert(
                 {
                   organization_id: orgId,
                   brand_id: brandId,
@@ -1569,14 +1637,26 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
       } catch (genErr: unknown) {
         const errMsg = (genErr as Error).message || "Generation execution failed";
         if (adminDb && reservedConfigId) {
-          await adminDb
-            .from("content_generation_configs")
-            .update({
-              status: "failed",
-              error_message: errMsg.slice(0, 500),
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", reservedConfigId);
+          if (generationLeaseToken) {
+            try {
+              await adminDb.rpc("fail_generation_run", {
+                p_config_id: reservedConfigId,
+                p_lease_token: generationLeaseToken,
+                p_error: errMsg,
+              });
+            } catch {
+              // ignore stale lease failure
+            }
+          } else {
+            await adminDb
+              .from("content_generation_configs")
+              .update({
+                status: "failed",
+                error_message: errMsg.slice(0, 500),
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", reservedConfigId);
+          }
         }
         throw genErr;
       }
