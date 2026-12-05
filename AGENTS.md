@@ -31,7 +31,7 @@ Alpha concrete stack:
 - provider-neutral OmniRouter with OpenRouter as the only required live Alpha AI adapter
 - local WordPress via @wp-playground/cli for OR-P10 integration testing
 - GSC + GA4 for OR-P11
-- Stripe TEST/Sandbox for OR-P12 billing acceptance
+- Paddle Billing Sandbox for OR-P12 billing acceptance (Stripe is rejected and removed from active Alpha code)
 
 Cloudflare/R2/AI Gateway, Inngest, WPVibe, Resend and direct AI-provider APIs are optional later production/Beta adapters, not Alpha prerequisites.
 
@@ -131,7 +131,7 @@ Read `docs/FREE-ALPHA-STACK.md` and `docs/CREDENTIALS-REQUIRED.md`.
 - Before P08 require OpenRouter only.
 - P10 uses local WordPress via @wp-playground/cli; do not require WPVibe or hosted WordPress.
 - Before P11 require Google OAuth plus GSC and GA4 properties.
-- Before P12 billing acceptance require Stripe TEST/Sandbox credentials.
+- Before P12 billing acceptance require Paddle Sandbox credentials (`PADDLE_API_KEY`, `PADDLE_CLIENT_SIDE_TOKEN`, `PADDLE_WEBHOOK_SECRET`).
 - P12 automation uses Supabase Queues/Cron rather than requiring Inngest.
 - Alpha email uses Supabase Auth/in-app notifications; Resend is not required.
 - Never commit, print, log, or expose secret values.

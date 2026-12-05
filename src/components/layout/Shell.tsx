@@ -7,15 +7,27 @@ import { GrowthView } from "../views/GrowthView.tsx";
 import { BrandBrainView } from "../views/BrandBrainView.tsx";
 import { SettingsView } from "../views/SettingsView.tsx";
 import { AuthView } from "../views/AuthView.tsx";
+import { OnboardingWizard } from "../views/OnboardingWizard.tsx";
 
 export function Shell() {
-  const { currentView, navigate, loadDemoWorkspace } = useApp();
+  const { currentView, navigate, loadDemoWorkspace, isLiveSupabase, isAuthenticated, organizations } = useApp();
 
   if (currentView === "auth") {
     return (
       <AuthView
         onSuccess={() => navigate({ view: "content", section: "pipeline" })}
         onExploreDemo={() => loadDemoWorkspace()}
+      />
+    );
+  }
+
+  // First-time authenticated live customer with no organization yet enters resumable Onboarding Wizard
+  if (isLiveSupabase && isAuthenticated && organizations.length === 0) {
+    return (
+      <OnboardingWizard
+        onComplete={() => {
+          window.location.href = "/content?section=pipeline";
+        }}
       />
     );
   }

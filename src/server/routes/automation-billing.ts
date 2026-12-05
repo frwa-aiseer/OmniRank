@@ -1,16 +1,16 @@
 /**
- * OR-P12 / OR-W01 V3.0 — Automation Worker Engine & Billing/Entitlements Router
+ * OR-P12 / OR-W01 V3.5 — Automation Worker Engine & Provider-Neutral Paddle Billing Router
  *
  * Implements:
  * 1. Real Supabase-backed Workflow Worker (`executeWorkflowWorkerBatch`) using
  *    atomic `claim_next_workflow_run` RPC (`FOR UPDATE SKIP LOCKED`), real step
  *    execution (`workflow_steps`), retries with backoff, cancellation, and
  *    `in_app_notifications` persistence.
- * 2. Cryptographic Stripe Sandbox Webhook (`POST /api/ops/billing/stripe/webhook`)
- *    verifying HMAC-SHA256 against the exact original `req.rawBody` bytes, atomic
- *    `stripe_webhook_events` deduplication (unique constraint), checked DB
- *    persistence, and real `org_subscriptions` updates.
- * 3. Server-authoritative Billing Summary & Monthly Article Runs Entitlements.
+ * 2. Provider-Neutral Billing & Paddle Sandbox Webhook (`POST /api/ops/billing/paddle/webhook`)
+ *    verifying `Paddle-Signature` (HMAC-SHA256) against exact original `req.rawBody` bytes,
+ *    atomic `billing_webhook_events` deduplication, out-of-order event protection, failed-event
+ *    retry recovery, cross-tenant customer isolation, and real `org_subscriptions` updates.
+ * 3. Server-authoritative Checkout, Subscription Management, Portal & Monthly Article Runs Entitlements.
  */
 
 import crypto from "node:crypto";
@@ -28,52 +28,16 @@ import { PublishingService } from "../publishing/service.ts";
 import { syncBrandGoogleAnalytics } from "./growth.ts";
 import { fetchWebsitePageSnapshot, parseSitemapUrls } from "../brand-brain/website-knowledge.ts";
 import { validateWordPressEndpointUrl } from "../publishing/endpoint-security.ts";
+import {
+  paddleBillingAdapter,
+  isPaddleConfigured,
+  isPaddleWebhookConfigured,
+  getPaddleEnvironment,
+  verifyPaddleWebhookSignature,
+} from "../billing/paddle-adapter.ts";
 
 export const automationBillingRouter = Router();
-
-export function isStripeSandboxConfigured(): boolean {
-  return Boolean(
-    process.env.STRIPE_SECRET_KEY &&
-      process.env.STRIPE_WEBHOOK_SECRET &&
-      !process.env.STRIPE_SECRET_KEY.includes("placeholder") &&
-      !process.env.STRIPE_WEBHOOK_SECRET.includes("placeholder")
-  );
-}
-
-export function verifyStripeWebhookSignature(
-  rawBody: string,
-  signatureHeader: string | undefined,
-  webhookSecret: string,
-  toleranceSeconds = 300
-): { valid: boolean; error?: string } {
-  if (!signatureHeader || !webhookSecret) {
-    return { valid: false, error: "Missing Stripe signature header or webhook secret" };
-  }
-  const parts = signatureHeader.split(",").reduce<Record<string, string>>((acc, item) => {
-    const [k, v] = item.split("=");
-    if (k && v) acc[k.trim()] = v.trim();
-    return acc;
-  }, {});
-
-  const timestamp = Number(parts.t);
-  const v1 = parts.v1;
-  if (!timestamp || !v1) return { valid: false, error: "Malformed Stripe-Signature header" };
-
-  const nowSeconds = Math.floor(Date.now() / 1000);
-  if (Math.abs(nowSeconds - timestamp) > toleranceSeconds) {
-    return { valid: false, error: "Stripe webhook timestamp outside tolerance window" };
-  }
-
-  const signedPayload = `${timestamp}.${rawBody}`;
-  const expected = crypto.createHmac("sha256", webhookSecret).update(signedPayload, "utf8").digest("hex");
-
-  const sigBuf = Buffer.from(v1, "utf8");
-  const expBuf = Buffer.from(expected, "utf8");
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return { valid: false, error: "Invalid Stripe webhook signature" };
-  }
-  return { valid: true };
-}
+export { verifyPaddleWebhookSignature, isPaddleConfigured, isPaddleWebhookConfigured, getPaddleEnvironment };
 
 // ============================================================================
 // 1. REAL SUPABASE WORKFLOW WORKER EXECUTION ENGINE (Zero Placeholder Outcomes)
@@ -585,20 +549,38 @@ automationBillingRouter.get("/notifications", authenticateRequest, async (req: R
 });
 
 // ============================================================================
-// 3. BILLING, ENTITLEMENTS & RAW-BODY STRIPE SANDBOX WEBHOOK
+// 3. PROVIDER-NEUTRAL BILLING, ENTITLEMENTS & PADDLE SANDBOX WEBHOOK
 // ============================================================================
+function resolveServerPaddlePriceId(planCode: string, dbPriceId?: string | null): string | null {
+  if (dbPriceId && dbPriceId.trim()) return dbPriceId.trim();
+  const envMap: Record<string, string | undefined> = {
+    starter_monthly: process.env.PADDLE_PRICE_STARTER_MONTHLY,
+    growth_monthly: process.env.PADDLE_PRICE_GROWTH_MONTHLY,
+    scale_monthly: process.env.PADDLE_PRICE_SCALE_MONTHLY,
+  };
+  const fromEnv = envMap[planCode]?.trim();
+  return fromEnv && !fromEnv.includes("placeholder") ? fromEnv : null;
+}
+
 automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, async (req: Request, res: Response) => {
   try {
     const { orgId } = req.params;
     const access = await resolveOrgRouteAuth(req, orgId, ["owner", "admin"]);
     if (!access.allowed) return void res.status(access.status).json({ error: access.error });
 
-    const stripeConfigured = isStripeSandboxConfigured();
+    const paddleConfigured = isPaddleConfigured();
+    const paddleWebhookConfigured = isPaddleWebhookConfigured();
+    const paddleEnvironment = getPaddleEnvironment();
+    const paddleClientToken = process.env.PADDLE_CLIENT_SIDE_TOKEN?.trim() || null;
     const periodKey = new Date().toISOString().slice(0, 7);
 
     if (access.isDemo) {
       return void res.json({
-        stripeConfigured,
+        billingProvider: "paddle",
+        paddleEnvironment,
+        paddleConfigured,
+        paddleWebhookConfigured,
+        paddleClientToken,
         periodKey,
         plan: { code: "alpha_free", name: "Alpha Free", monthlyArticleRunsLimit: 25, monthlyAiBudgetUsd: 5.0 },
         usage: { articleRunsUsed: 0, aiSpendUsd: 0, alphaBudgetCapUsd: Number(process.env.OPENROUTER_ALPHA_BUDGET_USD ?? 5) },
@@ -617,7 +599,10 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
     if (dbErr) return void res.status(500).json({ error: `Failed to load billing summary: ${dbErr.message}` });
 
     const plans = plansRes.data ?? [];
-    const activePlanCode = subRes.data?.plan_code || "alpha_free";
+    const activePlanCode =
+      subRes.data?.entitlement_state === "free_fallback" || subRes.data?.status === "canceled"
+        ? "alpha_free"
+        : subRes.data?.plan_code || "alpha_free";
     const activePlan = plans.find((p) => p.code === activePlanCode) || {
       code: "alpha_free",
       name: "Alpha Free",
@@ -636,7 +621,11 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
     }, 0);
 
     res.json({
-      stripeConfigured,
+      billingProvider: "paddle",
+      paddleEnvironment,
+      paddleConfigured,
+      paddleWebhookConfigured,
+      paddleClientToken,
       periodKey,
       subscription: subRes.data ?? null,
       plans,
@@ -657,53 +646,255 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
   }
 });
 
-automationBillingRouter.post("/billing/stripe/webhook", async (req: Request, res: Response) => {
+automationBillingRouter.post("/billing/:orgId/checkout", authenticateRequest, async (req: Request, res: Response) => {
   try {
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || "";
-    if (!webhookSecret || webhookSecret.includes("placeholder")) {
+    const { orgId } = req.params;
+    const access = await resolveOrgRouteAuth(req, orgId, ["owner", "admin"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    // Reject forged client-supplied provider prices, customer IDs, or organization IDs!
+    if (body.providerPriceId || body.priceId || body.providerCustomerId || body.customerId) {
+      return void res.status(400).json({
+        error: "Client-supplied provider price or customer identifiers are rejected. Specify only planCode.",
+      });
+    }
+    if (body.organizationId && body.organizationId !== orgId) {
+      return void res.status(403).json({ error: "Cross-tenant organizationId mismatch rejected." });
+    }
+
+    const planCode = typeof body.planCode === "string" ? body.planCode.trim() : "";
+    if (!planCode) return void res.status(400).json({ error: "planCode is required" });
+    if (planCode === "alpha_free") {
+      return void res.json({
+        checkoutRequired: false,
+        planCode: "alpha_free",
+        message: "Alpha Free plan requires no Paddle checkout or payment details.",
+      });
+    }
+
+    if (!isPaddleConfigured()) {
       return void res.status(503).json({
-        error: "Stripe webhook secret (STRIPE_WEBHOOK_SECRET) is not configured.",
+        error: "Paddle Sandbox API credentials (PADDLE_API_KEY) are not configured on the server.",
+        credentialRequired: true,
+        requiredEnv: ["BILLING_PROVIDER", "PADDLE_ENVIRONMENT", "PADDLE_API_KEY", "PADDLE_CLIENT_SIDE_TOKEN", "PADDLE_WEBHOOK_SECRET"],
+      });
+    }
+
+    const adminDb = getAdminSupabaseClient();
+    const { data: plan, error: planErr } = await adminDb
+      .from("billing_plans")
+      .select("code, name, active, provider_price_id")
+      .eq("code", planCode)
+      .maybeSingle();
+    if (planErr || !plan || !plan.active) {
+      return void res.status(400).json({ error: `Invalid or inactive billing plan '${planCode}'` });
+    }
+
+    const serverPriceId = resolveServerPaddlePriceId(plan.code, plan.provider_price_id);
+    if (!serverPriceId) {
+      return void res.status(503).json({
+        error: `No Paddle Sandbox price ID configured for plan '${plan.code}'.`,
         credentialRequired: true,
       });
     }
 
-    // ALWAYS verify HMAC-SHA256 against the exact original raw HTTP body bytes
+    const { data: existingSub } = await adminDb
+      .from("org_subscriptions")
+      .select("provider_customer_id")
+      .eq("organization_id", orgId)
+      .maybeSingle();
+
+    const idempotencyKey =
+      (typeof body.idempotencyKey === "string" && body.idempotencyKey.trim()) ||
+      `checkout:${orgId}:${plan.code}:${new Date().toISOString().slice(0, 13)}`;
+
+    // Reuse existing created checkout session on retry/abandonment (prevents duplicate transactions)
+    const { data: existingSession } = await adminDb
+      .from("billing_checkout_sessions")
+      .select("*")
+      .eq("organization_id", orgId)
+      .eq("idempotency_key", idempotencyKey)
+      .maybeSingle();
+
+    if (existingSession && existingSession.provider_transaction_id && existingSession.status === "created") {
+      return void res.json({
+        checkoutRequired: true,
+        reused: true,
+        checkoutSessionId: existingSession.id,
+        providerTransactionId: existingSession.provider_transaction_id,
+        environment: getPaddleEnvironment(),
+        clientToken: process.env.PADDLE_CLIENT_SIDE_TOKEN?.trim() || null,
+      });
+    }
+
+    const checkoutSessionId = crypto.randomUUID();
+    const { error: sessErr } = await adminDb.from("billing_checkout_sessions").insert({
+      id: checkoutSessionId,
+      organization_id: orgId,
+      initiated_by: access.userId,
+      billing_provider: "paddle",
+      plan_code: plan.code,
+      provider_price_id: serverPriceId,
+      status: "created",
+      idempotency_key: idempotencyKey,
+    });
+    if (sessErr) return void res.status(500).json({ error: `Failed to create checkout session: ${sessErr.message}` });
+
+    const created = await paddleBillingAdapter.createCheckoutSession({
+      organizationId: orgId,
+      checkoutSessionId,
+      planCode: plan.code,
+      providerPriceId: serverPriceId,
+      providerCustomerId: existingSub?.provider_customer_id ?? null,
+      successUrl: `${process.env.APP_URL || "http://localhost:3000"}/settings?tab=billing&checkout=pending`,
+    });
+
+    await adminDb
+      .from("billing_checkout_sessions")
+      .update({ provider_transaction_id: created.providerTransactionId, updated_at: new Date().toISOString() })
+      .eq("id", checkoutSessionId);
+
+    res.status(201).json({
+      checkoutRequired: true,
+      reused: false,
+      checkoutSessionId,
+      providerTransactionId: created.providerTransactionId,
+      checkoutUrl: created.checkoutUrl,
+      environment: getPaddleEnvironment(),
+      clientToken: process.env.PADDLE_CLIENT_SIDE_TOKEN?.trim() || null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+automationBillingRouter.post("/billing/:orgId/subscription/change", authenticateRequest, async (req: Request, res: Response) => {
+  try {
+    const { orgId } = req.params;
+    const access = await resolveOrgRouteAuth(req, orgId, ["owner", "admin"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (!isPaddleConfigured()) return void res.status(503).json({ error: "Paddle API key is not configured.", credentialRequired: true });
+
+    const { planCode } = req.body as { planCode?: string };
+    if (!planCode) return void res.status(400).json({ error: "planCode is required" });
+
+    const adminDb = getAdminSupabaseClient();
+    const [subRes, planRes] = await Promise.all([
+      adminDb.from("org_subscriptions").select("*").eq("organization_id", orgId).maybeSingle(),
+      adminDb.from("billing_plans").select("*").eq("code", planCode).eq("active", true).maybeSingle(),
+    ]);
+    if (!subRes.data?.provider_subscription_id) {
+      return void res.status(400).json({ error: "No active Paddle subscription found for this organization." });
+    }
+    if (!planRes.data) return void res.status(400).json({ error: `Invalid or inactive plan '${planCode}'` });
+
+    const newPriceId = resolveServerPaddlePriceId(planRes.data.code, planRes.data.provider_price_id);
+    if (!newPriceId) return void res.status(503).json({ error: `No Paddle price ID configured for plan '${planCode}'.` });
+
+    const updated = await paddleBillingAdapter.changePlan(subRes.data.provider_subscription_id, newPriceId);
+    res.json({ updated: true, subscription: updated });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+automationBillingRouter.post("/billing/:orgId/subscription/cancel", authenticateRequest, async (req: Request, res: Response) => {
+  try {
+    const { orgId } = req.params;
+    const access = await resolveOrgRouteAuth(req, orgId, ["owner", "admin"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (!isPaddleConfigured()) return void res.status(503).json({ error: "Paddle API key is not configured.", credentialRequired: true });
+
+    const adminDb = getAdminSupabaseClient();
+    const { data: sub } = await adminDb
+      .from("org_subscriptions")
+      .select("provider_subscription_id")
+      .eq("organization_id", orgId)
+      .maybeSingle();
+    if (!sub?.provider_subscription_id) {
+      return void res.status(400).json({ error: "No active Paddle subscription found for this organization." });
+    }
+
+    const effectiveFrom = req.body?.effectiveFrom === "immediately" ? "immediately" : "next_billing_period";
+    const canceled = await paddleBillingAdapter.cancelSubscription(sub.provider_subscription_id, effectiveFrom);
+    res.json({ canceled: true, subscription: canceled });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+automationBillingRouter.post("/billing/:orgId/portal", authenticateRequest, async (req: Request, res: Response) => {
+  try {
+    const { orgId } = req.params;
+    const access = await resolveOrgRouteAuth(req, orgId, ["owner", "admin"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (!isPaddleConfigured()) return void res.status(503).json({ error: "Paddle API key is not configured.", credentialRequired: true });
+
+    const adminDb = getAdminSupabaseClient();
+    const { data: sub } = await adminDb
+      .from("org_subscriptions")
+      .select("provider_customer_id, provider_subscription_id")
+      .eq("organization_id", orgId)
+      .maybeSingle();
+    if (!sub?.provider_customer_id) {
+      return void res.status(400).json({ error: "No Paddle customer record found for this organization." });
+    }
+
+    const portal = await paddleBillingAdapter.createPortalSession(
+      sub.provider_customer_id,
+      sub.provider_subscription_id ? [sub.provider_subscription_id] : undefined
+    );
+    res.json(portal);
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+automationBillingRouter.post("/billing/paddle/webhook", async (req: Request, res: Response) => {
+  try {
+    const webhookSecret = process.env.PADDLE_WEBHOOK_SECRET?.trim() || "";
+    if (!webhookSecret || webhookSecret.includes("placeholder")) {
+      return void res.status(503).json({
+        error: "Paddle webhook secret (PADDLE_WEBHOOK_SECRET) is not configured.",
+        credentialRequired: true,
+      });
+    }
+
+    // ALWAYS verify HMAC-SHA256 Paddle-Signature against the exact original raw HTTP body bytes
     const rawBody =
       (req as Request & { rawBody?: string }).rawBody ??
       (typeof req.body === "string" ? req.body : JSON.stringify(req.body ?? {}));
 
-    const sigCheck = verifyStripeWebhookSignature(
+    const sigCheck = verifyPaddleWebhookSignature(
       rawBody,
-      req.headers["stripe-signature"] as string | undefined,
+      req.headers["paddle-signature"] as string | undefined,
       webhookSecret
     );
     if (!sigCheck.valid) {
-      return void res.status(400).json({ error: sigCheck.error || "Invalid Stripe signature" });
+      return void res.status(400).json({ error: sigCheck.error || "Invalid Paddle signature" });
     }
 
-    const event = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
-    const stripeEventId = event?.id as string | undefined;
-    const eventType = event?.type as string | undefined;
-    if (!stripeEventId || !eventType) {
-      return void res.status(400).json({ error: "Invalid Stripe event payload" });
+    const payload = (typeof req.body === "string" ? JSON.parse(req.body) : req.body) as Record<string, unknown>;
+    const normalized = paddleBillingAdapter.parseWebhookEvent(payload);
+    if (!normalized) {
+      return void res.status(400).json({ error: "Invalid Paddle webhook event payload (missing event_id or event_type)" });
     }
-
-    const obj = (event?.data?.object ?? {}) as Record<string, unknown>;
-    const meta = (obj.metadata ?? {}) as Record<string, string>;
-    const orgId = meta.organization_id || null;
 
     if (!isLiveSupabaseConfigured()) {
-      return void res.json({ received: true, deduplicated: false, mode: "test" });
+      return void res.json({ received: true, deduplicated: false, mode: "test", eventType: normalized.eventType });
     }
 
     const adminDb = getAdminSupabaseClient();
 
     // 1. Durable recoverable event reservation: NEVER mark 'processed' before business processing succeeds!
-    const { error: insErr } = await adminDb.from("stripe_webhook_events").insert({
-      stripe_event_id: stripeEventId,
-      event_type: eventType,
-      organization_id: orgId,
-      payload: event,
+    const { error: insErr } = await adminDb.from("billing_webhook_events").insert({
+      billing_provider: "paddle",
+      provider_event_id: normalized.providerEventId,
+      event_type: normalized.eventType,
+      organization_id: normalized.organizationId,
+      occurred_at: normalized.occurredAt,
+      payload,
       status: "processing",
       attempts: 1,
       updated_at: new Date().toISOString(),
@@ -711,138 +902,213 @@ automationBillingRouter.post("/billing/stripe/webhook", async (req: Request, res
 
     if (insErr) {
       if (insErr.code !== "23505") {
-        return void res.status(500).json({ error: `Failed to persist Stripe event: ${insErr.message}` });
+        return void res.status(500).json({ error: `Failed to persist Paddle event: ${insErr.message}` });
       }
       const { data: existingEvt, error: readEvtErr } = await adminDb
-        .from("stripe_webhook_events")
+        .from("billing_webhook_events")
         .select("status, attempts, updated_at")
-        .eq("stripe_event_id", stripeEventId)
+        .eq("billing_provider", "paddle")
+        .eq("provider_event_id", normalized.providerEventId)
         .single();
       if (readEvtErr || !existingEvt) {
-        return void res.status(500).json({ error: `Failed to inspect existing Stripe event: ${readEvtErr?.message}` });
+        return void res.status(500).json({ error: `Failed to inspect existing Paddle event: ${readEvtErr?.message}` });
       }
-      if (existingEvt.status === "processed" || existingEvt.status === "ignored") {
+      if (existingEvt.status === "processed" || existingEvt.status === "ignored_out_of_order") {
         return void res.json({ received: true, deduplicated: true });
       }
       const ageMs = existingEvt.updated_at ? Date.now() - new Date(existingEvt.updated_at).getTime() : 999_999;
       if (existingEvt.status === "processing" && ageMs < 120_000) {
-        return void res.status(409).json({ error: "Stripe event is currently in progress" });
+        return void res.status(409).json({ error: "Paddle event is currently in progress" });
       }
-      // Recoverable retry of a previously failed (or timed-out processing) event
       const { error: retryClaimErr } = await adminDb
-        .from("stripe_webhook_events")
+        .from("billing_webhook_events")
         .update({
           status: "processing",
           attempts: Number(existingEvt.attempts ?? 1) + 1,
           error_message: null,
           updated_at: new Date().toISOString(),
         })
-        .eq("stripe_event_id", stripeEventId);
+        .eq("billing_provider", "paddle")
+        .eq("provider_event_id", normalized.providerEventId);
       if (retryClaimErr) {
-        return void res.status(500).json({ error: `Failed to reclaim failed Stripe event: ${retryClaimErr.message}` });
+        return void res.status(500).json({ error: `Failed to reclaim failed Paddle event: ${retryClaimErr.message}` });
       }
     }
 
     const markFailedAndRespond = async (httpStatus: number, message: string) => {
       await adminDb
-        .from("stripe_webhook_events")
+        .from("billing_webhook_events")
         .update({
           status: "failed",
           error_message: message.slice(0, 500),
           updated_at: new Date().toISOString(),
         })
-        .eq("stripe_event_id", stripeEventId);
+        .eq("billing_provider", "paddle")
+        .eq("provider_event_id", normalized.providerEventId);
       res.status(httpStatus).json({ error: message });
     };
 
-    const isSubscriptionEvent =
-      eventType === "checkout.session.completed" ||
-      eventType === "customer.subscription.updated" ||
-      eventType === "customer.subscription.deleted";
+    const isLifecycleEvent =
+      normalized.eventType.startsWith("subscription.") ||
+      normalized.eventType === "transaction.completed" ||
+      normalized.eventType === "transaction.payment_failed";
 
-    if (isSubscriptionEvent) {
-      if (!orgId) {
-        return await markFailedAndRespond(400, "Missing metadata.organization_id on Stripe subscription event");
+    let finalEventStatus: "processed" | "ignored_out_of_order" = "processed";
+
+    if (isLifecycleEvent) {
+      let orgId = normalized.organizationId;
+
+      // Resolve organization_id from existing provider_subscription_id when custom_data is absent on renewals/cancellations
+      if (!orgId && normalized.providerSubscriptionId) {
+        const { data: bySub } = await adminDb
+          .from("org_subscriptions")
+          .select("organization_id")
+          .eq("billing_provider", "paddle")
+          .eq("provider_subscription_id", normalized.providerSubscriptionId)
+          .maybeSingle();
+        orgId = bySub?.organization_id ?? null;
       }
 
-      const planCode =
-        eventType === "customer.subscription.deleted"
-          ? "alpha_free"
-          : meta.plan_code || "growth_sandbox";
-      const incomingCustomer = typeof obj.customer === "string" && obj.customer.trim() ? obj.customer.trim() : null;
-      const incomingSubId =
-        typeof obj.subscription === "string" && obj.subscription.trim()
-          ? obj.subscription.trim()
-          : typeof obj.id === "string" && eventType.startsWith("customer.subscription")
-          ? obj.id.trim()
-          : null;
+      if (!orgId) {
+        return await markFailedAndRespond(400, "Missing custom_data.organization_id on Paddle billing event");
+      }
 
-      // 2. Validate organization, active billing_plans entry, and customer/subscription ownership consistency
-      const [orgCheck, planCheck, existingSubCheck] = await Promise.all([
+      // Resolve plan_code from server-side billing_plans mapping (or fallback to alpha_free on cancel)
+      let resolvedPlanCode = normalized.planCode;
+      if (!resolvedPlanCode && normalized.providerPriceId) {
+        const { data: planByPrice } = await adminDb
+          .from("billing_plans")
+          .select("code")
+          .eq("provider_price_id", normalized.providerPriceId)
+          .maybeSingle();
+        resolvedPlanCode = planByPrice?.code ?? null;
+      }
+      if (normalized.subscriptionStatus === "canceled") {
+        resolvedPlanCode = "alpha_free";
+      }
+
+      const [orgCheck, existingSubCheck] = await Promise.all([
         adminDb.from("organizations").select("id").eq("id", orgId).maybeSingle(),
-        adminDb.from("billing_plans").select("code, active").eq("code", planCode).maybeSingle(),
-        adminDb.from("org_subscriptions").select("stripe_customer_id, stripe_subscription_id").eq("organization_id", orgId).maybeSingle(),
+        adminDb.from("org_subscriptions").select("*").eq("organization_id", orgId).maybeSingle(),
       ]);
 
       if (orgCheck.error || !orgCheck.data) {
-        return await markFailedAndRespond(400, `Invalid organization_id '${orgId}' on Stripe event`);
-      }
-      if (planCheck.error || !planCheck.data || !planCheck.data.active) {
-        return await markFailedAndRespond(400, `Invalid or inactive billing plan '${planCode}'`);
+        return await markFailedAndRespond(400, `Invalid organization_id '${orgId}' on Paddle event`);
       }
       if (existingSubCheck.error) {
         return await markFailedAndRespond(500, `Failed to verify existing subscription: ${existingSubCheck.error.message}`);
       }
+
+      const existingSub = existingSubCheck.data;
+      const effectivePlanCode = resolvedPlanCode || existingSub?.plan_code || "alpha_free";
+
+      const { data: planCheck, error: planErr } = await adminDb
+        .from("billing_plans")
+        .select("code, active, billing_interval")
+        .eq("code", effectivePlanCode)
+        .maybeSingle();
+      if (planErr || !planCheck || !planCheck.active) {
+        return await markFailedAndRespond(400, `Invalid or inactive billing plan '${effectivePlanCode}'`);
+      }
+
+      // Cross-tenant customer isolation: never let an event with a different customer ID hijack another org!
       if (
-        existingSubCheck.data?.stripe_customer_id &&
-        incomingCustomer &&
-        existingSubCheck.data.stripe_customer_id !== incomingCustomer
+        existingSub?.provider_customer_id &&
+        normalized.providerCustomerId &&
+        existingSub.provider_customer_id !== normalized.providerCustomerId
       ) {
         return await markFailedAndRespond(
           400,
-          `Stripe customer mismatch: expected '${existingSubCheck.data.stripe_customer_id}', got '${incomingCustomer}'`
+          `Paddle customer mismatch: expected '${existingSub.provider_customer_id}', got '${normalized.providerCustomerId}'`
         );
       }
 
-      const subStatus =
-        eventType === "customer.subscription.deleted"
-          ? "canceled"
-          : String(obj.status || "active");
+      // Cross-tenant subscription ownership check: reject if provider_subscription_id belongs to another org!
+      if (normalized.providerSubscriptionId) {
+        const { data: foreignSub } = await adminDb
+          .from("org_subscriptions")
+          .select("organization_id")
+          .eq("billing_provider", "paddle")
+          .eq("provider_subscription_id", normalized.providerSubscriptionId)
+          .neq("organization_id", orgId)
+          .maybeSingle();
+        if (foreignSub) {
+          return await markFailedAndRespond(
+            403,
+            `Cross-tenant Paddle subscription conflict for '${normalized.providerSubscriptionId}'`
+          );
+        }
+      }
 
-      const { error: subErr } = await adminDb.from("org_subscriptions").upsert(
-        {
-          organization_id: orgId,
-          plan_code: planCode,
-          stripe_customer_id: incomingCustomer ?? existingSubCheck.data?.stripe_customer_id ?? null,
-          stripe_subscription_id: incomingSubId ?? existingSubCheck.data?.stripe_subscription_id ?? null,
-          status: ["active", "trialing", "past_due", "canceled", "incomplete"].includes(subStatus)
-            ? subStatus
-            : "active",
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "organization_id" }
-      );
+      // Out-of-order event protection: ignore older events than last_provider_event_at
+      if (
+        normalized.occurredAt &&
+        existingSub?.last_provider_event_at &&
+        new Date(normalized.occurredAt).getTime() < new Date(existingSub.last_provider_event_at).getTime()
+      ) {
+        finalEventStatus = "ignored_out_of_order";
+      } else {
+        const nowIso = new Date().toISOString();
+        const { error: subErr } = await adminDb.from("org_subscriptions").upsert(
+          {
+            organization_id: orgId,
+            billing_provider: "paddle",
+            plan_code: effectivePlanCode,
+            provider_customer_id: normalized.providerCustomerId ?? existingSub?.provider_customer_id ?? null,
+            provider_subscription_id: normalized.providerSubscriptionId ?? existingSub?.provider_subscription_id ?? null,
+            provider_product_id: normalized.providerProductId ?? existingSub?.provider_product_id ?? null,
+            provider_price_id: normalized.providerPriceId ?? existingSub?.provider_price_id ?? null,
+            provider_transaction_id: normalized.providerTransactionId ?? existingSub?.provider_transaction_id ?? null,
+            status: normalized.subscriptionStatus ?? existingSub?.status ?? "active",
+            billing_interval: normalized.billingInterval ?? planCheck.billing_interval ?? "month",
+            current_period_start: normalized.currentPeriodStart ?? existingSub?.current_period_start ?? nowIso,
+            current_period_end:
+              normalized.currentPeriodEnd ??
+              existingSub?.current_period_end ??
+              new Date(Date.now() + 30 * 86_400_000).toISOString(),
+            cancellation_state: normalized.cancellationState ?? existingSub?.cancellation_state ?? "none",
+            entitlement_state: normalized.entitlementState ?? existingSub?.entitlement_state ?? "active",
+            last_provider_event_at: normalized.occurredAt ?? nowIso,
+            updated_at: nowIso,
+          },
+          { onConflict: "organization_id" }
+        );
+        if (subErr) {
+          return await markFailedAndRespond(500, `Failed to persist subscription: ${subErr.message}`);
+        }
 
-      if (subErr) {
-        return await markFailedAndRespond(500, `Failed to update subscription: ${subErr.message}`);
+        // Bind verified checkout session completion when checkoutSessionId is present
+        if (normalized.checkoutSessionId && normalized.isTransactionCompleted) {
+          await adminDb
+            .from("billing_checkout_sessions")
+            .update({
+              status: "completed",
+              provider_transaction_id: normalized.providerTransactionId ?? undefined,
+              updated_at: nowIso,
+            })
+            .eq("id", normalized.checkoutSessionId)
+            .eq("organization_id", orgId);
+        }
       }
     }
 
-    // 3. Mark event 'processed' ONLY AFTER business persistence succeeded!
+    // 3. Mark event processed ONLY AFTER business persistence succeeded!
     const { error: finalizeErr } = await adminDb
-      .from("stripe_webhook_events")
+      .from("billing_webhook_events")
       .update({
-        status: isSubscriptionEvent ? "processed" : "ignored",
+        status: finalEventStatus,
         error_message: null,
+        processed_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       })
-      .eq("stripe_event_id", stripeEventId);
+      .eq("billing_provider", "paddle")
+      .eq("provider_event_id", normalized.providerEventId);
 
     if (finalizeErr) {
       return void res.status(500).json({ error: `Subscription updated, but event finalization failed: ${finalizeErr.message}` });
     }
 
-    res.json({ received: true, deduplicated: false });
+    res.json({ received: true, deduplicated: false, status: finalEventStatus });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }

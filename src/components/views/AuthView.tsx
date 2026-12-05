@@ -230,6 +230,38 @@ export function AuthView({ onSuccess, onExploreDemo }: AuthViewProps) {
             {loading ? "Authenticating..." : mode === "login" ? "Sign In" : "Create Account"}
             <ArrowRight className="w-4 h-4" />
           </button>
+
+          {mode === "login" && (
+            <div className="text-right">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={async () => {
+                  if (!email.trim()) {
+                    setError("Enter your work email above to receive a password reset link.");
+                    return;
+                  }
+                  setLoading(true);
+                  setError(null);
+                  setMessage(null);
+                  try {
+                    const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+                      redirectTo: `${window.location.origin}/auth`,
+                    });
+                    if (resetErr) throw resetErr;
+                    setMessage("Password reset instructions sent if an account exists for that email.");
+                  } catch (err: unknown) {
+                    setError((err as Error).message || "Failed to request password reset.");
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+                className="text-xs text-neutral-400 hover:text-amber-400 transition-colors cursor-pointer"
+              >
+                Forgot password?
+              </button>
+            </div>
+          )}
         </form>
 
         <div className="pt-2 border-t border-neutral-700/60 flex flex-col items-center gap-2.5">

@@ -31,7 +31,7 @@ import {
   OpenRouterCatalogModel,
 } from "../server/ai-modules/orchestration.ts";
 import { deriveGrowthRecommendationsFromMetrics } from "../server/routes/growth.ts";
-import { verifyStripeWebhookSignature } from "../server/routes/automation-billing.ts";
+import { verifyPaddleWebhookSignature } from "../server/routes/automation-billing.ts";
 
 describe("OR-W01 V3.0 — Navigation Continuity & Legacy Deep-Link Redirects", () => {
   it("defaults new authenticated sessions to Content (Ideas & Pipeline)", () => {
@@ -297,7 +297,7 @@ describe("OR-W01 V3.0 — Keyword Intelligence, Orchestration, Outlines & Social
   });
 });
 
-describe("OR-W01 V3.0 — Growth Brain & Stripe Webhook Security", () => {
+describe("OR-W01 V3.0 — Growth Brain & Paddle Webhook Security", () => {
   it("derives real striking-distance and low-CTR recommendations from GSC metrics", () => {
     const recs = deriveGrowthRecommendationsFromMetrics([
       {
@@ -313,15 +313,15 @@ describe("OR-W01 V3.0 — Growth Brain & Stripe Webhook Security", () => {
     expect(recs.some((r) => r.recommendationType === "ctr_optimization")).toBe(true);
   });
 
-  it("verifies Stripe HMAC-SHA256 webhook signatures and rejects tampering/replays", () => {
-    const secret = "whsec_test_secret_12345";
-    const body = JSON.stringify({ id: "evt_123", type: "checkout.session.completed" });
+  it("verifies Paddle HMAC-SHA256 webhook signatures and rejects tampering/replays", () => {
+    const secret = "pdl_ntfset_test_secret_12345";
+    const body = JSON.stringify({ event_id: "evt_123", event_type: "transaction.completed" });
     const ts = Math.floor(Date.now() / 1000);
-    const sig = crypto.createHmac("sha256", secret).update(`${ts}.${body}`, "utf8").digest("hex");
+    const sig = crypto.createHmac("sha256", secret).update(`${ts}:${body}`, "utf8").digest("hex");
 
-    expect(verifyStripeWebhookSignature(body, `t=${ts},v1=${sig}`, secret).valid).toBe(true);
-    expect(verifyStripeWebhookSignature(body + "x", `t=${ts},v1=${sig}`, secret).valid).toBe(false);
-    expect(verifyStripeWebhookSignature(body, `t=${ts - 600},v1=${sig}`, secret).valid).toBe(false);
+    expect(verifyPaddleWebhookSignature(body, `ts=${ts};h1=${sig}`, secret).valid).toBe(true);
+    expect(verifyPaddleWebhookSignature(body + "x", `ts=${ts};h1=${sig}`, secret).valid).toBe(false);
+    expect(verifyPaddleWebhookSignature(body, `ts=${ts - 600};h1=${sig}`, secret).valid).toBe(false);
   });
 });
 

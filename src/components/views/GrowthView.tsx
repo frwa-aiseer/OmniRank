@@ -16,11 +16,16 @@ import { supabase } from "../../lib/supabase/client.ts";
 
 interface GrowthSummaryResponse {
   googleOAuthConfigured: boolean;
+  connectionState?: string;
   connection: {
     status: string;
     gsc_site_url?: string;
     ga4_property_id?: string;
+    ga4_web_stream_url?: string;
+    gsc_connected?: boolean;
+    ga4_connected?: boolean;
     last_synced_at?: string;
+    last_error?: string;
   } | null;
   totals: {
     impressions: number;
@@ -57,6 +62,11 @@ export function GrowthView() {
   const [loading, setLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [discoveredGscSites, setDiscoveredGscSites] = useState<Array<{ siteUrl: string; permissionLevel: string }>>([]);
+  const [discoveredGa4Props, setDiscoveredGa4Props] = useState<Array<{ propertyId: string; displayName: string; webStreamUrl?: string | null }>>([]);
+  const [selectedGscSite, setSelectedGscSite] = useState("");
+  const [selectedGa4Prop, setSelectedGa4Prop] = useState("");
+  const [showPropertyPicker, setShowPropertyPicker] = useState(false);
 
   const getHeaders = useCallback(async () => {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -93,7 +103,7 @@ export function GrowthView() {
     loadSummary();
   }, [loadSummary]);
 
-  const handleConnectGoogle = async () => {
+  const handleConnectGoogle = async (services: Array<"gsc" | "ga4"> = ["gsc", "ga4"]) => {
     if (!brandId) return;
     setErrorMessage(null);
     setStatusMessage(null);
@@ -101,6 +111,7 @@ export function GrowthView() {
       const res = await fetch(`/api/growth/${brandId}/oauth/start`, {
         method: "POST",
         headers: await getHeaders(),
+        body: JSON.stringify({ services }),
       });
       const payload = await res.json();
       if (!res.ok) {
@@ -111,6 +122,54 @@ export function GrowthView() {
       }
     } catch (e: unknown) {
       setErrorMessage((e as Error).message);
+    }
+  };
+
+  const handleLoadProperties = async () => {
+    if (!brandId) return;
+    setErrorMessage(null);
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/growth/${brandId}/properties`, { headers: await getHeaders() });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || "Failed to discover authorized Google properties.");
+      setDiscoveredGscSites(payload.gscSites ?? []);
+      setDiscoveredGa4Props(payload.ga4Properties ?? []);
+      setSelectedGscSite(data?.connection?.gsc_site_url ?? payload.gscSites?.[0]?.siteUrl ?? "");
+      setSelectedGa4Prop(data?.connection?.ga4_property_id ?? payload.ga4Properties?.[0]?.propertyId ?? "");
+      setShowPropertyPicker(true);
+    } catch (e: unknown) {
+      setErrorMessage((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSaveProperties = async () => {
+    if (!brandId) return;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setLoading(true);
+    try {
+      const matchedGa4 = discoveredGa4Props.find((p) => p.propertyId === selectedGa4Prop);
+      const res = await fetch(`/api/growth/${brandId}/properties`, {
+        method: "POST",
+        headers: await getHeaders(),
+        body: JSON.stringify({
+          gscSiteUrl: selectedGscSite || undefined,
+          ga4PropertyId: selectedGa4Prop || undefined,
+          ga4WebStreamUrl: matchedGa4?.webStreamUrl || undefined,
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || "Failed to save property selection.");
+      setShowPropertyPicker(false);
+      setStatusMessage("Authorized Google properties saved for this brand.");
+      await loadSummary();
+    } catch (e: unknown) {
+      setErrorMessage((e as Error).message);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -207,8 +266,29 @@ export function GrowthView() {
               </button>
             </>
           )}
+          {(isConnected || data?.connection?.status === "property_selection_required") && (
+            <button
+              onClick={handleLoadProperties}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+            >
+              <span>Select Properties</span>
+            </button>
+          )}
           <button
-            onClick={handleConnectGoogle}
+            onClick={() => handleConnectGoogle(["gsc"])}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+          >
+            <span>GSC Only</span>
+          </button>
+          <button
+            onClick={() => handleConnectGoogle(["ga4"])}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 bg-white text-xs font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+          >
+            <span>GA4 Only</span>
+          </button>
+          <button
+            onClick={() => handleConnectGoogle(["gsc", "ga4"])}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 transition cursor-pointer"
           >
             <Link2 className="w-3.5 h-3.5" />
@@ -239,20 +319,77 @@ export function GrowthView() {
         </div>
       )}
 
+      {showPropertyPicker && (
+        <div className="p-5 rounded-xl bg-white border border-indigo-200 shadow-xs space-y-3 text-xs">
+          <div className="font-semibold text-neutral-900">Select Authorized Google Properties for This Brand</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="text-neutral-600 font-medium">Search Console Property (Optional)</span>
+              <select
+                value={selectedGscSite}
+                onChange={(e) => setSelectedGscSite(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-neutral-200 bg-white"
+              >
+                <option value="">None (Skip GSC)</option>
+                {discoveredGscSites.map((s) => (
+                  <option key={s.siteUrl} value={s.siteUrl}>
+                    {s.siteUrl} ({s.permissionLevel})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-neutral-600 font-medium">GA4 Property (Optional)</span>
+              <select
+                value={selectedGa4Prop}
+                onChange={(e) => setSelectedGa4Prop(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-neutral-200 bg-white"
+              >
+                <option value="">None (Skip GA4)</option>
+                {discoveredGa4Props.map((p) => (
+                  <option key={p.propertyId} value={p.propertyId}>
+                    {p.displayName} ({p.propertyId}){p.webStreamUrl ? ` — ${p.webStreamUrl}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleSaveProperties}
+              disabled={loading}
+              className="px-3.5 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 cursor-pointer"
+            >
+              Save Property Selection
+            </button>
+            <button
+              onClick={() => setShowPropertyPicker(false)}
+              className="px-3 py-2 rounded-lg border border-neutral-200 text-neutral-600 hover:bg-neutral-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {!isConnected && (
         <div className="p-5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs space-y-2">
           <div className="flex items-center gap-2 font-semibold text-amber-800">
             <AlertCircle className="w-4 h-4 text-amber-600" />
             <span>
-              {data?.googleOAuthConfigured
-                ? "Google Search Console & GA4 Not Connected Yet"
-                : "Google OAuth Credentials Required for Live Sync"}
+              {data?.connection?.status === "property_selection_required"
+                ? "Google Connected — Select Your Brand Properties"
+                : data?.googleOAuthConfigured
+                  ? "Google Search Console & GA4 Not Connected Yet"
+                  : "Google OAuth Credentials Required for Live Sync"}
             </span>
           </div>
           <p className="text-amber-700 leading-relaxed max-w-2xl">
-            {data?.googleOAuthConfigured
-              ? "Click Connect GSC & GA4 above to authorize read-only Search Console and Analytics access for this brand."
-              : "OmniRank never fabricates traffic, impressions, or rankings. Configure GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GSC_SITE_URL, and GA4_PROPERTY_ID on the server to enable live Growth Brain sync."}
+            {data?.connection?.status === "property_selection_required"
+              ? "Your Google account is authorized. Click Select Properties above to choose which verified Search Console site and/or GA4 property belongs to this brand."
+              : data?.googleOAuthConfigured
+                ? "Click Connect GSC & GA4 (or GSC Only / GA4 Only) above to authorize read-only access and choose your brand properties."
+                : "OmniRank never fabricates traffic, impressions, or rankings. Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET on the server to enable customer OAuth and property selection."}
           </p>
         </div>
       )}

@@ -110,10 +110,10 @@
     },
     {
       "code": "OR-P13",
-      "status": "v33_deployment_readiness_and_real_wp_browser_verified",
+      "status": "v35_paddle_google_onboarding_verified_external_logins_pending",
       "startedAt": "2026-11-28T05:00:00.000Z",
       "completedAt": null,
-      "notes": "OR-W01 V3.3 deployment readiness & real user acceptance complete (migration 00023, 26/26 test files, 347/347 tests passing in PostgreSQL 17, tsc & production build clean). Verified accurate 5-field cron + brand timezone next_run_at, Content Studio deliverable/opportunity/reference wiring, claim-to-source citation validation, dynamic ZDR openrouter:subagent verification, bounded parent+worker+tool cost estimation, HTTP 202 concurrent generation + lease_token/input_fingerprint fencing, recoverable worker scheduled publishing + REMOTE_SLUG_CONFLICT guard, real local WordPress 6.x (@wp-playground/cli) integration, full authenticated browser E2E journey from FinOps research URL to published WordPress Post #4, and read-only hosted Supabase preflight (00001..00012 deployed, 00013..00023 pending explicit authorization). Remaining live external blockers: hosted DDL authorization, Google OAuth/GSC/GA4 credentials, and Stripe Sandbox credentials."
+      "notes": "OR-W01 V3.5 complete (migration 00024, 27/27 test files, 351/351 tests passing in PostgreSQL 17, 74/74 public tables RLS, tsc & production build clean). Removed all active Stripe code and implemented provider-neutral BillingAdapter + PaddleBillingAdapter (Sandbox safety guard, anti-forgery checkout, raw-body Paddle-Signature webhook, deduplication, retry recovery, out-of-order guard, cross-tenant isolation), hardened multi-tenant Google OAuth (PKCE S256, independent GSC/GA4 scopes, zero global property defaults, GA4 webStreamUrl discovery, dedicated CREDENTIAL_ENCRYPTION_KEY, token revocation), and implemented resumable first-time customer onboarding (OnboardingWizard + /api/tenancy/onboarding + brands_select_canonical RLS fix) verified across Customer A & Customer B. Remaining unavoidable owner actions: manual sign-in on Google Cloud Console & Paddle Sandbox, and explicit authorization for hosted Supabase push (00013..00024)."
     }
   ]
 }

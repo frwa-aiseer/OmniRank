@@ -227,21 +227,21 @@ describe("OR-W01 V3.0 — Express HTTP Integration (Raw-Body Stripe Webhook, OAu
     expect(data.error).toContain("approved keywordSetId");
   });
 
-  it("verifies Stripe webhook signature against exact rawBody bytes (preserving whitespace)", async () => {
-    const prevSecret = process.env.STRIPE_WEBHOOK_SECRET;
-    const secret = "whsec_raw_body_integration_test";
-    process.env.STRIPE_WEBHOOK_SECRET = secret;
+  it("verifies Paddle webhook signature against exact rawBody bytes (preserving whitespace)", async () => {
+    const prevSecret = process.env.PADDLE_WEBHOOK_SECRET;
+    const secret = "pdl_ntfset_raw_body_integration_test";
+    process.env.PADDLE_WEBHOOK_SECRET = secret;
     try {
       // Non-canonical whitespace in raw body — JSON.stringify would fail if rawBody weren't preserved!
-      const rawBody = `{  "id": "evt_raw_123",   "type": "checkout.session.completed", "data": { "object": {} }  }`;
+      const rawBody = `{  "event_id": "evt_raw_123",   "event_type": "transaction.completed", "data": { "id": "txn_123" }  }`;
       const ts = Math.floor(Date.now() / 1000);
-      const sig = crypto.createHmac("sha256", secret).update(`${ts}.${rawBody}`, "utf8").digest("hex");
+      const sig = crypto.createHmac("sha256", secret).update(`${ts}:${rawBody}`, "utf8").digest("hex");
 
-      const okRes = await fetch(`${baseUrl}/api/ops/billing/stripe/webhook`, {
+      const okRes = await fetch(`${baseUrl}/api/ops/billing/paddle/webhook`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "stripe-signature": `t=${ts},v1=${sig}`,
+          "paddle-signature": `ts=${ts};h1=${sig}`,
         },
         body: rawBody,
       });
@@ -249,18 +249,18 @@ describe("OR-W01 V3.0 — Express HTTP Integration (Raw-Body Stripe Webhook, OAu
       const okData = await okRes.json();
       expect(okData.received).toBe(true);
 
-      const badRes = await fetch(`${baseUrl}/api/ops/billing/stripe/webhook`, {
+      const badRes = await fetch(`${baseUrl}/api/ops/billing/paddle/webhook`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "stripe-signature": `t=${ts},v1=deadbeef`,
+          "paddle-signature": `ts=${ts};h1=deadbeef`,
         },
         body: rawBody,
       });
       expect(badRes.status).toBe(400);
     } finally {
-      if (prevSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
-      else process.env.STRIPE_WEBHOOK_SECRET = prevSecret;
+      if (prevSecret === undefined) delete process.env.PADDLE_WEBHOOK_SECRET;
+      else process.env.PADDLE_WEBHOOK_SECRET = prevSecret;
     }
   });
 

@@ -39,15 +39,31 @@ export interface PublishArticleOptions {
 
 const ENCRYPTION_PREFIX = "enc:v1:";
 
+let ephemeralVitestKey: Buffer | null = null;
+
 function getCredentialEncryptionKey(): { key: Buffer; fingerprint: string } {
   const env = getServerEnv();
-  const seed =
-    process.env.CREDENTIAL_ENCRYPTION_KEY ||
-    env.SUPABASE_SECRET_KEY ||
-    "omnirank-alpha-server-vault-key-2026";
-  const key = createHash("sha256").update(seed).digest();
-  const fingerprint = createHash("sha256").update(key).digest("hex").slice(0, 12);
-  return { key, fingerprint };
+  const dedicatedKey = process.env.CREDENTIAL_ENCRYPTION_KEY?.trim();
+  const isProd = process.env.NODE_ENV === "production";
+  if (isProd && (!dedicatedKey || dedicatedKey.length < 32)) {
+    throw new Error(
+      "CREDENTIAL_ENCRYPTION_KEY (>= 32 chars) is required in production mode for credential encryption."
+    );
+  }
+  const seed = dedicatedKey || env.SUPABASE_SECRET_KEY;
+  if (seed) {
+    const key = createHash("sha256").update(seed).digest();
+    const fingerprint = createHash("sha256").update(key).digest("hex").slice(0, 12);
+    return { key, fingerprint };
+  }
+  if (process.env.VITEST === "true") {
+    if (!ephemeralVitestKey) ephemeralVitestKey = randomBytes(32);
+    const fingerprint = createHash("sha256").update(ephemeralVitestKey).digest("hex").slice(0, 12);
+    return { key: ephemeralVitestKey, fingerprint };
+  }
+  throw new Error(
+    "Missing CREDENTIAL_ENCRYPTION_KEY. Refusing to encrypt credentials without a configured server key."
+  );
 }
 
 export function encryptCredentialSecret(plainSecret: string): {

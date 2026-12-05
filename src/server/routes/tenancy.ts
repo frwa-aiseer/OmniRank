@@ -390,3 +390,215 @@ tenancyRouter.post("/verify-rls", async (req: Request, res: Response) => {
 
   res.json({ results, rlsState: hasLiveSupabase ? "RLS Configured" : "Demo Mode" });
 });
+
+// ============================================================================
+// 11. Resumable First-Time Customer Onboarding (Idempotent, User-Scoped RLS)
+// ============================================================================
+function slugifyTenantName(input: string): string {
+  const base = input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 42);
+  return base || "workspace";
+}
+
+tenancyRouter.get("/onboarding", async (req: Request, res: Response) => {
+  try {
+    const ctx = req.securityContext!;
+    if (!isLiveSupabaseConfigured() || !req.token) {
+      return void res.json({ session: null, completed: true, mode: "demo" });
+    }
+    const { createScopedUserSupabaseClient } = await import("../supabase/client.ts");
+    const db = createScopedUserSupabaseClient(req.token);
+
+    const [sessionRes, orgs] = await Promise.all([
+      db.from("onboarding_sessions").select("*").eq("user_id", ctx.userId).maybeSingle(),
+      tenancyRepo.getOrganizationsForUserAsync(ctx, req.token),
+    ]);
+
+    if (sessionRes.error) {
+      return void res.status(500).json({ error: `Failed to load onboarding state: ${sessionRes.error.message}` });
+    }
+
+    const session = sessionRes.data ?? null;
+    const completed = Boolean(session?.completed_at || (orgs.length > 0 && !session));
+    res.json({
+      session,
+      completed,
+      currentStep: session?.current_step ?? (completed ? "completed" : "organization"),
+      hasExistingOrganizations: orgs.length > 0,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+tenancyRouter.post("/onboarding/step", async (req: Request, res: Response) => {
+  try {
+    const ctx = req.securityContext!;
+    if (!isLiveSupabaseConfigured() || !req.token) {
+      return void res.json({ completed: true, redirectTo: "/content" });
+    }
+
+    const body = (req.body ?? {}) as {
+      step?: "organization" | "brand" | "website" | "brand_brain" | "integrations" | "completed";
+      brandName?: string;
+      organizationName?: string;
+      websiteUrl?: string;
+      industry?: string;
+      audience?: string;
+      contentObjective?: string;
+    };
+
+    const { createScopedUserSupabaseClient } = await import("../supabase/client.ts");
+    const db = createScopedUserSupabaseClient(req.token);
+
+    // Load or initialize user's resumable onboarding session
+    const { data: existingSession } = await db
+      .from("onboarding_sessions")
+      .select("*")
+      .eq("user_id", ctx.userId)
+      .maybeSingle();
+
+    const prevDraft = (existingSession?.draft_data && typeof existingSession.draft_data === "object"
+      ? existingSession.draft_data
+      : {}) as Record<string, unknown>;
+
+    const nextDraft = {
+      ...prevDraft,
+      ...(body.brandName !== undefined ? { brandName: body.brandName.trim() } : {}),
+      ...(body.organizationName !== undefined ? { organizationName: body.organizationName.trim() } : {}),
+      ...(body.websiteUrl !== undefined ? { websiteUrl: body.websiteUrl.trim() } : {}),
+      ...(body.industry !== undefined ? { industry: body.industry.trim() } : {}),
+      ...(body.audience !== undefined ? { audience: body.audience.trim() } : {}),
+      ...(body.contentObjective !== undefined ? { contentObjective: body.contentObjective.trim() } : {}),
+    };
+
+    let organizationId: string | null = existingSession?.organization_id ?? null;
+    let brandId: string | null = existingSession?.brand_id ?? null;
+    let websiteId: string | null = existingSession?.website_id ?? null;
+
+    const brandName = String(nextDraft.brandName || "").trim();
+    const orgName = String(nextDraft.organizationName || brandName || "My Workspace").trim();
+    const rawWebsite = String(nextDraft.websiteUrl || "").trim();
+    const cleanDomain = rawWebsite
+      ? rawWebsite.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").trim()
+      : `${slugifyTenantName(brandName || orgName)}.local`;
+
+    // Idempotently provision Organization -> Brand -> optional Website -> Brand Profile when brandName is provided
+    if (brandName && (!organizationId || !brandId || (rawWebsite && !websiteId))) {
+      if (!organizationId) {
+        const existingOrgs = await tenancyRepo.getOrganizationsForUserAsync(ctx, req.token);
+        if (existingOrgs.length > 0) {
+          organizationId = existingOrgs[0].id;
+        } else {
+          const slug = `${slugifyTenantName(orgName)}-${ctx.userId.slice(0, 6)}`;
+          const created = await tenancyRepo.createOrganizationAsync(ctx, orgName, slug, req.token);
+          organizationId = created.org.id;
+        }
+      }
+
+      if (organizationId && !brandId) {
+        const existingBrands = await tenancyRepo.getBrandsAsync(ctx, organizationId, req.token);
+        const matched = existingBrands.find((b) => b.name.toLowerCase() === brandName.toLowerCase());
+        if (matched) {
+          brandId = matched.id;
+        } else {
+          const brandSlug = `${slugifyTenantName(brandName)}-${ctx.userId.slice(0, 6)}`;
+          const createdBrand = await tenancyRepo.createBrandAsync(
+            ctx,
+            organizationId,
+            brandName,
+            brandSlug,
+            cleanDomain,
+            String(nextDraft.industry || "General"),
+            req.token
+          );
+          brandId = createdBrand.id;
+        }
+      }
+
+      if (organizationId && brandId && rawWebsite && !websiteId) {
+        const { data: existingWs } = await db
+          .from("websites")
+          .select("id")
+          .eq("brand_id", brandId)
+          .eq("domain", cleanDomain)
+          .maybeSingle();
+        if (existingWs) {
+          websiteId = existingWs.id;
+        } else {
+          const { data: createdWs } = await db
+            .from("websites")
+            .insert({
+              organization_id: organizationId,
+              brand_id: brandId,
+              domain: cleanDomain,
+              status: "active",
+            })
+            .select("id")
+            .single();
+          if (createdWs) websiteId = createdWs.id;
+        }
+      }
+
+      // Initialize Brand Brain profile from essential onboarding answers (never promoting unverified claims!)
+      if (brandId) {
+        const missionText = String(nextDraft.contentObjective || "").trim() || `Grow organic authority for ${brandName}.`;
+        const positioningText = [
+          String(nextDraft.industry || "").trim(),
+          String(nextDraft.audience || "").trim() ? `Target audience: ${String(nextDraft.audience).trim()}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+
+        await db.from("brand_profiles").upsert(
+          {
+            brand_id: brandId,
+            mission: missionText,
+            positioning_statement: positioningText || `${brandName} Brand Profile`,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "brand_id" }
+        );
+      }
+    }
+
+    const nextStep = body.step || (brandId ? "integrations" : "organization");
+    const completedAt = nextStep === "completed" ? new Date().toISOString() : existingSession?.completed_at ?? null;
+
+    const { data: savedSession, error: saveErr } = await db
+      .from("onboarding_sessions")
+      .upsert(
+        {
+          user_id: ctx.userId,
+          organization_id: organizationId,
+          brand_id: brandId,
+          website_id: websiteId,
+          current_step: nextStep,
+          draft_data: nextDraft,
+          completed_at: completedAt,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "user_id" }
+      )
+      .select("*")
+      .single();
+
+    if (saveErr) {
+      return void res.status(500).json({ error: `Failed to save onboarding step: ${saveErr.message}` });
+    }
+
+    res.json({
+      session: savedSession,
+      organizationId,
+      brandId,
+      websiteId,
+      completed: nextStep === "completed",
+      redirectTo: nextStep === "completed" ? "/content" : null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});

@@ -1,189 +1,28 @@
 {
-  "version": "3.3-OR-W01-DEPLOYMENT-READINESS-AND-REAL-USER-ACCEPTANCE",
-  "generatedAt": "2026-12-02T03:00:00Z",
-  "overallStatus": "ALPHA_RUNTIME_BROWSER_AND_REAL_WP_VERIFIED_HOSTED_EXTERNAL_CREDENTIALS_PENDING",
-  "migrationsCount": 24,
-  "migrationsVerifiedRange": "00001..00023",
+  "version": "3.5-OR-W01-AUTONOMOUS-EXTERNAL-INTEGRATIONS-ONBOARDING-PADDLE",
+  "generatedAt": "2026-12-05T10:46:00Z",
+  "overallStatus": "ALPHA_CODE_DB_ISOLATION_PADDLE_GOOGLE_ONBOARDING_VERIFIED_EXTERNAL_DASHBOARD_LOGINS_PENDING",
+  "migrationsCount": 25,
+  "migrationsVerifiedRange": "00001..00024",
   "hostedSupabaseDeployedRange": "00001..00012",
-  "hostedSupabasePendingRange": "00013..00023",
+  "hostedSupabasePendingRange": "00013..00024",
+  "activeBillingProvider": "paddle",
   "alphaBudgetCapUsd": 5.0,
   "testSuiteSummary": {
-    "testFilesPassed": 26,
-    "testsPassed": 347,
+    "testFilesPassed": 27,
+    "testsPassed": 351,
     "testsFailed": 0
   },
   "checkpoints": {
-    "W01-A": {
-      "name": "Preflight & Requirements Reconciliation",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": true,
-      "actual_external_integration_verified": true,
-      "credential_dependent_blocker": null
-    },
-    "W01-B": {
-      "name": "Navigation Continuity, Simplified Sidebar & Unified Content Studio",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": true,
-      "actual_external_integration_verified": true,
-      "credential_dependent_blocker": null
-    },
-    "W01-C": {
-      "name": "4-Column Kanban, Migrations 00019..00023 & Authoritative Overview",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": true,
-      "actual_external_integration_verified": false,
-      "credential_dependent_blocker": "Hosted Supabase project dmtmlrzrfztmcdqfixgw remains at 00001..00012; explicit operator deployment authorization required for supabase db push (00013..00023)"
-    },
-    "W01-D": {
-      "name": "Simplified 4-Section Brand Brain & Website Knowledge Engine",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": true,
-      "actual_external_integration_verified": true,
-      "credential_dependent_blocker": null
-    },
-    "W01-E": {
-      "name": "Idea Discovery Agent, Feedback Learning & Keyword Intelligence",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": true,
-      "actual_external_integration_verified": true,
-      "credential_dependent_blocker": null
-    },
-    "W01-F": {
-      "name": "OpenRouter Dynamic Catalog, Native openrouter:subagent + App-Managed Fallback, Bounded Cost, Claim-to-Source Validation & HTTP 202 Lease Fencing",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": true,
-      "actual_external_integration_verified": true,
-      "credential_dependent_blocker": null
-    },
-    "W01-G": {
-      "name": "BlockNote Editor Continuity, Unsaved Recovery, Exact-Version Brand/Evidence Audits & Immutable Approval",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": true,
-      "actual_external_integration_verified": true,
-      "credential_dependent_blocker": null
-    },
-    "W01-H": {
-      "name": "Real WordPress Publishing (@wp-playground/cli), Recoverable Worker Scheduled Publishing & Slug Ownership Guard",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": true,
-      "browser_verified": true,
-      "actual_external_integration_verified": true,
-      "credential_dependent_blocker": null
-    },
-    "W01-I": {
-      "name": "Growth Brain (OR-P11: Google OAuth, Property Authorization Validation, Token Refresh, GSC + GA4 Sync & Recommendations)",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": false,
-      "actual_external_integration_verified": false,
-      "credential_dependent_blocker": "GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GSC_SITE_URL, GA4_PROPERTY_ID not configured for live Google OAuth & GSC/GA4 sync"
-    },
-    "W01-J": {
-      "name": "Automation Engine (5-field Cron + Timezone next_run_at), Worker Lease Fencing & Recoverable Stripe Sandbox Billing",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": false,
-      "actual_external_integration_verified": false,
-      "credential_dependent_blocker": "STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and Stripe Test Price IDs not configured for live Stripe Sandbox checkout"
-    },
-    "W01-K": {
-      "name": "Full Alpha Verification, Hosted Preflight & CI Gate",
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": true,
-      "browser_verified": true,
-      "actual_external_integration_verified": false,
-      "credential_dependent_blocker": "Operator authorization for hosted Supabase DDL push (00013..00023), Google OAuth/GSC/GA4 credentials, and Stripe Sandbox credentials"
-    }
-  },
-  "requirements": {
-    "1_cron_and_brand_timezone_scheduling": {
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": false,
-      "actual_external_integration_verified": false,
-      "credential_dependent_blocker": null,
-      "evidence": [
-        "Migration 00023 adds automation_rules.next_run_at, cron_field_matches, compute_next_cron_run, trg_automation_rules_next_run, and cron-accurate enqueue_due_scheduled_workflows",
-        "Verified '30 9 * * 1-5' in America/New_York skips weekend and advances next_run_at cleanly"
-      ]
-    },
-    "2_generation_deliverables_citations_budget_and_lease_fencing": {
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": true,
-      "actual_external_integration_verified": true,
-      "credential_dependent_blocker": null,
-      "evidence": [
-        "Content Studio UI connects selectedOpportunityId, referenceUrls, referenceNotes, and deliverable checkboxes to POST /api/workflow/generate-article/:brandId",
-        "orchestration.ts uses claimSourceMap (never attaching unrelated defaultSourceRefs), dynamically selects compatible tool-capable ZDR model, requires subRes.subagentDelegated === true before reporting openrouter_subagent, and router.ts estimates parent+worker+tool costs",
-        "workflow-v3.ts & reserve_generation_run enforce lease_token + input_fingerprint and return HTTP 202 { status: 'running', inProgress: true } for incomplete concurrent runs",
-        "validateBrandRefs in article/repository.ts validates sourceRefs across knowledge_chunks, knowledge_documents, and research_sources"
-      ]
-    },
-    "3_real_wordpress_playground_and_safe_recovery": {
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": true,
-      "browser_verified": true,
-      "actual_external_integration_verified": true,
-      "credential_dependent_blocker": null,
-      "evidence": [
-        "Real local WordPress 6.x (@wp-playground/cli on http://127.0.0.1:9400) verified: App Password auth, media upload (id=4), draft create/update (id=5), future schedule (id=7), worker scheduled publish & idempotent retry (remotePostId=8), and public HTML retrieval (HTTP 200)",
-        "Browser E2E on http://127.0.0.1:3000 scheduled FinOps article 3d8d8220-fa40-4866-8710-38b32277aa53 -> durable job c96c0add-3b78-40d0-b9fe-f03215b7e7e2 -> automatic scheduler dispatch -> real WordPress Post #4 at http://127.0.0.1:9400/cloud-finops-tagging-and-unit-economics-governance-2ad5ed/",
-        "claim_due_scheduled_publishing_job recovers failed, ambiguous, and abandoned in_progress claims; assertRecoveredPostOwnership blocks overwriting unrelated remote posts with REMOTE_SLUG_CONFLICT"
-      ]
-    },
-    "4_hosted_database_preflight": {
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": false,
-      "emulator_verified": false,
-      "browser_verified": false,
-      "actual_external_integration_verified": false,
-      "credential_dependent_blocker": "Awaiting explicit operator authorization to run supabase db push for migrations 00013..00023 on dmtmlrzrfztmcdqfixgw"
-    },
-    "5_external_google_and_stripe_readiness": {
-      "code_implemented": true,
-      "postgresql_verified": true,
-      "http_contract_verified": true,
-      "emulator_verified": false,
-      "browser_verified": false,
-      "actual_external_integration_verified": false,
-      "credential_dependent_blocker": "GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, GSC_SITE_URL, GA4_PROPERTY_ID and STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, Stripe Price IDs not configured"
-    }
+    "V35-A": { "name": "Preflight & Reconciliation", "code_implemented": true, "postgresql_verified": true, "http_contract_verified": true, "browser_verified": true, "actual_external_integration_verified": false, "credential_dependent_blocker": null },
+    "V35-B": { "name": "Autonomous Google Cloud Setup", "code_implemented": true, "postgresql_verified": false, "http_contract_verified": false, "browser_verified": false, "actual_external_integration_verified": false, "credential_dependent_blocker": "Manual owner sign-in required on accounts.google.com for Google Cloud Console; gcloud CLI not installed" },
+    "V35-C": { "name": "Multi-Tenant Google Integration (PKCE, Independent Scopes, Property Selection, Encryption)", "code_implemented": true, "postgresql_verified": true, "http_contract_verified": true, "browser_verified": false, "actual_external_integration_verified": false, "credential_dependent_blocker": "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET required for live Google OAuth & GSC/GA4 sync" },
+    "V35-D": { "name": "Autonomous Paddle Sandbox Setup", "code_implemented": true, "postgresql_verified": false, "http_contract_verified": false, "browser_verified": false, "actual_external_integration_verified": false, "credential_dependent_blocker": "Manual owner sign-up/sign-in required on sandbox-login.paddle.com" },
+    "V35-E": { "name": "Billing Provider Replacement (Stripe Removed -> Provider-Neutral Paddle Engine)", "code_implemented": true, "postgresql_verified": true, "http_contract_verified": true, "browser_verified": false, "actual_external_integration_verified": false, "credential_dependent_blocker": "PADDLE_API_KEY, PADDLE_CLIENT_SIDE_TOKEN, PADDLE_WEBHOOK_SECRET, and Sandbox Price IDs required for live Paddle Sandbox checkout & webhook delivery" },
+    "V35-F": { "name": "First-Time Customer Onboarding & Optional Integrations", "code_implemented": true, "postgresql_verified": true, "http_contract_verified": true, "browser_verified": false, "actual_external_integration_verified": false, "credential_dependent_blocker": null },
+    "V35-G": { "name": "Security, Multi-Tenant Isolation (Customer A vs B) & V3.3 Regression Closure", "code_implemented": true, "postgresql_verified": true, "http_contract_verified": true, "browser_verified": true, "actual_external_integration_verified": true, "credential_dependent_blocker": null },
+    "V35-H": { "name": "Genuine External Integration Acceptance (WordPress Playground & OpenRouter Verified; Google/Paddle Pending Owner Login)", "code_implemented": true, "postgresql_verified": true, "http_contract_verified": true, "browser_verified": true, "actual_external_integration_verified": false, "credential_dependent_blocker": "Google OAuth credentials and Paddle Sandbox credentials pending owner dashboard login" },
+    "V35-I": { "name": "Migration 00024 & Hosted Deployment Preflight", "code_implemented": true, "postgresql_verified": true, "http_contract_verified": false, "browser_verified": false, "actual_external_integration_verified": false, "credential_dependent_blocker": "Explicit operator deployment authorization required for hosted Supabase push (00013..00024)" },
+    "V35-J": { "name": "Documentation, GitHub Push & CI Gate", "code_implemented": true, "postgresql_verified": true, "http_contract_verified": true, "browser_verified": true, "actual_external_integration_verified": false, "credential_dependent_blocker": null }
   }
 }

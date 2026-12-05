@@ -80,6 +80,7 @@ export function SettingsView({
 
   // Billing & Automation state
   const [billingSummary, setBillingSummary] = useState<Record<string, unknown> | null>(null);
+  const [billingActionBusy, setBillingActionBusy] = useState(false);
   const [automationData, setAutomationData] = useState<{ rules: Array<Record<string, unknown>>; runs: Array<Record<string, unknown>> }>({ rules: [], runs: [] });
   const [newRuleName, setNewRuleName] = useState("");
   const [newRuleTemplate, setNewRuleTemplate] = useState("daily_idea_discovery");
@@ -1206,36 +1207,171 @@ export function SettingsView({
 
       {/* Tab 7: Billing & Usage */}
       {activeTab === "billing" && (
-        <div className="bg-white rounded-xl border border-neutral-200 p-6 space-y-4 shadow-xs text-xs">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-neutral-900">Billing, Entitlements & AI Budget</h3>
-            <span className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-700 font-medium">
-              Stripe Sandbox: {billingSummary?.stripeConfigured ? "Configured" : "Pending Test Keys"}
+        <div className="bg-white rounded-xl border border-neutral-200 p-6 space-y-5 shadow-xs text-xs">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-neutral-900">Billing, Entitlements & AI Budget</h3>
+              <p className="text-neutral-500 mt-0.5">
+                Subscription entitlements are managed via Paddle Billing ({String(billingSummary?.paddleEnvironment || "sandbox")} mode). Free Alpha plan requires no payment details.
+              </p>
+            </div>
+            <span className="px-2.5 py-1 rounded bg-neutral-100 text-neutral-700 font-medium">
+              Paddle ({String(billingSummary?.paddleEnvironment || "sandbox")}):{" "}
+              {billingSummary?.paddleConfigured ? "Configured" : "Pending Sandbox Keys"}
             </span>
           </div>
           {billingSummary ? (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
-                <div className="text-neutral-500">Active Plan</div>
-                <div className="text-lg font-bold text-neutral-900 mt-1">
-                  {String((billingSummary.plan as Record<string, unknown>)?.name || "Alpha Free")}
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
+                  <div className="text-neutral-500">Active Plan</div>
+                  <div className="text-lg font-bold text-neutral-900 mt-1">
+                    {String((billingSummary.plan as Record<string, unknown>)?.name || "Alpha Free")}
+                  </div>
+                  <div className="text-[11px] text-neutral-500 mt-1">
+                    Status: {String((billingSummary.subscription as Record<string, unknown> | null)?.status || "active")}
+                  </div>
+                </div>
+                <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
+                  <div className="text-neutral-500">Monthly Article Runs</div>
+                  <div className="text-lg font-bold text-neutral-900 mt-1">
+                    {String((billingSummary.usage as Record<string, unknown>)?.articleRunsUsed ?? 0)} /{" "}
+                    {String((billingSummary.plan as Record<string, unknown>)?.monthlyArticleRunsLimit ?? 25)}
+                  </div>
+                </div>
+                <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
+                  <div className="text-neutral-500">Cumulative Alpha AI Spend</div>
+                  <div className="text-lg font-bold text-neutral-900 mt-1">
+                    ${Number((billingSummary.usage as Record<string, unknown>)?.aiSpendUsd ?? 0).toFixed(4)} / $
+                    {Number((billingSummary.usage as Record<string, unknown>)?.alphaBudgetCapUsd ?? 5).toFixed(2)}
+                  </div>
                 </div>
               </div>
-              <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
-                <div className="text-neutral-500">Monthly Article Runs</div>
-                <div className="text-lg font-bold text-neutral-900 mt-1">
-                  {String((billingSummary.usage as Record<string, unknown>)?.articleRunsUsed ?? 0)} /{" "}
-                  {String((billingSummary.plan as Record<string, unknown>)?.monthlyArticleRunsLimit ?? 25)}
+
+              <div className="space-y-2 pt-2">
+                <div className="font-semibold text-neutral-900">Available Plans</div>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {((billingSummary.plans as Array<Record<string, unknown>>) || []).map((planRow) => {
+                    const code = String(planRow.code || "");
+                    const isCurrent = code === String((billingSummary.plan as Record<string, unknown>)?.code || "alpha_free");
+                    const cents = Number(planRow.price_usd_cents ?? 0);
+                    return (
+                      <div key={code} className={`p-4 rounded-lg border space-y-2 ${isCurrent ? "border-indigo-400 bg-indigo-50/40" : "border-neutral-200 bg-white"}`}>
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-neutral-900">{String(planRow.name || code)}</span>
+                          {Boolean(planRow.is_test_pricing) && cents > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-medium">Test Pricing</span>
+                          )}
+                        </div>
+                        <div className="text-base font-bold text-neutral-900">
+                          {cents === 0 ? "Free" : `$${(cents / 100).toFixed(0)} / ${String(planRow.billing_interval || "mo")}`}
+                        </div>
+                        <div className="text-neutral-600">
+                          {String(planRow.monthly_article_runs_limit ?? 25)} article runs / mo · Up to {String(planRow.max_brands ?? 3)} brands
+                        </div>
+                        <button
+                          disabled={isCurrent || billingActionBusy || code === "alpha_free"}
+                          onClick={async () => {
+                            if (!currentOrg?.id) return;
+                            setBillingActionBusy(true);
+                            setActionError(null);
+                            setActionSuccess(null);
+                            try {
+                              const { data: sessionData } = await supabase.auth.getSession();
+                              const token = sessionData.session?.access_token || "demo-token";
+                              const res = await fetch(`/api/ops/billing/${currentOrg.id}/checkout`, {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+                                body: JSON.stringify({ planCode: code }),
+                              });
+                              const payload = await res.json();
+                              if (!res.ok) throw new Error(payload.error || "Unable to start Paddle checkout.");
+                              if (payload.checkoutUrl) {
+                                window.open(payload.checkoutUrl, "_blank", "noopener,noreferrer");
+                                setActionSuccess(`Paddle Sandbox checkout created (${payload.providerTransactionId}). Entitlements activate after verified webhook confirmation.`);
+                              } else {
+                                setActionSuccess(`Checkout session created (${payload.providerTransactionId || payload.planCode}).`);
+                              }
+                            } catch (e: unknown) {
+                              setActionError((e as Error).message);
+                            } finally {
+                              setBillingActionBusy(false);
+                            }
+                          }}
+                          className={`w-full py-1.5 px-3 rounded-lg font-medium transition ${
+                            isCurrent
+                              ? "bg-neutral-200 text-neutral-600 cursor-default"
+                              : code === "alpha_free"
+                                ? "bg-neutral-100 text-neutral-500 cursor-default"
+                                : "bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer"
+                          }`}
+                        >
+                          {isCurrent ? "Current Plan" : code === "alpha_free" ? "Included Free" : "Select via Paddle Sandbox"}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-              <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
-                <div className="text-neutral-500">Cumulative Alpha AI Spend</div>
-                <div className="text-lg font-bold text-neutral-900 mt-1">
-                  ${Number((billingSummary.usage as Record<string, unknown>)?.aiSpendUsd ?? 0).toFixed(4)} / $
-                  {Number((billingSummary.usage as Record<string, unknown>)?.alphaBudgetCapUsd ?? 5).toFixed(2)}
+
+              {Boolean((billingSummary.subscription as Record<string, unknown> | null)?.provider_subscription_id) && (
+                <div className="flex items-center gap-2 pt-2 border-t border-neutral-100">
+                  <button
+                    disabled={billingActionBusy}
+                    onClick={async () => {
+                      if (!currentOrg?.id) return;
+                      setBillingActionBusy(true);
+                      setActionError(null);
+                      try {
+                        const { data: sessionData } = await supabase.auth.getSession();
+                        const token = sessionData.session?.access_token || "demo-token";
+                        const res = await fetch(`/api/ops/billing/${currentOrg.id}/portal`, {
+                          method: "POST",
+                          headers: { Authorization: `Bearer ${token}` },
+                        });
+                        const payload = await res.json();
+                        if (!res.ok) throw new Error(payload.error || "Unable to open Paddle customer portal.");
+                        if (payload.portalUrl) window.open(payload.portalUrl, "_blank", "noopener,noreferrer");
+                      } catch (e: unknown) {
+                        setActionError((e as Error).message);
+                      } finally {
+                        setBillingActionBusy(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50 font-medium cursor-pointer"
+                  >
+                    Manage Subscription (Paddle Portal)
+                  </button>
+                  <button
+                    disabled={billingActionBusy}
+                    onClick={async () => {
+                      if (!currentOrg?.id || !window.confirm("Schedule cancellation at end of current billing period?")) return;
+                      setBillingActionBusy(true);
+                      setActionError(null);
+                      try {
+                        const { data: sessionData } = await supabase.auth.getSession();
+                        const token = sessionData.session?.access_token || "demo-token";
+                        const res = await fetch(`/api/ops/billing/${currentOrg.id}/subscription/cancel`, {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+                          body: JSON.stringify({ effectiveFrom: "next_billing_period" }),
+                        });
+                        const payload = await res.json();
+                        if (!res.ok) throw new Error(payload.error || "Unable to cancel subscription.");
+                        setActionSuccess("Cancellation requested with Paddle. Status updates upon verified webhook confirmation.");
+                      } catch (e: unknown) {
+                        setActionError((e as Error).message);
+                      } finally {
+                        setBillingActionBusy(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 font-medium cursor-pointer"
+                  >
+                    Cancel Subscription
+                  </button>
                 </div>
-              </div>
-            </div>
+              )}
+            </>
           ) : (
             <p className="text-neutral-500">Loading organization billing and entitlement summary…</p>
           )}

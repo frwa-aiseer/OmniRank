@@ -59,10 +59,10 @@ import * as kwIntel from "../server/keywords/intelligence.ts";
 
 const hasPg = Boolean(process.env.TEST_DATABASE_URL || process.env.PGDATABASE);
 
-function signStripePayload(rawBody: string, secret: string): string {
+function signPaddlePayload(rawBody: string, secret: string): string {
   const ts = Math.floor(Date.now() / 1000);
-  const sig = crypto.createHmac("sha256", secret).update(`${ts}.${rawBody}`, "utf8").digest("hex");
-  return `t=${ts},v1=${sig}`;
+  const sig = crypto.createHmac("sha256", secret).update(`${ts}:${rawBody}`, "utf8").digest("hex");
+  return `ts=${ts};h1=${sig}`;
 }
 
 describe.skipIf(!hasPg)("OR-W01 V3.2 — Acceptance-Test-Driven Release Closure (Real PostgreSQL + HTTP + Local WordPress)", () => {
@@ -90,8 +90,8 @@ describe.skipIf(!hasPg)("OR-W01 V3.2 — Acceptance-Test-Driven Release Closure 
       "SUPABASE_SECRET_KEY",
       "DEMO_MODE",
       "ALLOW_LOCAL_WORDPRESS_TEST",
-      "STRIPE_WEBHOOK_SECRET",
-      "STRIPE_SECRET_KEY",
+      "PADDLE_WEBHOOK_SECRET",
+      "PADDLE_API_KEY",
       "GOOGLE_CLIENT_ID",
       "GOOGLE_CLIENT_SECRET",
       "OPENROUTER_API_KEY",
@@ -106,8 +106,8 @@ describe.skipIf(!hasPg)("OR-W01 V3.2 — Acceptance-Test-Driven Release Closure 
     process.env.SUPABASE_SECRET_KEY = pgGateway.serviceKey;
     process.env.DEMO_MODE = "false";
     process.env.ALLOW_LOCAL_WORDPRESS_TEST = "true";
-    process.env.STRIPE_WEBHOOK_SECRET = "whsec_v32_test_secret_key_123456";
-    process.env.STRIPE_SECRET_KEY = "sk_test_v32_sandbox_key_123456";
+    process.env.PADDLE_WEBHOOK_SECRET = "pdl_ntfset_v32_test_secret_key_123456";
+    process.env.PADDLE_API_KEY = "pdl_sdbx_apikey_v32_sandbox_key_123456";
     process.env.GOOGLE_CLIENT_ID = "v32-google-client-id.apps.googleusercontent.com";
     process.env.GOOGLE_CLIENT_SECRET = "v32-google-client-secret";
     process.env.OPENROUTER_API_KEY = "sk-or-v1-test-intercepted-key";
@@ -718,40 +718,39 @@ describe.skipIf(!hasPg)("OR-W01 V3.2 — Acceptance-Test-Driven Release Closure 
       globalThis.fetch = origFetch;
     }
 
-    // 5b. Stripe webhook failed subscription persistence followed by retry of the SAME signed event!
+    // 5b. Paddle webhook failed subscription persistence followed by retry of the SAME signed event!
     const evtId = `evt_v32_retry_${crypto.randomUUID().slice(0, 8)}`;
-    const rawStripeBody = JSON.stringify({
-      id: evtId,
-      type: "customer.subscription.updated",
+    const rawPaddleBody = JSON.stringify({
+      event_id: evtId,
+      event_type: "subscription.updated",
+      occurred_at: new Date().toISOString(),
       data: {
-        object: {
-          id: "sub_sandbox_v32_1",
-          customer: "cus_sandbox_v32_1",
-          status: "active",
-          metadata: {
-            organization_id: orgId,
-            plan_code: "growth_sandbox",
-          },
+        id: "sub_paddle_v32_1",
+        customer_id: "ctm_paddle_v32_1",
+        status: "active",
+        custom_data: {
+          organization_id: orgId,
+          plan_code: "growth_monthly",
         },
       },
     });
-    const sig = signStripePayload(rawStripeBody, process.env.STRIPE_WEBHOOK_SECRET!);
+    const sig = signPaddlePayload(rawPaddleBody, process.env.PADDLE_WEBHOOK_SECRET!);
 
     // Inject transient DB failure on org_subscriptions POST (upsert) for Attempt 1
     pgGateway.injectTableFaultOnce("org_subscriptions", "POST", "Simulated transient database connection drop");
 
-    const attempt1 = await fetch(`${apiBaseUrl}/api/ops/billing/stripe/webhook`, {
+    const attempt1 = await fetch(`${apiBaseUrl}/api/ops/billing/paddle/webhook`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "stripe-signature": sig },
-      body: rawStripeBody,
+      headers: { "Content-Type": "application/json", "paddle-signature": sig },
+      body: rawPaddleBody,
     });
     expect(attempt1.status).toBe(500);
 
-    // Attempt 2: Replay the EXACT same signed Stripe event -> MUST NOT falsely deduplicate; must recover & persist!
-    const attempt2 = await fetch(`${apiBaseUrl}/api/ops/billing/stripe/webhook`, {
+    // Attempt 2: Replay the EXACT same signed Paddle event -> MUST NOT falsely deduplicate; must recover & persist!
+    const attempt2 = await fetch(`${apiBaseUrl}/api/ops/billing/paddle/webhook`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "stripe-signature": sig },
-      body: rawStripeBody,
+      headers: { "Content-Type": "application/json", "paddle-signature": sig },
+      body: rawPaddleBody,
     });
     expect(attempt2.status).toBe(200);
     const attempt2Json = await attempt2.json();
@@ -760,11 +759,11 @@ describe.skipIf(!hasPg)("OR-W01 V3.2 — Acceptance-Test-Driven Release Closure 
     const subRaw = await pgGateway.execAdminSql(`
       SELECT json_build_object(
         'planCode', (SELECT plan_code FROM public.org_subscriptions WHERE organization_id = '${orgId}'::uuid),
-        'eventStatus', (SELECT status FROM public.stripe_webhook_events WHERE stripe_event_id = '${evtId}')
+        'eventStatus', (SELECT status FROM public.billing_webhook_events WHERE provider_event_id = '${evtId}')
       )::text;
     `);
     const subState = JSON.parse(subRaw);
-    expect(subState.planCode).toBe("growth_sandbox");
+    expect(subState.planCode).toBe("growth_monthly");
     expect(subState.eventStatus).toBe("processed");
   });
 

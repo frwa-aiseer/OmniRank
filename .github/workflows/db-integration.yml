@@ -92,6 +92,7 @@ jobs:
           src/tests/or_w01_v31_runtime_closure.test.ts
           src/tests/or_w01_v32_tdd_acceptance.test.ts
           src/tests/or_w01_v33_deployment_readiness.test.ts
+          src/tests/or_w01_v35_paddle_google_onboarding.test.ts
           src/tests/tenancy_rls.test.ts
           src/tests/article_review_auth.test.ts
           src/tests/deployment_readiness_g04e.test.ts

@@ -213,17 +213,24 @@ growthRouter.get("/oauth/callback", async (req: Request, res: Response) => {
       return void res.status(403).json({ error: "Forbidden: User no longer has authorization to connect Google OAuth for this brand" });
     }
 
-    const redirectUri = `${process.env.APP_URL || "http://localhost:3000"}/api/growth/oauth/callback`;
+    const redirectUri =
+      typeof nonce.redirect_uri === "string" && nonce.redirect_uri
+        ? nonce.redirect_uri
+        : `${process.env.APP_URL || "http://localhost:3000"}/api/growth/oauth/callback`;
+    const tokenParams: Record<string, string> = {
+      code,
+      client_id: process.env.GOOGLE_CLIENT_ID!,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET!,
+      redirect_uri: redirectUri,
+      grant_type: "authorization_code",
+    };
+    if (typeof nonce.code_verifier === "string" && nonce.code_verifier) {
+      tokenParams.code_verifier = nonce.code_verifier;
+    }
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        code,
-        client_id: process.env.GOOGLE_CLIENT_ID!,
-        client_secret: process.env.GOOGLE_CLIENT_SECRET!,
-        redirect_uri: redirectUri,
-        grant_type: "authorization_code",
-      }),
+      body: new URLSearchParams(tokenParams),
     });
 
     const tokenJson = (await tokenRes.json()) as {
@@ -238,9 +245,42 @@ growthRouter.get("/oauth/callback", async (req: Request, res: Response) => {
       return void res.status(400).json({ error: `Google token exchange failed: ${tokenJson.error || tokenRes.status}` });
     }
 
+    // Preserve an existing valid refresh_token when Google omits refresh_token on subsequent re-auth
+    const { data: existingConn } = await adminDb
+      .from("google_oauth_connections")
+      .select("credential_ref, gsc_site_url, ga4_property_id, website_id")
+      .eq("brand_id", nonce.brand_id)
+      .maybeSingle();
+
+    let preservedRefreshToken: string | undefined;
+    if (!tokenJson.refresh_token && existingConn?.credential_ref) {
+      const { data: prevCred } = await adminDb
+        .from("protected_credentials")
+        .select("encrypted_secret")
+        .eq("id", existingConn.credential_ref)
+        .maybeSingle();
+      if (prevCred?.encrypted_secret) {
+        try {
+          const prevBundle = JSON.parse(decryptCredentialSecret(prevCred.encrypted_secret as string)) as StoredGoogleTokens;
+          preservedRefreshToken = prevBundle.refresh_token;
+        } catch {
+          // ignore unreadable previous token
+        }
+      }
+    }
+
+    const grantedScopes = (tokenJson.scope || "").split(" ").filter(Boolean);
+    const hasGscScope = grantedScopes.some((s) => s.includes("webmasters"));
+    const hasGa4Scope = grantedScopes.some((s) => s.includes("analytics"));
+    if (!hasGscScope && !hasGa4Scope) {
+      return void res.status(400).json({
+        error: "Google OAuth granted neither Search Console nor Analytics read-only scope.",
+      });
+    }
+
     const tokenBundle: StoredGoogleTokens = {
       access_token: tokenJson.access_token,
-      refresh_token: tokenJson.refresh_token,
+      refresh_token: tokenJson.refresh_token || preservedRefreshToken,
       expires_at: Date.now() + (tokenJson.expires_in ?? 3600) * 1000,
     };
     const enc = encryptCredentialSecret(JSON.stringify(tokenBundle));
@@ -297,14 +337,23 @@ growthRouter.get("/oauth/callback", async (req: Request, res: Response) => {
       return void res.status(500).json({ error: `Failed to store encrypted OAuth token: ${credErr?.message}` });
     }
 
+    // Never silently fall back to global process.env.GSC_SITE_URL / GA4_PROPERTY_ID for customer connections!
+    const preservedGsc = hasGscScope ? existingConn?.gsc_site_url ?? null : null;
+    const preservedGa4 = hasGa4Scope ? existingConn?.ga4_property_id ?? null : null;
+    const needsPropertySelection = !preservedGsc && !preservedGa4;
+
     const { error: connErr } = await adminDb.from("google_oauth_connections").upsert(
       {
         organization_id: nonce.organization_id,
         brand_id: nonce.brand_id,
-        gsc_site_url: process.env.GSC_SITE_URL || null,
-        ga4_property_id: process.env.GA4_PROPERTY_ID || null,
-        status: "connected",
-        scopes: (tokenJson.scope || "").split(" ").filter(Boolean),
+        website_id: existingConn?.website_id ?? null,
+        gsc_site_url: preservedGsc,
+        ga4_property_id: preservedGa4,
+        gsc_connected: hasGscScope,
+        ga4_connected: hasGa4Scope,
+        status: needsPropertySelection ? "property_selection_required" : "connected",
+        scopes: grantedScopes,
+        granted_scopes: grantedScopes,
         credential_ref: credRow.id,
         last_error: null,
         updated_at: new Date().toISOString(),
@@ -315,7 +364,7 @@ growthRouter.get("/oauth/callback", async (req: Request, res: Response) => {
       return void res.status(500).json({ error: `Failed to persist Google OAuth connection: ${connErr.message}` });
     }
 
-    res.redirect(`/growth?brandId=${encodeURIComponent(nonce.brand_id)}&connected=true`);
+    res.redirect(`/growth?brandId=${encodeURIComponent(nonce.brand_id)}&connected=true&selectProperties=${needsPropertySelection ? "1" : "0"}`);
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -367,10 +416,26 @@ growthRouter.get("/:brandId/summary", async (req: Request, res: Response) => {
     const totalSessions = ga4.reduce((acc, r) => acc + (r.sessions || 0), 0);
     const totalConversions = ga4.reduce((acc, r) => acc + (r.conversions || 0), 0);
 
+    const conn = connRes.data ?? null;
+    const connectionState = !conn || conn.status === "disconnected"
+      ? (googleOAuthConfigured ? "not_connected" : "authorization_required")
+      : conn.status === "token_expired"
+        ? "authorization_expired"
+        : conn.status === "reconnection_required"
+          ? "reconnection_required"
+          : conn.status === "error"
+            ? "sync_failed"
+            : (!conn.gsc_site_url && !conn.ga4_property_id) || conn.status === "property_selection_required"
+              ? "property_selection_required"
+              : (totalImpressions === 0 && totalSessions === 0 && !conn.last_synced_at)
+                ? "connected_no_data"
+                : "connected";
+
     res.json({
       googleOAuthConfigured,
+      connectionState,
       windowDays: days,
-      connection: connRes.data ?? null,
+      connection: conn,
       totals: { impressions: totalImpressions, clicks: totalClicks, avgCtr, sessions: totalSessions, conversions: totalConversions },
       topQueries: gsc.slice(0, 15),
       recommendations: recRes.data ?? [],
@@ -393,11 +458,20 @@ growthRouter.post("/:brandId/oauth/start", async (req: Request, res: Response) =
       return void res.status(503).json({
         error: "Google OAuth credentials (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET) are not configured on the server.",
         credentialRequired: true,
-        requiredEnv: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GSC_SITE_URL", "GA4_PROPERTY_ID"],
+        requiredEnv: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "APP_URL"],
       });
     }
 
+    const rawServices = Array.isArray((req.body as { services?: unknown })?.services)
+      ? ((req.body as { services: unknown[] }).services.filter((s) => s === "gsc" || s === "ga4") as Array<"gsc" | "ga4">)
+      : (["gsc", "ga4"] as Array<"gsc" | "ga4">);
+    const requestedServices: Array<"gsc" | "ga4"> = rawServices.length > 0 ? Array.from(new Set(rawServices)) : ["gsc", "ga4"];
+
     const stateToken = crypto.randomBytes(32).toString("hex");
+    const codeVerifier = crypto.randomBytes(32).toString("base64url");
+    const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+    const redirectUri = `${process.env.APP_URL || "http://localhost:3000"}/api/growth/oauth/callback`;
+
     if (isLiveSupabaseConfigured()) {
       const adminDb = getAdminSupabaseClient();
       const { error } = await adminDb.from("oauth_state_nonces").insert({
@@ -406,16 +480,18 @@ growthRouter.post("/:brandId/oauth/start", async (req: Request, res: Response) =
         brand_id: brandId,
         user_id: access.userId,
         provider: "google",
+        code_verifier: codeVerifier,
+        requested_services: requestedServices,
+        redirect_uri: redirectUri,
         expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
       });
       if (error) return void res.status(500).json({ error: `Failed to initialize OAuth state: ${error.message}` });
     }
 
-    const redirectUri = `${process.env.APP_URL || "http://localhost:3000"}/api/growth/oauth/callback`;
-    const scope = [
-      "https://www.googleapis.com/auth/webmasters.readonly",
-      "https://www.googleapis.com/auth/analytics.readonly",
-    ].join(" ");
+    const scopeParts: string[] = [];
+    if (requestedServices.includes("gsc")) scopeParts.push("https://www.googleapis.com/auth/webmasters.readonly");
+    if (requestedServices.includes("ga4")) scopeParts.push("https://www.googleapis.com/auth/analytics.readonly");
+    const scope = scopeParts.join(" ");
 
     const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
     authUrl.searchParams.set("client_id", process.env.GOOGLE_CLIENT_ID!);
@@ -425,8 +501,10 @@ growthRouter.post("/:brandId/oauth/start", async (req: Request, res: Response) =
     authUrl.searchParams.set("prompt", "consent");
     authUrl.searchParams.set("scope", scope);
     authUrl.searchParams.set("state", stateToken);
+    authUrl.searchParams.set("code_challenge", codeChallenge);
+    authUrl.searchParams.set("code_challenge_method", "S256");
 
-    res.json({ authUrl: authUrl.toString(), expiresInSeconds: 600 });
+    res.json({ authUrl: authUrl.toString(), requestedServices, expiresInSeconds: 600 });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -444,27 +522,63 @@ growthRouter.get("/:brandId/properties", async (req: Request, res: Response) => 
 
     const adminDb = getAdminSupabaseClient();
     const { data: conn } = await adminDb.from("google_oauth_connections").select("*").eq("brand_id", brandId).maybeSingle();
-    if (!conn || conn.status !== "connected" || !conn.credential_ref) {
+    const isOperational = conn && (conn.status === "connected" || conn.status === "property_selection_required");
+    if (!isOperational || !conn.credential_ref) {
       return void res.status(400).json({ error: "Google OAuth connection is not active for this brand." });
     }
 
     const accessToken = await refreshGoogleAccessToken(brandId, conn.credential_ref);
+    const scopesArr = Array.isArray(conn.granted_scopes) && conn.granted_scopes.length > 0
+      ? (conn.granted_scopes as string[])
+      : Array.isArray(conn.scopes)
+        ? (conn.scopes as string[])
+        : [];
+    const allowGsc = conn.gsc_connected === true || scopesArr.length === 0 || scopesArr.some((s) => s.includes("webmasters"));
+    const allowGa4 = conn.ga4_connected === true || scopesArr.length === 0 || scopesArr.some((s) => s.includes("analytics"));
+
     const [sitesRes, gaRes] = await Promise.all([
-      fetch("https://www.googleapis.com/webmasters/v3/sites", { headers: { Authorization: `Bearer ${accessToken}` } }),
-      fetch("https://analyticsadmin.googleapis.com/v1beta/accountSummaries", { headers: { Authorization: `Bearer ${accessToken}` } }),
+      allowGsc
+        ? fetch("https://www.googleapis.com/webmasters/v3/sites", { headers: { Authorization: `Bearer ${accessToken}` } })
+        : Promise.resolve(null),
+      allowGa4
+        ? fetch("https://analyticsadmin.googleapis.com/v1beta/accountSummaries", { headers: { Authorization: `Bearer ${accessToken}` } })
+        : Promise.resolve(null),
     ]);
 
-    const sitesJson = sitesRes.ok ? ((await sitesRes.json()) as { siteEntry?: Array<{ siteUrl: string; permissionLevel: string }> }) : {};
-    const gaJson = gaRes.ok
+    const sitesJson = sitesRes?.ok ? ((await sitesRes.json()) as { siteEntry?: Array<{ siteUrl: string; permissionLevel: string }> }) : {};
+    const gaJson = gaRes?.ok
       ? ((await gaRes.json()) as { accountSummaries?: Array<{ propertySummaries?: Array<{ property: string; displayName: string }> }> })
       : {};
 
     const gscSites = (sitesJson.siteEntry ?? []).map((s) => ({ siteUrl: s.siteUrl, permissionLevel: s.permissionLevel }));
-    const ga4Properties = (gaJson.accountSummaries ?? []).flatMap((a) =>
+    const rawGa4 = (gaJson.accountSummaries ?? []).flatMap((a) =>
       (a.propertySummaries ?? []).map((p) => ({ propertyId: p.property.replace(/^properties\//, ""), displayName: p.displayName }))
     );
 
-    res.json({ gscSites, ga4Properties });
+    // Enrich GA4 properties with web stream URLs where available (bounded to first 10 properties)
+    const ga4Properties = await Promise.all(
+      rawGa4.slice(0, 10).map(async (prop) => {
+        let webStreamUrl: string | null = null;
+        try {
+          const dsRes = await fetch(
+            `https://analyticsadmin.googleapis.com/v1beta/properties/${encodeURIComponent(prop.propertyId)}/dataStreams`,
+            { headers: { Authorization: `Bearer ${accessToken}` } }
+          );
+          if (dsRes.ok) {
+            const dsJson = (await dsRes.json()) as {
+              dataStreams?: Array<{ type?: string; webStreamData?: { defaultUri?: string } }>;
+            };
+            const webStream = (dsJson.dataStreams ?? []).find((d) => d.type === "WEB_DATA_STREAM");
+            webStreamUrl = webStream?.webStreamData?.defaultUri ?? null;
+          }
+        } catch {
+          // Best-effort stream lookup
+        }
+        return { ...prop, webStreamUrl };
+      })
+    );
+
+    res.json({ gscSites, ga4Properties, gscAuthorized: allowGsc, ga4Authorized: allowGa4 });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -475,7 +589,12 @@ growthRouter.post("/:brandId/properties", async (req: Request, res: Response) =>
     const { brandId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist"]);
     if (!access.allowed) return void res.status(access.status).json({ error: access.error });
-    const { gscSiteUrl, ga4PropertyId } = req.body as { gscSiteUrl?: string; ga4PropertyId?: string };
+    const { gscSiteUrl, ga4PropertyId, websiteId, ga4WebStreamUrl } = req.body as {
+      gscSiteUrl?: string;
+      ga4PropertyId?: string;
+      websiteId?: string;
+      ga4WebStreamUrl?: string;
+    };
     if (access.isDemo) return void res.json({ updated: true });
 
     const adminDb = getAdminSupabaseClient();
@@ -484,8 +603,24 @@ growthRouter.post("/:brandId/properties", async (req: Request, res: Response) =>
       .select("*")
       .eq("brand_id", brandId)
       .maybeSingle();
-    if (connErr || !conn || conn.status !== "connected" || !conn.credential_ref) {
+    const isOperational = conn && (conn.status === "connected" || conn.status === "property_selection_required");
+    if (connErr || !isOperational || !conn.credential_ref) {
       return void res.status(400).json({ error: "Active Google OAuth connection is required before selecting properties." });
+    }
+
+    // Validate optional websiteId belongs to this brand
+    let validWebsiteId: string | null = conn.website_id ?? null;
+    if (websiteId) {
+      const { data: wsRow } = await adminDb
+        .from("websites")
+        .select("id")
+        .eq("id", websiteId)
+        .eq("brand_id", brandId)
+        .maybeSingle();
+      if (!wsRow) {
+        return void res.status(403).json({ error: "Forbidden: websiteId does not belong to this brand." });
+      }
+      validWebsiteId = wsRow.id;
     }
 
     const cleanGsc = gscSiteUrl?.trim() || null;
@@ -546,15 +681,19 @@ growthRouter.post("/:brandId/properties", async (req: Request, res: Response) =>
       }
     }
 
+    const nextStatus = cleanGsc || cleanGa4 ? "connected" : "property_selection_required";
     const { data, error } = await adminDb
       .from("google_oauth_connections")
       .update({
+        website_id: validWebsiteId,
         gsc_site_url: cleanGsc,
         ga4_property_id: cleanGa4,
+        ga4_web_stream_url: ga4WebStreamUrl?.trim() || null,
+        status: nextStatus,
         updated_at: new Date().toISOString(),
       })
       .eq("brand_id", brandId)
-      .select("id, brand_id, gsc_site_url, ga4_property_id, status, last_synced_at")
+      .select("id, brand_id, website_id, gsc_site_url, ga4_property_id, ga4_web_stream_url, gsc_connected, ga4_connected, status, last_synced_at")
       .single();
     if (error) return void res.status(400).json({ error: error.message });
     res.json({ connection: data });
@@ -781,9 +920,43 @@ growthRouter.post("/:brandId/disconnect", async (req: Request, res: Response) =>
       .eq("brand_id", brandId)
       .maybeSingle();
 
+    // Best-effort upstream Google OAuth token revocation before removing local encrypted credentials
+    if (conn?.credential_ref) {
+      const { data: credRow } = await adminDb
+        .from("protected_credentials")
+        .select("encrypted_secret")
+        .eq("id", conn.credential_ref)
+        .maybeSingle();
+      if (credRow?.encrypted_secret) {
+        try {
+          const parsed = JSON.parse(decryptCredentialSecret(credRow.encrypted_secret as string)) as StoredGoogleTokens;
+          const tokenToRevoke = parsed.refresh_token || parsed.access_token;
+          if (tokenToRevoke) {
+            await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tokenToRevoke)}`, {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            }).catch(() => undefined);
+          }
+        } catch {
+          // Best-effort revocation; local credential purge still executes
+        }
+      }
+    }
+
     await adminDb
       .from("google_oauth_connections")
-      .update({ status: "disconnected", credential_ref: null, last_error: null, updated_at: new Date().toISOString() })
+      .update({
+        status: "disconnected",
+        credential_ref: null,
+        gsc_site_url: null,
+        ga4_property_id: null,
+        ga4_web_stream_url: null,
+        gsc_connected: false,
+        ga4_connected: false,
+        granted_scopes: [],
+        last_error: null,
+        updated_at: new Date().toISOString(),
+      })
       .eq("brand_id", brandId);
 
     if (conn?.credential_ref) {
