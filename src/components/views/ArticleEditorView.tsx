@@ -591,9 +591,15 @@ export function ArticleEditorView({
     };
   }, [editor, userId, articleId, brandId, title, seo, geo, initialContent]);
 
-  // Autosave triggers on editor document changes AND title/SEO/GEO changes
+  // Autosave triggers ONLY after initial mount when user actually edits document or metadata
+  // (prevents spurious on-mount autosave from clearing approved_version_id when reopening approved articles)
+  const hasMountedAutosaveRef = useRef(false);
   useEffect(() => {
     if (!onAutosave) return;
+    if (!hasMountedAutosaveRef.current) {
+      hasMountedAutosaveRef.current = true;
+      return;
+    }
     const timer = setTimeout(async () => {
       setSaving(true);
       try {

@@ -129,6 +129,7 @@ export function ContentView() {
   const [ideaTitle, setIdeaTitle] = useState("");
   const [ideaNotes, setIdeaNotes] = useState("");
   const [ingestingIdea, setIngestingIdea] = useState(false);
+  const [signalsRefreshKey, setSignalsRefreshKey] = useState(0);
   const [ideaMessage, setIdeaMessage] = useState<string | null>(null);
   const [ideaError, setIdeaError] = useState<string | null>(null);
 
@@ -469,6 +470,7 @@ export function ContentView() {
       setIdeaUrl("");
       setIdeaTitle("");
       setIdeaNotes("");
+      setSignalsRefreshKey((k) => k + 1);
     } catch (err: unknown) {
       setIdeaError((err as Error).message);
     } finally {
@@ -1045,7 +1047,7 @@ export function ContentView() {
             </div>
 
             {/* 4-Column Kanban Pipeline */}
-            <OpportunitiesView />
+            <OpportunitiesView key={signalsRefreshKey} />
           </div>
         )}
 

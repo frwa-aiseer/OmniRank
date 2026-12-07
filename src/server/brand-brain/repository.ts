@@ -87,7 +87,7 @@ export class SupabaseBrandBrainRepository implements IBrandBrainRepository {
         status: source.status,
         config: source.config || {},
         updated_at: new Date().toISOString()
-      })
+      }, { onConflict: "id" })
       .select()
       .single();
 
@@ -207,7 +207,7 @@ export class SupabaseBrandBrainRepository implements IBrandBrainRepository {
         has_untrusted_directives: doc.hasUntrustedDirectives,
         sanitization_notes: doc.sanitizationNotes,
         updated_at: new Date().toISOString()
-      })
+      }, { onConflict: "id" })
       .select()
       .single();
 

@@ -96,19 +96,31 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
   return (
     <div className="min-h-screen bg-neutral-50 flex items-center justify-center p-6">
       <div className="w-full max-w-2xl bg-white rounded-2xl border border-neutral-200 shadow-sm p-8 space-y-6">
-        <div className="space-y-1">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold">
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>OmniRank Workspace Setup ({step === "workspace" ? "Step 1 of 2" : "Step 2 of 2"})</span>
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-semibold">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>OmniRank Workspace Setup ({step === "workspace" ? "Step 1 of 2" : "Step 2 of 2"})</span>
+            </div>
+            <h1 className="text-xl font-bold text-neutral-900">
+              {step === "workspace" ? "Tell us about your brand" : "Optional Integrations"}
+            </h1>
+            <p className="text-xs text-neutral-500">
+              {step === "workspace"
+                ? "We will initialize your Organization, Brand, and Brand Brain. No external integrations or payment details are required to start."
+                : "Connect these anytime from Integrations or Growth, or skip directly to Content Studio."}
+            </p>
           </div>
-          <h1 className="text-xl font-bold text-neutral-900">
-            {step === "workspace" ? "Tell us about your brand" : "Optional Integrations"}
-          </h1>
-          <p className="text-xs text-neutral-500">
-            {step === "workspace"
-              ? "We will initialize your Organization, Brand, and Brand Brain. No external integrations or payment details are required to start."
-              : "Connect these anytime from Integrations or Growth, or skip directly to Content Studio."}
-          </p>
+          <button
+            type="button"
+            onClick={async () => {
+              await supabase.auth.signOut();
+              window.location.href = "/auth";
+            }}
+            className="shrink-0 px-3 py-1.5 rounded-lg border border-neutral-200 text-xs font-medium text-neutral-600 hover:bg-neutral-100 transition cursor-pointer"
+          >
+            Sign Out
+          </button>
         </div>
 
         {error && (

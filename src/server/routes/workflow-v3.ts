@@ -51,6 +51,7 @@ import {
   executeOrchestratedArticleGeneration,
   buildSocialAdaptations,
   validateModelSelectionForCostMode,
+  verifyWorkflowAssetSignature,
   AiCostMode,
   AiExecutionMode,
   SocialPlatform,
@@ -64,20 +65,36 @@ import { validateWordPressEndpointUrl } from "../publishing/endpoint-security.ts
 import { r2Storage, validateTenantStorageKey } from "../storage/r2.ts";
 
 export const workflowV3Router = Router();
-workflowV3Router.use(authenticateRequest);
 
-// Authenticated tenant-scoped private visual asset retrieval
+// Authenticated OR server-signed tenant-scoped private visual asset retrieval
+// Supports browser <img> tags (which cannot send Bearer headers) via short-lived HMAC-signed URLs
+// while keeping unauthenticated, tampered, expired, and cross-brand requests strictly rejected (401).
 workflowV3Router.get("/assets/:brandId/:encodedKey", async (req: Request, res: Response) => {
   try {
     const { brandId, encodedKey } = req.params;
-    const access = await resolveBrandRouteAuth(req, brandId);
-    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
     const storageKey = decodeURIComponent(encodedKey);
-    validateTenantStorageKey(storageKey, {
-      organizationId: access.organizationId || undefined,
-      brandId,
-    });
-    const obj = await r2Storage.retrieveObject(storageKey, access.token);
+    const exp = typeof req.query.exp === "string" ? req.query.exp : undefined;
+    const sig = typeof req.query.sig === "string" ? req.query.sig : undefined;
+
+    let authorizedToken: string | undefined;
+    let orgId: string | undefined;
+
+    if (verifyWorkflowAssetSignature(brandId, storageKey, exp, sig)) {
+      validateTenantStorageKey(storageKey, { brandId });
+    } else {
+      // Fall back to standard Bearer JWT authentication
+      await new Promise<void>((resolve, reject) => {
+        authenticateRequest(req, res, (err?: unknown) => (err ? reject(err) : resolve()));
+      });
+      if (res.headersSent) return;
+      const access = await resolveBrandRouteAuth(req, brandId);
+      if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+      orgId = access.organizationId || undefined;
+      authorizedToken = access.token;
+      validateTenantStorageKey(storageKey, { organizationId: orgId, brandId });
+    }
+
+    const obj = await r2Storage.retrieveObject(storageKey, authorizedToken);
     res.setHeader("Content-Type", obj.contentType || "image/svg+xml");
     res.setHeader("Cache-Control", "private, max-age=3600");
     res.send(obj.body);
@@ -85,6 +102,8 @@ workflowV3Router.get("/assets/:brandId/:encodedKey", async (req: Request, res: R
     res.status(404).json({ error: (err as Error).message });
   }
 });
+
+workflowV3Router.use(authenticateRequest);
 
 // ============================================================================
 // 1. OPENROUTER DYNAMIC MODEL CATALOG & ORCHESTRATION PLANNER

@@ -29,6 +29,41 @@ import type { InternalLinkSuggestion } from "../brand-brain/website-knowledge.ts
 export type AiCostMode = "free_only" | "economy_within_budget" | "quality_within_budget";
 export type AiExecutionMode = "automatic" | "single_model" | "multi_agent";
 
+function getAssetSigningSecret(): string {
+  return (
+    process.env.CREDENTIAL_ENCRYPTION_KEY?.trim() ||
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    "omnirank-local-asset-signing-key"
+  );
+}
+
+export function signWorkflowAssetUrl(brandId: string, storageKey: string, ttlSeconds = 86400 * 7): string {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const sig = crypto
+    .createHmac("sha256", getAssetSigningSecret())
+    .update(`${brandId}:${storageKey}:${exp}`, "utf8")
+    .digest("hex");
+  return `/api/workflow/assets/${encodeURIComponent(brandId)}/${encodeURIComponent(storageKey)}?exp=${exp}&sig=${sig}`;
+}
+
+export function verifyWorkflowAssetSignature(
+  brandId: string,
+  storageKey: string,
+  expRaw: string | undefined,
+  sigRaw: string | undefined
+): boolean {
+  if (!expRaw || !sigRaw) return false;
+  const exp = Number(expRaw);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+  const expected = crypto
+    .createHmac("sha256", getAssetSigningSecret())
+    .update(`${brandId}:${storageKey}:${exp}`, "utf8")
+    .digest("hex");
+  const a = Buffer.from(sigRaw, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 export interface OpenRouterCatalogModel {
   id: string;
   name: string;
@@ -140,11 +175,20 @@ export async function fetchOpenRouterModelCatalog(forceRefresh = false): Promise
 
     const rawModels = Array.isArray(payload.data) ? payload.data : [];
     const mapped: OpenRouterCatalogModel[] = rawModels
-      .filter((m) => m.id && !m.id.includes("moderation"))
+      .filter((m) => {
+        if (!m.id || m.id.includes("moderation")) return false;
+        const p = Number(m.pricing?.prompt ?? 0);
+        const c = Number(m.pricing?.completion ?? 0);
+        // Exclude OpenRouter meta-router sentinel entries with negative pricing (e.g. -1 -> $-1000000/1M)
+        if (!Number.isFinite(p) || !Number.isFinite(c) || p < 0 || c < 0) return false;
+        return true;
+      })
       .map((m) => {
         const promptPrice = Number(m.pricing?.prompt ?? 0) * 1_000_000;
         const completionPrice = Number(m.pricing?.completion ?? 0) * 1_000_000;
-        const isFree = m.id === "openrouter/free" || m.id.endsWith(":free") || (promptPrice === 0 && completionPrice === 0);
+        // Strict free classification: matches OmniRouter's isFreeOpenRouterModel so paid/unpriced models
+        // (e.g. stealth/tinsel-alpha) are never mislabeled as Free and rejected in free_only mode.
+        const isFree = m.id === "openrouter/free" || m.id.endsWith(":free");
         const supportedParams = m.supported_parameters ?? [];
         return {
           id: m.id,
@@ -161,6 +205,8 @@ export async function fetchOpenRouterModelCatalog(forceRefresh = false): Promise
         };
       })
       .sort((a, b) => {
+        if (a.id === "openrouter/free" && b.id !== "openrouter/free") return -1;
+        if (b.id === "openrouter/free" && a.id !== "openrouter/free") return 1;
         if (a.isFree && !b.isFree) return -1;
         if (!a.isFree && b.isFree) return 1;
         return a.promptPricePerMillion - b.promptPricePerMillion;
@@ -1014,7 +1060,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
       type: "image",
       schemaVersion: ARTICLE_SCHEMA_VERSION,
       content: {
-        src: uploadRes.publicUrl || `/api/workflow/assets/${params.brandId}/${encodeURIComponent(uploadRes.key)}`,
+        src: uploadRes.publicUrl || signWorkflowAssetUrl(params.brandId, uploadRes.key),
         alt: `${params.title} architecture workflow diagram`,
         caption: `Workflow architecture overview for ${params.primaryKeyword}`,
         width: 800,

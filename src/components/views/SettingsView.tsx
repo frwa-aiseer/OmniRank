@@ -78,6 +78,11 @@ export function SettingsView({
     setActiveTab(mapAdminToTab(initialAdminTab));
   }, [initialAdminTab]);
 
+  useEffect(() => {
+    setActionError(null);
+    setActionSuccess(null);
+  }, [activeTab]);
+
   // Billing & Automation state
   const [billingSummary, setBillingSummary] = useState<Record<string, unknown> | null>(null);
   const [billingActionBusy, setBillingActionBusy] = useState(false);
