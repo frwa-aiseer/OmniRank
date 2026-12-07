@@ -417,7 +417,11 @@ tenancyRouter.get("/onboarding", async (req: Request, res: Response) => {
       tenancyRepo.getOrganizationsForUserAsync(ctx, req.token),
     ]);
 
-    if (sessionRes.error) {
+    if (
+      sessionRes.error &&
+      !sessionRes.error.message.includes("onboarding_sessions") &&
+      !sessionRes.error.message.includes("schema cache")
+    ) {
       return void res.status(500).json({ error: `Failed to load onboarding state: ${sessionRes.error.message}` });
     }
 
@@ -506,16 +510,42 @@ tenancyRouter.post("/onboarding/step", async (req: Request, res: Response) => {
           brandId = matched.id;
         } else {
           const brandSlug = `${slugifyTenantName(brandName)}-${ctx.userId.slice(0, 6)}`;
-          const createdBrand = await tenancyRepo.createBrandAsync(
-            ctx,
-            organizationId,
-            brandName,
-            brandSlug,
-            cleanDomain,
-            String(nextDraft.industry || "General"),
-            req.token
-          );
-          brandId = createdBrand.id;
+          try {
+            const createdBrand = await tenancyRepo.createBrandAsync(
+              ctx,
+              organizationId,
+              brandName,
+              brandSlug,
+              cleanDomain,
+              String(nextDraft.industry || "General"),
+              req.token
+            );
+            brandId = createdBrand.id;
+          } catch (brandErr: unknown) {
+            // Compatibility fallback for hosted Supabase instances still at pre-00024 brands_select_canonical RLS:
+            // Only permitted after verifying caller is an owner/admin of organizationId!
+            const orgRole = await tenancyRepo.getOrgRoleAsync(organizationId, ctx.userId, req.token);
+            if (orgRole !== "owner" && orgRole !== "admin") throw brandErr;
+            const { getAdminSupabaseClient } = await import("../supabase/client.ts");
+            const adminDb = getAdminSupabaseClient();
+            const { data: fallbackBrand, error: fbErr } = await adminDb
+              .from("brands")
+              .insert({
+                organization_id: organizationId,
+                name: brandName,
+                slug: brandSlug,
+                primary_domain: cleanDomain,
+                industry: String(nextDraft.industry || "General"),
+              })
+              .select("id")
+              .single();
+            if (fbErr || !fallbackBrand) throw brandErr;
+            brandId = fallbackBrand.id;
+            await adminDb.from("brand_members").upsert(
+              { brand_id: brandId, user_id: ctx.userId, role: "strategist" },
+              { onConflict: "brand_id,user_id" }
+            );
+          }
         }
       }
 
@@ -586,12 +616,14 @@ tenancyRouter.post("/onboarding/step", async (req: Request, res: Response) => {
       .select("*")
       .single();
 
-    if (saveErr) {
+    // If hosted Supabase is still at pre-00024 (missing onboarding_sessions table),
+    // do not block the user once their Organization & Brand have been created!
+    if (saveErr && !saveErr.message.includes("onboarding_sessions") && !saveErr.message.includes("schema cache")) {
       return void res.status(500).json({ error: `Failed to save onboarding step: ${saveErr.message}` });
     }
 
     res.json({
-      session: savedSession,
+      session: savedSession ?? null,
       organizationId,
       brandId,
       websiteId,

@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
-import { getServerEnv } from "../env.ts";
+import { getServerEnv, sanitizeSupabaseUrl } from "../env.ts";
 
 export function getSupabasePublishableKey(): string {
   return (
@@ -10,9 +10,21 @@ export function getSupabasePublishableKey(): string {
   );
 }
 
+function getEffectiveSupabaseUrl(): string {
+  const env = getServerEnv();
+  if (env.SUPABASE_URL && !env.SUPABASE_URL.includes("placeholder.supabase.co")) {
+    return env.SUPABASE_URL;
+  }
+  const viteUrl = sanitizeSupabaseUrl(process.env.VITE_SUPABASE_URL);
+  if (viteUrl && !viteUrl.includes("placeholder.supabase.co")) {
+    return viteUrl;
+  }
+  return "https://placeholder.supabase.co";
+}
+
 export function isLiveSupabaseConfigured(): boolean {
   const env = getServerEnv();
-  const url = env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+  const url = getEffectiveSupabaseUrl();
   const hasValidUrl = url !== "" && !url.includes("placeholder.supabase.co");
   const pubKey = getSupabasePublishableKey();
   const hasValidPubKey = pubKey !== "" && !pubKey.includes("placeholder");
@@ -20,8 +32,7 @@ export function isLiveSupabaseConfigured(): boolean {
 }
 
 export function createScopedUserSupabaseClient(accessToken?: string): SupabaseClient {
-  const env = getServerEnv();
-  const url = env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "https://placeholder.supabase.co";
+  const url = getEffectiveSupabaseUrl();
   const pubKey = getSupabasePublishableKey() || "placeholder-publishable-key";
 
   const headers: Record<string, string> = {};
@@ -42,7 +53,7 @@ export function createScopedUserSupabaseClient(accessToken?: string): SupabaseCl
 
 export function getAdminSupabaseClient(): SupabaseClient {
   const env = getServerEnv();
-  const url = env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "https://placeholder.supabase.co";
+  const url = getEffectiveSupabaseUrl();
   const key = env.SUPABASE_SECRET_KEY || process.env.VITE_SUPABASE_ANON_KEY || "placeholder-admin-key";
 
   return createClient(url, key, {

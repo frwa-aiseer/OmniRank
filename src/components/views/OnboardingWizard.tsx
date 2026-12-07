@@ -74,18 +74,26 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
     }
   };
 
-  const handleFinish = async () => {
+  const handleFinish = async (targetUrl = "/content?section=pipeline") => {
     setSaving(true);
     setError(null);
     try {
       const { data: s } = await supabase.auth.getSession();
       const token = s.session?.access_token;
-      await fetch("/api/tenancy/onboarding/step", {
+      const res = await fetch("/api/tenancy/onboarding/step", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ step: "completed" }),
       });
-      onComplete();
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(errPayload.error || "Unable to complete onboarding.");
+      }
+      if (targetUrl !== "/content?section=pipeline") {
+        window.location.href = targetUrl;
+      } else {
+        onComplete();
+      }
     } catch (err: unknown) {
       setError((err as Error).message);
     } finally {
@@ -196,21 +204,39 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
         ) : (
           <div className="space-y-4 text-xs">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="p-4 rounded-xl border border-neutral-200 space-y-1.5">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleFinish("/integrations")}
+                className="text-left p-4 rounded-xl border border-neutral-200 hover:border-indigo-400 hover:bg-indigo-50/30 transition space-y-1.5 cursor-pointer"
+              >
                 <Globe className="w-4 h-4 text-indigo-600" />
                 <div className="font-semibold text-neutral-900">WordPress</div>
                 <p className="text-neutral-500">Publish approved content directly to your website.</p>
-              </div>
-              <div className="p-4 rounded-xl border border-neutral-200 space-y-1.5">
+                <div className="text-[11px] font-semibold text-indigo-600 pt-1">Configure after setup →</div>
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleFinish("/growth")}
+                className="text-left p-4 rounded-xl border border-neutral-200 hover:border-emerald-400 hover:bg-emerald-50/30 transition space-y-1.5 cursor-pointer"
+              >
                 <Search className="w-4 h-4 text-emerald-600" />
                 <div className="font-semibold text-neutral-900">Google Search Console</div>
                 <p className="text-neutral-500">Understand organic search visibility.</p>
-              </div>
-              <div className="p-4 rounded-xl border border-neutral-200 space-y-1.5">
+                <div className="text-[11px] font-semibold text-emerald-700 pt-1">Connect in Growth →</div>
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleFinish("/growth")}
+                className="text-left p-4 rounded-xl border border-neutral-200 hover:border-amber-400 hover:bg-amber-50/30 transition space-y-1.5 cursor-pointer"
+              >
                 <BarChart3 className="w-4 h-4 text-amber-600" />
                 <div className="font-semibold text-neutral-900">Google Analytics</div>
                 <p className="text-neutral-500">Understand website traffic and conversions.</p>
-              </div>
+                <div className="text-[11px] font-semibold text-amber-700 pt-1">Connect in Growth →</div>
+              </button>
             </div>
             <div className="flex items-center justify-between pt-3 border-t border-neutral-100">
               <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
@@ -218,7 +244,8 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
                 Workspace & Brand Brain initialized on Alpha Free plan
               </span>
               <button
-                onClick={handleFinish}
+                type="button"
+                onClick={() => handleFinish("/content?section=pipeline")}
                 disabled={saving}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition cursor-pointer"
               >

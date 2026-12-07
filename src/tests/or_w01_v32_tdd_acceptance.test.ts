@@ -725,8 +725,8 @@ describe.skipIf(!hasPg)("OR-W01 V3.2 — Acceptance-Test-Driven Release Closure 
       event_type: "subscription.updated",
       occurred_at: new Date().toISOString(),
       data: {
-        id: "sub_paddle_v32_1",
-        customer_id: "ctm_paddle_v32_1",
+        id: `sub_paddle_v32_${crypto.randomUUID().slice(0, 8)}`,
+        customer_id: `ctm_paddle_v32_${crypto.randomUUID().slice(0, 8)}`,
         status: "active",
         custom_data: {
           organization_id: orgId,
