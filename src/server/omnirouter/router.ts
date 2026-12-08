@@ -51,7 +51,7 @@ export interface OpenRouterRouteEntry {
 
 const DEFAULT_FREE_ROUTE: OpenRouterRouteEntry = {
   primary: "openrouter/free",
-  freeFallback: "meta-llama/llama-3.3-70b-instruct:free",
+  freeFallback: "openrouter/free",
   paidFallback: "openai/gpt-4o-mini",
 };
 
