@@ -279,16 +279,25 @@ export function buildOrchestrationPlan(params: {
   const paidModels = params.availableModels.filter((m) => !m.isFree);
   const allowPaidFallback = params.costMode !== "free_only";
 
+  const fastFreeModel = freeModels[0]?.id || "openrouter/free";
+  const qualityPaidModel =
+    paidModels.find((m) => m.id === "anthropic/claude-3.5-haiku")?.id ||
+    paidModels.find((m) => m.id === "google/gemini-2.5-flash")?.id ||
+    paidModels[0]?.id;
+  const economyPaidModel =
+    paidModels.find((m) => m.id === "openai/gpt-4o-mini")?.id ||
+    paidModels.find((m) => m.id === "google/gemini-2.5-flash-lite")?.id ||
+    paidModels[0]?.id;
+
   const primaryModel =
     params.preferredModelId?.trim() ||
-    (params.costMode === "quality_within_budget" && paidModels[0]?.id) ||
-    freeModels[0]?.id ||
-    "openrouter/free";
+    (params.costMode === "quality_within_budget" && qualityPaidModel) ||
+    fastFreeModel;
 
   const secondaryModel =
-    (allowPaidFallback && paidModels[0]?.id) ||
+    (allowPaidFallback && economyPaidModel) ||
     freeModels[1]?.id ||
-    primaryModel;
+    fastFreeModel;
 
   if (params.executionMode === "single_model") {
     return {
@@ -302,7 +311,7 @@ export function buildOrchestrationPlan(params: {
   }
 
   const steps = [
-    { step: "research_synthesis", role: "researcher", model: freeModels[0]?.id || primaryModel },
+    { step: "research_synthesis", role: "researcher", model: fastFreeModel },
     { step: "article_draft", role: "writer", model: primaryModel },
     { step: "seo_audit", role: "reviewer", model: secondaryModel },
   ];
@@ -806,12 +815,14 @@ Never include raw HTML. Never fabricate statistics or external URLs not provided
   // Fallback / Standard Pipeline: Genuine Application-Managed Multi-Stage Specialist Pipeline
   if (!usedOpenRouterSubagent) {
     if (params.executionMode === "multi_agent" || params.executionMode === "automatic") {
+      // Researcher stage is lightweight/economy so multi-agent & automatic pipelines reserve
+      // higher-capability models for the complex long-form article_draft stage.
       const resStage = await router.route({
         taskCode: "research_synthesis",
         quality: "economy",
         costMode: params.costMode,
         allowPaidFallback,
-        preferredModelId: params.preferredModelId,
+        preferredModelId: params.executionMode === "automatic" ? params.preferredModelId : undefined,
         systemPrompt:
           "You are a Research Strategist. Synthesize only the provided references, evidence claims, and brand context into concise bulleted facts for the writer. Never invent statistics, URLs, or claims.",
         userPrompt: `Topic: ${params.title}

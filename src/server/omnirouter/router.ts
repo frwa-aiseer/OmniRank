@@ -43,6 +43,20 @@ export function normalizeTaskCode(taskCode: AiTaskCode | string): string {
   return aliasMap[raw] || raw;
 }
 
+export type TaskComplexity = "simple" | "complex";
+
+const COMPLEX_TASKS = new Set<string>([
+  "research_synthesis",
+  "content_brief",
+  "article_draft",
+  "fact_check",
+  "evidence_check",
+]);
+
+export function getTaskComplexity(taskCode: AiTaskCode | string): TaskComplexity {
+  return COMPLEX_TASKS.has(normalizeTaskCode(taskCode)) ? "complex" : "simple";
+}
+
 export interface OpenRouterRouteEntry {
   primary: string;
   freeFallback: string;
@@ -51,29 +65,113 @@ export interface OpenRouterRouteEntry {
 
 const DEFAULT_FREE_ROUTE: OpenRouterRouteEntry = {
   primary: "openrouter/free",
-  freeFallback: "openrouter/free",
+  freeFallback: "google/gemma-4-26b-a4b-it:free",
   paidFallback: "openai/gpt-4o-mini",
 };
 
+const SIMPLE_QUALITY_ROUTE: OpenRouterRouteEntry = {
+  primary: "openrouter/free",
+  freeFallback: "google/gemma-4-26b-a4b-it:free",
+  paidFallback: "google/gemini-2.5-flash",
+};
+
+const COMPLEX_ECONOMY_ROUTE: OpenRouterRouteEntry = {
+  primary: "openrouter/free",
+  freeFallback: "google/gemma-4-31b-it:free",
+  paidFallback: "openai/gpt-4o-mini",
+};
+
+const COMPLEX_BALANCED_ROUTE: OpenRouterRouteEntry = {
+  primary: "openrouter/free",
+  freeFallback: "google/gemma-4-31b-it:free",
+  paidFallback: "google/gemini-2.5-flash",
+};
+
+const COMPLEX_QUALITY_ROUTE: OpenRouterRouteEntry = {
+  primary: "openrouter/free",
+  freeFallback: "google/gemma-4-31b-it:free",
+  paidFallback: "anthropic/claude-3.5-haiku",
+};
+
 // ---------------------------------------------------------------------------
-// OpenRouter Free-First Routing Table
+// OpenRouter Complexity-Aware Free-First Routing Table
 // Primary & default fallback are ALWAYS free routes.
-// `paidFallback` is strictly opt-in (requires explicit allowPaidFallback) and bounded.
+// `paidFallback` is strictly opt-in (requires explicit allowPaidFallback) and
+// scales by task complexity & quality tier:
+//   - Simple tasks (classification, clustering, audits, block_rewrite):
+//       freeFallback -> google/gemma-4-26b-a4b-it:free
+//       economy/balanced -> openai/gpt-4o-mini, quality -> google/gemini-2.5-flash
+//   - Complex tasks (research_synthesis, content_brief, article_draft, fact_check, evidence_check):
+//       freeFallback -> google/gemma-4-31b-it:free
+//       economy -> openai/gpt-4o-mini, balanced -> google/gemini-2.5-flash, quality -> anthropic/claude-3.5-haiku
 // ---------------------------------------------------------------------------
 export const OPENROUTER_ROUTING: Record<string, Record<QualityTier, OpenRouterRouteEntry>> = {
-  brand_extraction:   { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
-  classification:     { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
-  keyword_clustering: { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
-  research_synthesis: { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
-  content_brief:      { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
-  article_draft:      { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
-  block_rewrite:      { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
-  fact_check:         { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
-  seo_audit:          { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
-  geo_audit:          { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
-  brand_audit:        { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: DEFAULT_FREE_ROUTE },
-  evidence_check:     { economy: DEFAULT_FREE_ROUTE, balanced: DEFAULT_FREE_ROUTE, quality: { ...DEFAULT_FREE_ROUTE, paidFallback: "openai/gpt-4o-mini" } },
+  brand_extraction:   { economy: DEFAULT_FREE_ROUTE,    balanced: DEFAULT_FREE_ROUTE,     quality: SIMPLE_QUALITY_ROUTE },
+  classification:     { economy: DEFAULT_FREE_ROUTE,    balanced: DEFAULT_FREE_ROUTE,     quality: SIMPLE_QUALITY_ROUTE },
+  keyword_clustering: { economy: DEFAULT_FREE_ROUTE,    balanced: DEFAULT_FREE_ROUTE,     quality: SIMPLE_QUALITY_ROUTE },
+  research_synthesis: { economy: COMPLEX_ECONOMY_ROUTE, balanced: COMPLEX_BALANCED_ROUTE, quality: COMPLEX_QUALITY_ROUTE },
+  content_brief:      { economy: COMPLEX_ECONOMY_ROUTE, balanced: COMPLEX_BALANCED_ROUTE, quality: COMPLEX_QUALITY_ROUTE },
+  article_draft:      { economy: COMPLEX_ECONOMY_ROUTE, balanced: COMPLEX_BALANCED_ROUTE, quality: COMPLEX_QUALITY_ROUTE },
+  block_rewrite:      { economy: DEFAULT_FREE_ROUTE,    balanced: DEFAULT_FREE_ROUTE,     quality: SIMPLE_QUALITY_ROUTE },
+  fact_check:         { economy: COMPLEX_ECONOMY_ROUTE, balanced: COMPLEX_BALANCED_ROUTE, quality: COMPLEX_QUALITY_ROUTE },
+  seo_audit:          { economy: DEFAULT_FREE_ROUTE,    balanced: DEFAULT_FREE_ROUTE,     quality: SIMPLE_QUALITY_ROUTE },
+  geo_audit:          { economy: DEFAULT_FREE_ROUTE,    balanced: DEFAULT_FREE_ROUTE,     quality: SIMPLE_QUALITY_ROUTE },
+  brand_audit:        { economy: DEFAULT_FREE_ROUTE,    balanced: DEFAULT_FREE_ROUTE,     quality: SIMPLE_QUALITY_ROUTE },
+  evidence_check:     { economy: COMPLEX_ECONOMY_ROUTE, balanced: COMPLEX_BALANCED_ROUTE, quality: COMPLEX_QUALITY_ROUTE },
 };
+
+export function resolveOpenRouterCandidateChain(params: {
+  taskCode: AiTaskCode | string;
+  quality: QualityTier;
+  costMode: "free_only" | "economy_within_budget" | "quality_within_budget";
+  allowPaidFallback: boolean;
+  preferredModelId?: string;
+}): Array<{ modelId: string; isFallback: boolean; isPaid: boolean }> {
+  const normalizedTask = normalizeTaskCode(params.taskCode);
+  const routeConfig = OPENROUTER_ROUTING[normalizedTask]?.[params.quality] ?? DEFAULT_FREE_ROUTE;
+  const complexity = getTaskComplexity(normalizedTask);
+  const preferred = params.preferredModelId?.trim();
+
+  const candidateModels: Array<{ modelId: string; isFallback: boolean; isPaid: boolean }> = [];
+  const pushUnique = (modelId: string | undefined, isFallback: boolean) => {
+    if (!modelId) return;
+    if (candidateModels.some((c) => c.modelId === modelId)) return;
+    candidateModels.push({
+      modelId,
+      isFallback,
+      isPaid: !isFreeOpenRouterModel(modelId),
+    });
+  };
+
+  if (preferred) {
+    pushUnique(preferred, false);
+  }
+
+  // Complexity-aware specialist promotion:
+  // When the user explicitly opts into `quality_within_budget` with paid fallback authorized,
+  // complex tasks at `quality` tier route directly to the higher-capability specialist model first
+  // (e.g. anthropic/claude-3.5-haiku), while simple tasks and economy stages stay fast/free-first.
+  const promoteComplexPaidModel =
+    !preferred &&
+    params.costMode === "quality_within_budget" &&
+    params.allowPaidFallback &&
+    complexity === "complex" &&
+    params.quality === "quality";
+
+  if (promoteComplexPaidModel && routeConfig.paidFallback) {
+    pushUnique(routeConfig.paidFallback, false);
+    pushUnique(routeConfig.primary, true);
+    pushUnique(routeConfig.freeFallback, true);
+  } else {
+    pushUnique(routeConfig.primary, candidateModels.length > 0);
+    pushUnique(routeConfig.freeFallback, true);
+    if (params.allowPaidFallback && routeConfig.paidFallback) {
+      pushUnique(routeConfig.paidFallback, true);
+    }
+  }
+
+  return candidateModels;
+}
 
 // Legacy static routing table ONLY for isolated non-live unit tests
 const STATIC_ROUTING: Record<string, Record<QualityTier, string>> = {
@@ -324,40 +422,14 @@ export class OmniRouter {
         return rejectedRes;
       }
 
-      // Build ordered candidate chain:
-      //   0. explicit preferredModelId (when provided and permitted by costMode)
-      //   1. primary free model
-      //   2. secondary free fallback model (distinct)
-      //   3. bounded paid fallback ONLY when explicitly authorized
-      const candidateModels: Array<{ modelId: string; isFallback: boolean; isPaid: boolean }> = [];
-      if (preferred) {
-        candidateModels.push({
-          modelId: preferred,
-          isFallback: false,
-          isPaid: !isFreeOpenRouterModel(preferred),
-        });
-      }
-      if (!candidateModels.some((c) => c.modelId === routeConfig.primary)) {
-        candidateModels.push({
-          modelId: routeConfig.primary,
-          isFallback: candidateModels.length > 0,
-          isPaid: !isFreeOpenRouterModel(routeConfig.primary),
-        });
-      }
-      if (routeConfig.freeFallback && !candidateModels.some((c) => c.modelId === routeConfig.freeFallback)) {
-        candidateModels.push({
-          modelId: routeConfig.freeFallback,
-          isFallback: true,
-          isPaid: !isFreeOpenRouterModel(routeConfig.freeFallback),
-        });
-      }
-      if (allowPaidFallback && routeConfig.paidFallback && !candidateModels.some((c) => c.modelId === routeConfig.paidFallback)) {
-        candidateModels.push({
-          modelId: routeConfig.paidFallback,
-          isFallback: true,
-          isPaid: true,
-        });
-      }
+      // Build complexity-aware ordered candidate chain via resolveOpenRouterCandidateChain
+      const candidateModels = resolveOpenRouterCandidateChain({
+        taskCode: normalizedTask,
+        quality,
+        costMode: effectiveCostMode,
+        allowPaidFallback,
+        preferredModelId: preferred,
+      });
 
       let lastResponse: RouterResponse | null = null;
       let totalCostUsd = 0;
@@ -748,6 +820,8 @@ export class OmniRouter {
       "meta-llama/llama-3.3-70b-instruct:free": { in: 0, out: 0 },
       "qwen/qwen-2.5-72b-instruct:free":        { in: 0, out: 0 },
       "google/gemini-2.0-flash-001":            { in: 0.0001, out: 0.0004 },
+      "google/gemini-2.5-flash-lite":           { in: 0.0001, out: 0.0004 },
+      "google/gemini-2.5-flash":                { in: 0.00015, out: 0.0006 },
       "openai/gpt-4o-mini":                     { in: 0.00015, out: 0.0006 },
       "anthropic/claude-3.5-haiku":             { in: 0.0008, out: 0.004 },
       "gemini-2.0-flash-lite":                  { in: 0, out: 0 },

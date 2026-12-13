@@ -76,7 +76,6 @@ workflowV3Router.get("/assets/:brandId/:encodedKey", async (req: Request, res: R
     const exp = typeof req.query.exp === "string" ? req.query.exp : undefined;
     const sig = typeof req.query.sig === "string" ? req.query.sig : undefined;
 
-    let authorizedToken: string | undefined;
     let orgId: string | undefined;
 
     if (verifyWorkflowAssetSignature(brandId, storageKey, exp, sig)) {
@@ -90,11 +89,12 @@ workflowV3Router.get("/assets/:brandId/:encodedKey", async (req: Request, res: R
       const access = await resolveBrandRouteAuth(req, brandId);
       if (!access.allowed) return void res.status(access.status).json({ error: access.error });
       orgId = access.organizationId || undefined;
-      authorizedToken = access.token;
       validateTenantStorageKey(storageKey, { organizationId: orgId, brandId });
     }
 
-    const obj = await r2Storage.retrieveObject(storageKey, authorizedToken);
+    // Tenant authorization & storage key prefix have already been verified above via HMAC signature
+    // or Bearer JWT + resolveBrandRouteAuth + validateTenantStorageKey. Use trusted server storage read.
+    const obj = await r2Storage.retrieveObject(storageKey);
     res.setHeader("Content-Type", obj.contentType || "image/svg+xml");
     res.setHeader("Cache-Control", "private, max-age=3600");
     res.send(obj.body);
@@ -1184,9 +1184,25 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
       });
     }
 
+    const autoInputHash = crypto
+      .createHash("sha256")
+      .update(
+        JSON.stringify({
+          title: title?.trim() || "",
+          contentType,
+          costMode,
+          executionMode,
+          preferredModelId: preferredModelId || null,
+          requestedDeliverables: [...requestedDeliverables].sort(),
+          generateVisualAssets: Boolean(generateVisualAssets),
+        })
+      )
+      .digest("hex")
+      .slice(0, 12);
+
     const genIdempotencyKey =
       idempotencyKey?.trim() ||
-      `gen:${brandId}:${keywordSetId}:${outlineId}:${executionMode}:${preferredModelId || costMode}`;
+      `gen:${brandId}:${keywordSetId}:${outlineId}:${autoInputHash}`;
     const coalescingKey = `${brandId}:${genIdempotencyKey}`;
 
     const existingInFlight = inFlightGenerationRuns.get(coalescingKey);
@@ -1538,7 +1554,8 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
           requestedDeliverables,
           generateVisualAssets,
           storageAdapter: {
-            upload: (p) => r2Storage.uploadObject({ ...p, accessToken: access.token }),
+            // Brand authorization and tenant key validation are enforced server-side; use trusted server storage upload.
+            upload: (p) => r2Storage.uploadObject(p),
           },
           costMode,
           executionMode,

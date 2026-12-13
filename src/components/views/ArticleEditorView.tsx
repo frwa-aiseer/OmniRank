@@ -129,6 +129,34 @@ function extractTableData(bn: Block): { headers: string[]; rows: string[][] } {
   return { headers: ["Column 1", "Column 2"], rows: [["Value 1", "Value 2"]] };
 }
 
+export function extractBlockPreviewText(
+  block: { type?: string; content?: unknown; props?: Record<string, unknown> },
+  maxLen = 30
+): string {
+  const rawContent = block?.content;
+  if (Array.isArray(rawContent)) {
+    const text = getText(rawContent).trim();
+    if (text) return text.slice(0, maxLen);
+  } else if (
+    rawContent &&
+    typeof rawContent === "object" &&
+    Array.isArray((rawContent as { rows?: unknown[] }).rows)
+  ) {
+    const rows = (rawContent as { rows: Array<{ cells?: Array<{ content?: unknown[] } | unknown[]> }> }).rows;
+    const firstRowCells = (rows[0]?.cells ?? []).map((cell) => {
+      const cellContent = Array.isArray(cell) ? cell : ((cell as { content?: unknown[] })?.content ?? []);
+      return getText(cellContent).trim();
+    }).filter(Boolean);
+    if (firstRowCells.length > 0) {
+      return `Table: ${firstRowCells.join(" | ")}`.slice(0, maxLen);
+    }
+    return "Table";
+  }
+  const caption = typeof block?.props?.caption === "string" ? block.props.caption.trim() : "";
+  if (caption) return caption.slice(0, maxLen);
+  return block?.type || "block";
+}
+
 function extractContent(
   bn: Block,
   resolvedType: BlockType,
@@ -1103,8 +1131,7 @@ export function ArticleEditorView({
                     editor.document
                       .filter((b) => b.type === "heading")
                       .map((b) => {
-                        const ic = (b as unknown as { content?: Array<{ text?: string }> }).content ?? [];
-                        const text = ic.map((x) => x.text ?? "").join("").slice(0, 40) || "(empty)";
+                        const text = extractBlockPreviewText(b as unknown as { type?: string; content?: unknown; props?: Record<string, unknown> }, 40) || "(empty)";
                         const level = (b.props as Record<string, unknown>).level as number ?? 2;
                         return (
                           <div
@@ -1280,8 +1307,7 @@ export function ArticleEditorView({
                     >
                       <option value="">-- Choose block to rewrite --</option>
                       {editor.document.map((b) => {
-                        const ic = (b as unknown as { content?: Array<{ text?: string }> }).content ?? [];
-                        const preview = ic.map((x) => x.text ?? "").join("").slice(0, 30) || b.type;
+                        const preview = extractBlockPreviewText(b as unknown as { type?: string; content?: unknown; props?: Record<string, unknown> }, 30);
                         return (
                           <option key={b.id} value={b.id}>
                             [{b.type}] {preview}

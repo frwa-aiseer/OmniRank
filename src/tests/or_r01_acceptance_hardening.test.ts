@@ -279,7 +279,7 @@ describe("OR-R01 Acceptance Part 2: OpenRouter Budget, Privacy, Structured Valid
     // Only the two free routes should be attempted; paid fallback is blocked by default
     expect(seenBodies.map((b) => b.model)).toEqual([
       "openrouter/free",
-      "meta-llama/llama-3.3-70b-instruct:free",
+      "google/gemma-4-31b-it:free",
     ]);
     for (const body of seenBodies) {
       expect(body.provider).toEqual({ data_collection: "deny", zdr: true });
