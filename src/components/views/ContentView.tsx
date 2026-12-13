@@ -217,9 +217,6 @@ export function ContentView() {
             const data = await res.json();
             const list: CatalogModel[] = data.models ?? [];
             setCatalogModels(list);
-            if (list.length > 0 && !selectedModelId) {
-              setSelectedModelId(list[0].id);
-            }
           }
         } catch {
           // non-fatal
@@ -1463,6 +1460,7 @@ export function ContentView() {
                     onChange={(e) => setSelectedModelId(e.target.value)}
                     className="w-full px-3 py-2 border border-neutral-300 rounded-lg bg-white"
                   >
+                    <option value="">Auto (Complexity-Based Routing)</option>
                     {catalogModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name} {m.isFree ? "(Free)" : `($${m.promptPricePerMillion}/1M)`}
