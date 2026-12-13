@@ -66,13 +66,13 @@ export interface OpenRouterRouteEntry {
 const DEFAULT_FREE_ROUTE: OpenRouterRouteEntry = {
   primary: "openrouter/free",
   freeFallback: "google/gemma-4-26b-a4b-it:free",
-  paidFallback: "openai/gpt-4o-mini",
+  paidFallback: "openai/gpt-4.1-nano",
 };
 
 const SIMPLE_QUALITY_ROUTE: OpenRouterRouteEntry = {
   primary: "openrouter/free",
   freeFallback: "google/gemma-4-26b-a4b-it:free",
-  paidFallback: "google/gemini-2.5-flash",
+  paidFallback: "openai/gpt-4o-mini",
 };
 
 const COMPLEX_ECONOMY_ROUTE: OpenRouterRouteEntry = {
@@ -84,13 +84,13 @@ const COMPLEX_ECONOMY_ROUTE: OpenRouterRouteEntry = {
 const COMPLEX_BALANCED_ROUTE: OpenRouterRouteEntry = {
   primary: "openrouter/free",
   freeFallback: "google/gemma-4-31b-it:free",
-  paidFallback: "google/gemini-2.5-flash",
+  paidFallback: "openai/gpt-4o-mini",
 };
 
 const COMPLEX_QUALITY_ROUTE: OpenRouterRouteEntry = {
   primary: "openrouter/free",
   freeFallback: "google/gemma-4-31b-it:free",
-  paidFallback: "anthropic/claude-3.5-haiku",
+  paidFallback: "anthropic/claude-haiku-4.5",
 };
 
 // ---------------------------------------------------------------------------
@@ -822,7 +822,10 @@ export class OmniRouter {
       "google/gemini-2.0-flash-001":            { in: 0.0001, out: 0.0004 },
       "google/gemini-2.5-flash-lite":           { in: 0.0001, out: 0.0004 },
       "google/gemini-2.5-flash":                { in: 0.00015, out: 0.0006 },
+      "openai/gpt-4.1-nano":                    { in: 0.0001, out: 0.0004 },
       "openai/gpt-4o-mini":                     { in: 0.00015, out: 0.0006 },
+      "openai/gpt-4.1-mini":                    { in: 0.0004, out: 0.0016 },
+      "anthropic/claude-haiku-4.5":             { in: 0.001, out: 0.005 },
       "anthropic/claude-3.5-haiku":             { in: 0.0008, out: 0.004 },
       "gemini-2.0-flash-lite":                  { in: 0, out: 0 },
       "gemini-2.0-flash":                       { in: 0.000075, out: 0.0003 },

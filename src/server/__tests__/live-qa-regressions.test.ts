@@ -49,14 +49,14 @@ describe("Complexity-Based Model Routing & Live QA Regressions", () => {
       });
 
       expect(simpleChain[0].modelId).toBe("openrouter/free");
-      expect(simpleChain[simpleChain.length - 1].modelId).toBe("openai/gpt-4o-mini");
+      expect(simpleChain[simpleChain.length - 1].modelId).toBe("openai/gpt-4.1-nano");
 
       expect(complexChain[0].modelId).toBe("openrouter/free");
-      expect(complexChain[complexChain.length - 1].modelId).toBe("google/gemini-2.5-flash");
-      expect(OPENROUTER_ROUTING.article_draft.quality.paidFallback).toBe("anthropic/claude-3.5-haiku");
+      expect(complexChain[complexChain.length - 1].modelId).toBe("openai/gpt-4o-mini");
+      expect(OPENROUTER_ROUTING.article_draft.quality.paidFallback).toBe("anthropic/claude-haiku-4.5");
     });
 
-    it("promotes complex quality tasks to anthropic/claude-3.5-haiku in quality_within_budget while keeping simple/economy tasks lightweight", () => {
+    it("promotes complex quality tasks to anthropic/claude-haiku-4.5 in quality_within_budget while keeping simple/economy tasks lightweight", () => {
       const complexDraft = resolveOpenRouterCandidateChain({
         taskCode: "article_draft",
         quality: "quality",
@@ -77,7 +77,7 @@ describe("Complexity-Based Model Routing & Live QA Regressions", () => {
       });
 
       // Complex quality task upgrades to specialist model first, with free fallback
-      expect(complexDraft[0].modelId).toBe("anthropic/claude-3.5-haiku");
+      expect(complexDraft[0].modelId).toBe("anthropic/claude-haiku-4.5");
       expect(complexDraft[0].isPaid).toBe(true);
       expect(complexDraft[1].modelId).toBe("openrouter/free");
 
@@ -113,11 +113,11 @@ describe("Complexity-Based Model Routing & Live QA Regressions", () => {
           recommendedFor: ["audit"],
         },
         {
-          id: "anthropic/claude-3.5-haiku",
-          name: "Claude 3.5 Haiku",
+          id: "anthropic/claude-haiku-4.5",
+          name: "Claude Haiku 4.5",
           contextLength: 200000,
-          promptPricePerMillion: 0.8,
-          completionPricePerMillion: 4.0,
+          promptPricePerMillion: 1.0,
+          completionPricePerMillion: 5.0,
           isFree: false,
           supportsStructuredOutputs: true,
           supportsTools: true,
@@ -134,7 +134,7 @@ describe("Complexity-Based Model Routing & Live QA Regressions", () => {
 
       expect(plan.steps).toHaveLength(3);
       expect(plan.steps[0]).toMatchObject({ role: "researcher", model: "openrouter/free" });
-      expect(plan.steps[1]).toMatchObject({ role: "writer", model: "anthropic/claude-3.5-haiku" });
+      expect(plan.steps[1]).toMatchObject({ role: "writer", model: "anthropic/claude-haiku-4.5" });
       expect(plan.steps[2]).toMatchObject({ role: "reviewer", model: "openai/gpt-4o-mini" });
       expect(plan.selectedModels).toHaveLength(3);
     });

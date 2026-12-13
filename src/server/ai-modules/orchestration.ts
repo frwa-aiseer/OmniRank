@@ -127,11 +127,11 @@ const FALLBACK_OPENROUTER_MODELS: OpenRouterCatalogModel[] = [
     recommendedFor: ["drafting", "outline", "multi_agent"],
   },
   {
-    id: "anthropic/claude-3.5-haiku",
-    name: "Claude 3.5 Haiku (Quality Paid)",
+    id: "anthropic/claude-haiku-4.5",
+    name: "Claude Haiku 4.5 (Quality Paid)",
     contextLength: 200000,
-    promptPricePerMillion: 0.8,
-    completionPricePerMillion: 4.0,
+    promptPricePerMillion: 1.0,
+    completionPricePerMillion: 5.0,
     isFree: false,
     supportsStructuredOutputs: true,
     supportsTools: true,
@@ -281,8 +281,8 @@ export function buildOrchestrationPlan(params: {
 
   const fastFreeModel = freeModels[0]?.id || "openrouter/free";
   const qualityPaidModel =
-    paidModels.find((m) => m.id === "anthropic/claude-3.5-haiku")?.id ||
-    paidModels.find((m) => m.id === "google/gemini-2.5-flash")?.id ||
+    paidModels.find((m) => m.id === "anthropic/claude-haiku-4.5")?.id ||
+    paidModels.find((m) => m.id === "openai/gpt-4.1-mini")?.id ||
     paidModels[0]?.id;
   const economyPaidModel =
     paidModels.find((m) => m.id === "openai/gpt-4o-mini")?.id ||
