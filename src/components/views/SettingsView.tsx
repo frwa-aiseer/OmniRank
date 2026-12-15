@@ -1291,7 +1291,42 @@ export function SettingsView({
                               });
                               const payload = await res.json();
                               if (!res.ok) throw new Error(payload.error || "Unable to start Paddle checkout.");
-                              if (payload.checkoutUrl) {
+                              if (payload.providerTransactionId && payload.clientToken) {
+                                const loadPaddle = () =>
+                                  new Promise<any>((resolve, reject) => {
+                                    const win = window as unknown as { Paddle?: any };
+                                    if (win.Paddle) return resolve(win.Paddle);
+                                    const existing = document.querySelector<HTMLScriptElement>(
+                                      'script[src="https://cdn.paddle.com/paddle/v2/paddle.js"]'
+                                    );
+                                    if (existing) {
+                                      existing.addEventListener("load", () => resolve(win.Paddle));
+                                      existing.addEventListener("error", () => reject(new Error("Failed to load Paddle.js")));
+                                      return;
+                                    }
+                                    const script = document.createElement("script");
+                                    script.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
+                                    script.async = true;
+                                    script.onload = () => resolve(win.Paddle);
+                                    script.onerror = () => reject(new Error("Failed to load Paddle.js"));
+                                    document.head.appendChild(script);
+                                  });
+                                try {
+                                  const Paddle = await loadPaddle();
+                                  if (Paddle) {
+                                    if (payload.environment === "sandbox" && Paddle.Environment?.set) {
+                                      Paddle.Environment.set("sandbox");
+                                    }
+                                    Paddle.Initialize({ token: payload.clientToken });
+                                    Paddle.Checkout.open({ transactionId: payload.providerTransactionId });
+                                  }
+                                } catch {
+                                  if (payload.checkoutUrl) {
+                                    window.open(payload.checkoutUrl, "_blank", "noopener,noreferrer");
+                                  }
+                                }
+                                setActionSuccess(`Paddle Sandbox checkout opened (${payload.providerTransactionId}). Entitlements activate after verified webhook confirmation.`);
+                              } else if (payload.checkoutUrl) {
                                 window.open(payload.checkoutUrl, "_blank", "noopener,noreferrer");
                                 setActionSuccess(`Paddle Sandbox checkout created (${payload.providerTransactionId}). Entitlements activate after verified webhook confirmation.`);
                               } else {
