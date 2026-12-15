@@ -372,7 +372,7 @@ export function GrowthView() {
         </div>
       )}
 
-      {!isConnected && (
+      {!loading && data && !isConnected && (
         <div className="p-5 rounded-xl bg-amber-50/70 border border-amber-200 text-xs space-y-2">
           <div className="flex items-center gap-2 font-semibold text-amber-800">
             <AlertCircle className="w-4 h-4 text-amber-600" />
