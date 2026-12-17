@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import fs from "node:fs";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { getServerEnv } from "./src/server/env.ts";
@@ -67,6 +68,17 @@ async function startServer() {
       nodeEnv: env.NODE_ENV,
       authConfigured: Boolean(env.SUPABASE_URL || process.env.VITE_SUPABASE_URL),
     });
+  });
+
+  // Auto-generated OpenAPI 3.1 specification
+  app.get("/api/openapi.json", (_req, res) => {
+    const specPath = path.join(process.cwd(), "openapi", "omnirank.openapi.json");
+    if (!fs.existsSync(specPath)) {
+      res.status(404).json({ error: "OpenAPI specification not generated. Run `bun run gen:openapi`." });
+      return;
+    }
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.sendFile(specPath);
   });
 
   // Inngest Event Webhook Endpoint Placeholder

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import {
   TrendingUp,
   Search,
@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 import { supabase } from "../../lib/supabase/client.ts";
+import { createOmniRankApiClient } from "../../lib/api-client.ts";
 
 interface GrowthSummaryResponse {
   googleOAuthConfigured: boolean;
@@ -81,23 +82,37 @@ export function GrowthView() {
     return headers;
   }, [isLiveSupabase]);
 
+  const apiClient = useMemo(
+    () =>
+      createOmniRankApiClient({
+        getAccessToken: async () => {
+          if (!isLiveSupabase) return "demo-token";
+          const { data: sessionData } = await supabase.auth.getSession();
+          return sessionData.session?.access_token ?? null;
+        },
+      }),
+    [isLiveSupabase]
+  );
+
   const loadSummary = useCallback(async () => {
     if (!brandId) return;
     setLoading(true);
     setErrorMessage(null);
     try {
-      const res = await fetch(`/api/growth/${brandId}/summary`, { headers: await getHeaders() });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || `Failed to load Growth Brain (${res.status})`);
+      const { data: summary, error, response } = await apiClient.GET("/api/growth/{brandId}/summary", {
+        params: { path: { brandId } },
+      });
+      if (error || !summary) {
+        const errMsg = (error as { error?: string } | undefined)?.error;
+        throw new Error(errMsg || `Failed to load Growth Brain (${response.status})`);
       }
-      setData(await res.json());
+      setData(summary as unknown as GrowthSummaryResponse);
     } catch (e: unknown) {
       setErrorMessage((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [brandId, getHeaders]);
+  }, [brandId, apiClient]);
 
   useEffect(() => {
     loadSummary();
@@ -108,14 +123,13 @@ export function GrowthView() {
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const res = await fetch(`/api/growth/${brandId}/oauth/start`, {
-        method: "POST",
-        headers: await getHeaders(),
-        body: JSON.stringify({ services }),
+      const { data: payload, error } = await apiClient.POST("/api/growth/{brandId}/oauth/start", {
+        params: { path: { brandId } },
+        body: { services },
       });
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error || "Google OAuth is not configured yet.");
+      if (error || !payload) {
+        const errMsg = (error as { error?: string } | undefined)?.error;
+        throw new Error(errMsg || "Google OAuth is not configured yet.");
       }
       if (payload.authUrl) {
         window.location.href = payload.authUrl;
