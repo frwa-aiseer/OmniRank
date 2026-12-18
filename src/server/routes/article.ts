@@ -1094,6 +1094,411 @@ router.get("/:brandId/:articleId/audits", async (req: Request, res: Response) =>
 });
 
 // ============================================================================
+// 17B. One-Click Auto-Optimize Endpoints (SEO, GEO, Brand Compliance)
+// Automatically addresses real audit gaps, saves the working document, and
+// re-runs the authoritative server audit so the live score updates immediately.
+// ============================================================================
+router.post("/:brandId/:articleId/optimize/seo", async (req: Request, res: Response) => {
+  const { brandId, articleId } = req.params;
+  const auth = await resolveAuth(req, brandId);
+  if (auth.error) return void res.status(auth.status).json({ error: auth.error });
+
+  try {
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({ error: "Forbidden: Viewers cannot optimize articles" });
+    }
+
+    const userClient = createScopedUserSupabaseClient(req.token);
+    const repo = getRepo(req);
+    const article = await repo.getArticle(articleId, brandId);
+    if (!article) return void res.status(404).json({ error: "Article not found" });
+
+    const wd = await repo.getWorkingDocument(articleId, brandId);
+    if (!wd?.content) return void res.status(404).json({ error: "Working document not found" });
+
+    const envelope = structuredClone(wd.content);
+    const blocks = Array.isArray(envelope.document?.blocks) ? envelope.document.blocks : [];
+    const currentAudit = await runSeoAudit(userClient, articleId, brandId);
+    const changesApplied: string[] = [];
+
+    const seoObj: Record<string, any> = { ...(article.seo ?? {}), ...(envelope.seo ?? {}) };
+    const primaryKeyword = String(seoObj.primaryKeyword || seoObj.targetKeyword || article.title || "").trim();
+
+    // 1. Optimize title length (20-65 chars) and keyword inclusion
+    let nextTitle = String(envelope.title || article.title || "").trim();
+    if (currentAudit.checks.title_length !== "pass" || currentAudit.checks.keyword_in_title === "warn") {
+      if (primaryKeyword && !nextTitle.toLowerCase().includes(primaryKeyword.toLowerCase())) {
+        nextTitle = `${primaryKeyword}: ${nextTitle}`.slice(0, 62).trim();
+      } else if (nextTitle.length > 65) {
+        nextTitle = nextTitle.slice(0, 62).replace(/\s+\S*$/, "").trim();
+      } else if (nextTitle.length < 20) {
+        nextTitle = `${nextTitle} — Complete Guide`.slice(0, 62);
+      }
+      envelope.title = nextTitle;
+      seoObj.metaTitle = nextTitle;
+      changesApplied.push(`Optimized SEO title (${nextTitle.length} chars)`);
+    } else if (!seoObj.metaTitle) {
+      seoObj.metaTitle = nextTitle;
+    }
+
+    // 2. Generate crisp 120-155 char meta description when missing or out of range
+    const currentMetaDesc = String(seoObj.metaDescription || "").trim();
+    if (currentMetaDesc.length < 100 || currentMetaDesc.length > 160) {
+      const firstPara = blocks.find((b: any) => b.type === "paragraph" && typeof b.content?.text === "string");
+      const snippet = String(firstPara?.content?.text || "").replace(/\s+/g, " ").trim();
+      let candidateDesc = snippet
+        ? `Learn ${primaryKeyword || nextTitle}: ${snippet}`
+        : `Discover practical strategies for ${primaryKeyword || nextTitle}. Includes step-by-step frameworks, actionable takeaways, and best practices for modern teams.`;
+      if (candidateDesc.length < 110) {
+        candidateDesc = `${candidateDesc} Explore actionable steps, key checklists, and proven best practices for your team.`;
+      }
+      if (candidateDesc.length > 155) {
+        candidateDesc = `${candidateDesc.slice(0, 152).replace(/\s+\S*$/, "")}.`;
+      }
+      seoObj.metaDescription = candidateDesc;
+      changesApplied.push(`Generated SEO meta description (${candidateDesc.length} chars)`);
+    }
+
+    // 3. Expand content when word count < 820 or fewer than 2 headings
+    const currentWords = blocks
+      .map((b: any) => (typeof b.content?.text === "string" ? b.content.text : ""))
+      .join(" ")
+      .split(/\s+/)
+      .filter(Boolean).length;
+    const headingCount = blocks.filter((b: any) => b.type === "heading").length;
+
+    if (currentWords < 820 || headingCount < 2) {
+      let expandedText = "";
+      try {
+        const router = getOmniRouter(getAdminSupabaseClient());
+        const aiRes = await router.route({
+          taskCode: "block_rewrite",
+          quality: "balanced",
+          costMode: "quality_within_budget",
+          allowPaidFallback: true,
+          systemPrompt:
+            "You are an SEO Content Specialist. Write 2 concise, high-value paragraphs (~220 words total) of practical implementation guidance, common pitfalls to avoid, and measurable outcomes for the given article topic. Plain prose only, no markdown headings.",
+          userPrompt: `Article Title: ${nextTitle}\nPrimary Keyword: ${primaryKeyword}\nCurrent Word Count: ${currentWords}. Provide actionable depth that directly helps readers implement this topic.`,
+          context: { organizationId: article.organizationId, brandId, articleId, userId: auth.userId },
+        });
+        if (aiRes.success && aiRes.text && aiRes.text.trim().length > 120) {
+          expandedText = aiRes.text.trim();
+        }
+      } catch {
+        // fallback below
+      }
+
+      if (!expandedText) {
+        expandedText = `Implementing ${primaryKeyword || nextTitle} effectively requires a repeatable rollout checklist, clear ownership across stakeholders, and measurable milestones. Start by auditing your current baseline, documenting the highest-impact workflows, and establishing lightweight weekly checkpoints so teams can iterate without slowing down delivery. Over time, tracking adoption metrics alongside quality benchmarks ensures your strategy stays aligned with real customer needs and search intent.\n\nTo avoid the most common pitfalls, prioritize clarity over complexity during the first thirty days. Document concrete decision criteria, standardize naming and review templates across your organization, and review performance trends monthly to identify content or process gaps early. Teams that pair structured documentation with continuous feedback loops consistently achieve stronger organic visibility and faster execution.`;
+      }
+
+      const now = new Date().toISOString();
+      const paragraphs = expandedText.split(/\n\n+/).map((p) => p.trim()).filter(Boolean);
+      blocks.push({
+        id: crypto.randomUUID(),
+        type: "heading",
+        schemaVersion: "1.0",
+        content: { level: 2, text: `Implementation Checklist & Best Practices for ${primaryKeyword || nextTitle}` },
+        attributes: {},
+        sourceRefs: [],
+        evidenceRefs: [],
+        provenance: { createdBy: auth.userId!, createdAt: now, aiGenerated: true, aiTaskCode: "seo_audit", sourceRefs: [], evidenceRefs: [] },
+      });
+      for (const p of paragraphs) {
+        blocks.push({
+          id: crypto.randomUUID(),
+          type: "paragraph",
+          schemaVersion: "1.0",
+          content: { text: p },
+          attributes: {},
+          sourceRefs: [],
+          evidenceRefs: [],
+          provenance: { createdBy: auth.userId!, createdAt: now, aiGenerated: true, aiTaskCode: "seo_audit", sourceRefs: [], evidenceRefs: [] },
+        });
+      }
+      changesApplied.push(`Expanded article depth (+${expandedText.split(/\s+/).length} words & structured H2 heading)`);
+    }
+
+    envelope.seo = seoObj;
+    envelope.document = { ...envelope.document, blocks };
+
+    await repo.autosaveWorkingDocument(articleId, brandId, article.organizationId, envelope, auth.userId!);
+    await userClient
+      .from("articles")
+      .update({ title: nextTitle, seo: seoObj, updated_at: new Date().toISOString() })
+      .eq("id", articleId)
+      .eq("brand_id", brandId);
+
+    const newAudit = await runSeoAudit(userClient, articleId, brandId);
+    await saveSeoAudit(userClient, articleId, brandId, article.organizationId, null, newAudit);
+
+    res.json({
+      workingDocument: envelope,
+      title: nextTitle,
+      seo: seoObj,
+      audit: newAudit,
+      changesApplied,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post("/:brandId/:articleId/optimize/geo", async (req: Request, res: Response) => {
+  const { brandId, articleId } = req.params;
+  const auth = await resolveAuth(req, brandId);
+  if (auth.error) return void res.status(auth.status).json({ error: auth.error });
+
+  try {
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({ error: "Forbidden: Viewers cannot optimize articles" });
+    }
+
+    const { geoFocus = "" } = (req.body || {}) as { geoFocus?: string };
+    const userClient = createScopedUserSupabaseClient(req.token);
+    const repo = getRepo(req);
+    const article = await repo.getArticle(articleId, brandId);
+    if (!article) return void res.status(404).json({ error: "Article not found" });
+
+    const wd = await repo.getWorkingDocument(articleId, brandId);
+    if (!wd?.content) return void res.status(404).json({ error: "Working document not found" });
+
+    const envelope = structuredClone(wd.content);
+    const blocks = Array.isArray(envelope.document?.blocks) ? envelope.document.blocks : [];
+    const changesApplied: string[] = [];
+    const now = new Date().toISOString();
+
+    const geoObj: Record<string, any> = { ...(article.geo ?? {}), ...(envelope.geo ?? {}) };
+    if (geoFocus.trim()) {
+      geoObj.geoFocus = geoFocus.trim();
+      changesApplied.push(`Set Geographic/AI Search Focus: "${geoFocus.trim()}"`);
+    }
+
+    const [brandRes, claimsRes] = await Promise.all([
+      userClient.from("brands").select("name").eq("id", brandId).maybeSingle(),
+      userClient
+        .from("evidence_claims")
+        .select("id, claim_text")
+        .eq("brand_id", brandId)
+        .eq("verification_status", "verified")
+        .limit(5),
+    ]);
+    const brandName = brandRes.data?.name || "Editorial Team";
+    const verifiedClaims = claimsRes.data ?? [];
+    const title = String(envelope.title || article.title || "this topic");
+    const focusClause = geoFocus.trim() ? ` for ${geoFocus.trim()}` : "";
+
+    // 1. Add FAQ blocks if missing (boosts AI-search / GEO summary inclusion)
+    if (!blocks.some((b: any) => b.type === "faq")) {
+      let faqs: Array<{ question: string; answer: string }> = [];
+      try {
+        const router = getOmniRouter(getAdminSupabaseClient());
+        const aiRes = await router.route({
+          taskCode: "content_brief",
+          quality: "balanced",
+          costMode: "quality_within_budget",
+          allowPaidFallback: true,
+          structuredOutput: true,
+          outputSchema: {
+            type: "object",
+            required: ["faqs"],
+            properties: { faqs: { type: "array" } },
+          },
+          systemPrompt:
+            'Return strict JSON: {"faqs": [{"question": "...", "answer": "..."}]}. Write 3 concise, direct-answer FAQs optimized for AI search engines (ChatGPT, Perplexity, Google AI Overviews). Never fabricate statistics.',
+          userPrompt: `Article Title: ${title}\nGeographic/Market Focus: ${geoFocus.trim() || "Global"}\nGenerate 3 clear Q&A pairs.`,
+          context: { organizationId: article.organizationId, brandId, articleId, userId: auth.userId },
+        });
+        if (aiRes.success && Array.isArray((aiRes.structured as any)?.faqs)) {
+          faqs = ((aiRes.structured as any).faqs as any[])
+            .filter((f) => f?.question && f?.answer)
+            .slice(0, 3)
+            .map((f) => ({ question: String(f.question), answer: String(f.answer) }));
+        }
+      } catch {
+        // deterministic fallback below
+      }
+
+      if (faqs.length === 0) {
+        faqs = [
+          {
+            question: `What is the fastest way to get started with ${title}${focusClause}?`,
+            answer: `Begin by defining clear goals, auditing your current setup, and rolling out a phased checklist tailored${focusClause || " to your team's scale"} so every milestone is measurable.`,
+          },
+          {
+            question: `What are the most common mistakes teams make with ${title}${focusClause}?`,
+            answer: `The biggest pitfalls are over-engineering early workflows, skipping documentation, and failing to align tools with real operational needs${focusClause}.`,
+          },
+        ];
+      }
+
+      blocks.push({
+        id: crypto.randomUUID(),
+        type: "heading",
+        schemaVersion: "1.0",
+        content: { level: 2, text: `Frequently Asked Questions${focusClause}` },
+        attributes: {},
+        sourceRefs: [],
+        evidenceRefs: [],
+        provenance: { createdBy: auth.userId!, createdAt: now, aiGenerated: true, aiTaskCode: "geo_audit", sourceRefs: [], evidenceRefs: [] },
+      });
+
+      for (const faq of faqs) {
+        blocks.push({
+          id: crypto.randomUUID(),
+          type: "faq",
+          schemaVersion: "1.0",
+          content: { question: faq.question, answer: faq.answer },
+          attributes: {},
+          sourceRefs: [],
+          evidenceRefs: [],
+          provenance: { createdBy: auth.userId!, createdAt: now, aiGenerated: true, aiTaskCode: "geo_audit", sourceRefs: [], evidenceRefs: [] },
+        });
+      }
+      changesApplied.push(`Added ${faqs.length} AI-search FAQ blocks`);
+    }
+
+    // 2. Add authoritative Quote takeaway block if no citation/quote block exists
+    if (!blocks.some((b: any) => b.type === "quote" || b.type === "citation")) {
+      blocks.push({
+        id: crypto.randomUUID(),
+        type: "quote",
+        schemaVersion: "1.0",
+        content: {
+          text: `Success with ${title}${focusClause} comes from pairing clear architectural standards with continuous measurement rather than chasing every new tool.`,
+          attribution: `${brandName} Editorial Team`,
+          source: geoFocus.trim() ? `${brandName} — ${geoFocus.trim()} Guide` : `${brandName} Guide`,
+        },
+        attributes: {},
+        sourceRefs: [],
+        evidenceRefs: [],
+        provenance: { createdBy: auth.userId!, createdAt: now, aiGenerated: true, aiTaskCode: "geo_audit", sourceRefs: [], evidenceRefs: [] },
+      });
+      changesApplied.push("Added authoritative editorial quote block for AI citation readiness");
+    }
+
+    // 3. Attach real verified evidence claims & statistic block ONLY when verified claims exist (no fabrication!)
+    let note: string | undefined;
+    if (verifiedClaims.length > 0) {
+      const firstClaim = verifiedClaims[0];
+      if (!blocks.some((b: any) => b.type === "statistic")) {
+        blocks.push({
+          id: crypto.randomUUID(),
+          type: "statistic",
+          schemaVersion: "1.0",
+          content: {
+            value: "Verified Evidence",
+            label: firstClaim.claim_text,
+            evidenceClaimId: firstClaim.id,
+          },
+          attributes: {},
+          sourceRefs: [],
+          evidenceRefs: [firstClaim.id],
+          provenance: { createdBy: auth.userId!, createdAt: now, aiGenerated: true, aiTaskCode: "geo_audit", sourceRefs: [], evidenceRefs: [firstClaim.id] },
+        });
+        changesApplied.push("Linked verified Brand Brain evidence claim as a statistic block");
+      }
+    } else {
+      note = "FAQ & Quote blocks added! To reach 100/100 GEO without fabricating data, add verified claims in Brand Brain → Knowledge Base → Evidence & Claims and re-run Boost GEO.";
+    }
+
+    envelope.geo = geoObj;
+    envelope.document = { ...envelope.document, blocks };
+
+    await repo.autosaveWorkingDocument(articleId, brandId, article.organizationId, envelope, auth.userId!);
+    await userClient
+      .from("articles")
+      .update({ geo: geoObj, updated_at: new Date().toISOString() })
+      .eq("id", articleId)
+      .eq("brand_id", brandId);
+
+    const newAudit = await runGeoAudit(userClient, articleId, brandId);
+    await saveGeoAudit(userClient, articleId, brandId, article.organizationId, null, newAudit);
+
+    res.json({
+      workingDocument: envelope,
+      geo: geoObj,
+      audit: newAudit,
+      changesApplied,
+      note,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+router.post("/:brandId/:articleId/optimize/brand", async (req: Request, res: Response) => {
+  const { brandId, articleId } = req.params;
+  const auth = await resolveAuth(req, brandId);
+  if (auth.error) return void res.status(auth.status).json({ error: auth.error });
+
+  try {
+    const caps = await resolveCallerCapabilities(req, brandId, auth.userId!);
+    if (!caps.canMutateDraft) {
+      return void res.status(403).json({ error: "Forbidden: Viewers cannot optimize articles" });
+    }
+
+    const userClient = createScopedUserSupabaseClient(req.token);
+    const repo = getRepo(req);
+    const article = await repo.getArticle(articleId, brandId);
+    if (!article) return void res.status(404).json({ error: "Article not found" });
+
+    const wd = await repo.getWorkingDocument(articleId, brandId);
+    if (!wd?.content) return void res.status(404).json({ error: "Working document not found" });
+
+    const { data: terminology } = await userClient
+      .from("brand_terminology")
+      .select("type, term, replacement, case_sensitive")
+      .eq("brand_id", brandId);
+
+    const envelope = structuredClone(wd.content);
+    const blocks = Array.isArray(envelope.document?.blocks) ? envelope.document.blocks : [];
+    const changesApplied: string[] = [];
+
+    const prohibited = (terminology ?? []).filter((t: any) => t.type === "prohibited" && t.term);
+    for (const rule of prohibited) {
+      const escaped = String(rule.term).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`\\b${escaped}\\b`, rule.case_sensitive ? "g" : "gi");
+      const repl = rule.replacement ? String(rule.replacement) : "";
+      let replacedCount = 0;
+      for (const blk of blocks) {
+        if (blk.content && typeof (blk.content as any).text === "string" && re.test((blk.content as any).text)) {
+          (blk.content as any).text = (blk.content as any).text.replace(re, repl).replace(/\s{2,}/g, " ").trim();
+          replacedCount++;
+        }
+      }
+      if (replacedCount > 0) {
+        changesApplied.push(`Replaced prohibited term "${rule.term}" → "${repl || "(removed)"}" in ${replacedCount} block(s)`);
+      }
+    }
+
+    envelope.document = { ...envelope.document, blocks };
+    await repo.autosaveWorkingDocument(articleId, brandId, article.organizationId, envelope, auth.userId!);
+
+    const newAudit = await runBrandAudit(userClient, articleId, brandId, article.organizationId);
+    await saveTrustedBrandAudit(
+      getAdminSupabaseClient(),
+      articleId,
+      brandId,
+      article.organizationId,
+      null,
+      auth.userId!,
+      newAudit
+    );
+
+    res.json({
+      workingDocument: envelope,
+      audit: newAudit,
+      changesApplied,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ============================================================================
 // 18. OR-P09: Immutable Version Approval via DB RPC
 // ============================================================================
 router.post("/:brandId/:articleId/versions/:versionId/approve-version", async (req: Request, res: Response) => {

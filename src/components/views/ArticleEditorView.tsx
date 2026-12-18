@@ -545,6 +545,8 @@ export function ArticleEditorView({
   const [brandAudit, setBrandAudit] = useState<any>(null);
   const [evidenceAudit, setEvidenceAudit] = useState<any>(null);
   const [linkSuggestions, setLinkSuggestions] = useState<any[]>([]);
+  const [insertedLinkUrls, setInsertedLinkUrls] = useState<string[]>([]);
+  const [optimizeNote, setOptimizeNote] = useState<string | null>(null);
   const [auditLoading, setAuditLoading] = useState<string | null>(null);
 
   // WordPress Publishing state
@@ -833,6 +835,137 @@ export function ArticleEditorView({
       setStatusMessage(null);
     } finally {
       setAiLoading(false);
+    }
+  };
+
+  const applyWorkingDocToEditor = (workingDoc: ArticleEnvelope) => {
+    const blocks: ArticleBlock[] = workingDoc?.document?.blocks || [];
+    if (blocks.length > 0) {
+      const bnPartials = blocks.map(omniBlockToBnPartial);
+      editor.replaceBlocks(editor.document, bnPartials as any);
+      blocks.forEach((b) => {
+        blockTypeRegistryRef.current.set(b.id, b.type);
+        blockMapRef.current.set(b.id, b);
+      });
+    }
+  };
+
+  const handleAutoImproveSeo = async () => {
+    setAuditLoading("seo-opt");
+    setOptimizeNote(null);
+    setStatusMessage("Auto-improving SEO title, meta description & depth...");
+    try {
+      const token = await getAuthToken();
+      const res = await fetch(`/api/articles/${brandId}/${articleId}/optimize/seo`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ organizationId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "SEO optimization failed");
+      if (data.workingDocument) applyWorkingDocToEditor(data.workingDocument);
+      if (data.title) setTitle(data.title);
+      if (data.seo) setSeo(data.seo);
+      if (data.audit) setSeoAudit(data.audit);
+      const summary = Array.isArray(data.changesApplied) && data.changesApplied.length > 0
+        ? data.changesApplied.join(" · ")
+        : "SEO score refreshed.";
+      setOptimizeNote(summary);
+      setStatusMessage(`SEO optimized → ${data.audit?.score ?? 100}/100`);
+    } catch (err: any) {
+      alert(err.message);
+      setStatusMessage(null);
+    } finally {
+      setAuditLoading(null);
+    }
+  };
+
+  const handleBoostGeo = async () => {
+    setAuditLoading("geo-opt");
+    setOptimizeNote(null);
+    setStatusMessage("Boosting GEO score (adding FAQs, citations & focus)...");
+    try {
+      const token = await getAuthToken();
+      const geoFocus = (geo as Record<string, string>).geoFocus ?? "";
+      const res = await fetch(`/api/articles/${brandId}/${articleId}/optimize/geo`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ organizationId, geoFocus }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "GEO optimization failed");
+      if (data.workingDocument) applyWorkingDocToEditor(data.workingDocument);
+      if (data.geo) setGeo(data.geo);
+      if (data.audit) setGeoAudit(data.audit);
+      const summaryParts = [...(data.changesApplied ?? []), ...(data.note ? [data.note] : [])];
+      setOptimizeNote(summaryParts.join(" · ") || "GEO recommendations applied.");
+      setStatusMessage(`GEO boosted → ${data.audit?.score ?? 0}/100`);
+    } catch (err: any) {
+      alert(err.message);
+      setStatusMessage(null);
+    } finally {
+      setAuditLoading(null);
+    }
+  };
+
+  const handleAutoFixBrand = async () => {
+    setAuditLoading("brand-opt");
+    setOptimizeNote(null);
+    setStatusMessage("Auto-fixing brand compliance violations...");
+    try {
+      const token = await getAuthToken();
+      const res = await fetch(`/api/articles/${brandId}/${articleId}/optimize/brand`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ organizationId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Brand optimization failed");
+      if (data.workingDocument) applyWorkingDocToEditor(data.workingDocument);
+      if (data.audit) setBrandAudit(data.audit);
+      setOptimizeNote(
+        Array.isArray(data.changesApplied) && data.changesApplied.length > 0
+          ? data.changesApplied.join(" · ")
+          : "Brand compliance audit refreshed."
+      );
+      setStatusMessage(`Brand score → ${data.audit?.score ?? 100}/100`);
+    } catch (err: any) {
+      alert(err.message);
+      setStatusMessage(null);
+    } finally {
+      setAuditLoading(null);
+    }
+  };
+
+  const handleInsertInternalLink = (suggestion: { anchorText: string; destinationUrl: string; reason?: string }) => {
+    const lastBlock = editor.document[editor.document.length - 1];
+    const linkBlock = {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "Related reading: ", styles: { italic: true } },
+        {
+          type: "link",
+          href: suggestion.destinationUrl,
+          content: [{ type: "text", text: suggestion.anchorText, styles: { bold: true } }],
+        },
+      ],
+    };
+    if (lastBlock) {
+      editor.insertBlocks([linkBlock as any], lastBlock, "after");
+    } else {
+      editor.replaceBlocks(editor.document, [linkBlock as any]);
+    }
+    setInsertedLinkUrls((prev) => Array.from(new Set([...prev, suggestion.destinationUrl])));
+    setStatusMessage(`Inserted internal link "${suggestion.anchorText}"`);
+  };
+
+  const handleInsertAllLinks = () => {
+    const remaining = linkSuggestions.filter((s) => !insertedLinkUrls.includes(s.destinationUrl));
+    for (const s of remaining) {
+      handleInsertInternalLink(s);
+    }
+    if (remaining.length > 0) {
+      setStatusMessage(`Inserted ${remaining.length} internal link(s) into article`);
     }
   };
 
@@ -1389,6 +1522,22 @@ export function ArticleEditorView({
                           ))}
                         </div>
                       )}
+                      {seoAudit.score < 100 && (
+                        <button
+                          onClick={handleAutoImproveSeo}
+                          disabled={auditLoading === "seo-opt"}
+                          className="mt-2 w-full text-xs bg-emerald-600 text-white rounded px-2.5 py-1.5 hover:bg-emerald-700 disabled:opacity-50 cursor-pointer font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>{auditLoading === "seo-opt" ? "Optimizing SEO..." : "Auto-Improve SEO Score"}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {optimizeNote && rightPanel === "seo" && (
+                    <div className="p-2 rounded bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800">
+                      {optimizeNote}
                     </div>
                   )}
 
@@ -1461,14 +1610,30 @@ export function ArticleEditorView({
                   )}
 
                   <label className="block">
-                    <span className="text-[10px] text-neutral-500">Geographic focus</span>
+                    <span className="text-[10px] text-neutral-500">Geographic / AI Search focus</span>
                     <input
                       type="text"
                       value={(geo as Record<string, string>).geoFocus ?? ""}
                       onChange={(e) => setGeo((p) => ({ ...p, geoFocus: e.target.value }))}
+                      placeholder="e.g. Pakistan & Global SaaS Engineering Teams"
                       className="mt-0.5 w-full text-xs border border-neutral-200 rounded px-2 py-1 outline-none focus:border-indigo-400"
                     />
                   </label>
+
+                  <button
+                    onClick={handleBoostGeo}
+                    disabled={auditLoading === "geo-opt"}
+                    className="w-full text-xs bg-indigo-600 text-white rounded px-2.5 py-1.5 hover:bg-indigo-700 disabled:opacity-50 cursor-pointer font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{auditLoading === "geo-opt" ? "Boosting GEO..." : "Boost GEO Score (Auto-Apply)"}</span>
+                  </button>
+
+                  {optimizeNote && rightPanel === "geo" && (
+                    <div className="p-2 rounded bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-800">
+                      {optimizeNote}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1563,6 +1728,23 @@ export function ArticleEditorView({
                           ))}
                         </div>
                       )}
+
+                      {brandAudit.score < 100 && (
+                        <button
+                          onClick={handleAutoFixBrand}
+                          disabled={auditLoading === "brand-opt"}
+                          className="w-full text-xs bg-emerald-600 text-white rounded px-2.5 py-1.5 hover:bg-emerald-700 disabled:opacity-50 cursor-pointer font-semibold flex items-center justify-center gap-1.5"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>{auditLoading === "brand-opt" ? "Fixing Violations..." : "Auto-Fix Brand Violations"}</span>
+                        </button>
+                      )}
+
+                      {brandAudit.score === 100 && (!brandAudit.issues || brandAudit.issues.length === 0) && (
+                        <div className="p-2 rounded bg-amber-50/70 border border-amber-200 text-[11px] text-amber-800">
+                          No policy violations found. Note: if you haven&apos;t added custom Brand Policies or Prohibited Terms in <b>Brand Brain → Guidelines</b> yet, compliance defaults to 100/100.
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -1586,13 +1768,39 @@ export function ArticleEditorView({
                   </div>
                   {linkSuggestions.length > 0 ? (
                     <div className="space-y-2">
-                      {linkSuggestions.map((s, idx) => (
-                        <div key={idx} className="p-2 rounded bg-neutral-50 border border-neutral-200 text-[11px] space-y-0.5">
-                          <div className="font-semibold text-indigo-700">{s.anchorText}</div>
-                          <div className="text-neutral-500 truncate">{s.destinationUrl}</div>
-                          <div className="text-neutral-400">{s.reason}</div>
-                        </div>
-                      ))}
+                      <button
+                        onClick={handleInsertAllLinks}
+                        className="w-full text-xs bg-emerald-600 text-white rounded px-2.5 py-1.5 hover:bg-emerald-700 cursor-pointer font-semibold flex items-center justify-center gap-1"
+                      >
+                        <span>+ Insert All Suggested Links into Article</span>
+                      </button>
+                      {linkSuggestions.map((s, idx) => {
+                        const isAdded = insertedLinkUrls.includes(s.destinationUrl);
+                        return (
+                          <div key={idx} className="p-2 rounded bg-neutral-50 border border-neutral-200 text-[11px] space-y-1">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="font-semibold text-indigo-700 truncate">{s.anchorText}</div>
+                                <div className="text-neutral-500 truncate">{s.destinationUrl}</div>
+                              </div>
+                              <button
+                                onClick={() => handleInsertInternalLink(s)}
+                                disabled={isAdded}
+                                className={cn(
+                                  "shrink-0 px-2 py-1 rounded text-[11px] font-bold cursor-pointer",
+                                  isAdded
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : "bg-indigo-600 text-white hover:bg-indigo-700"
+                                )}
+                                title="Insert this link into the article"
+                              >
+                                {isAdded ? "Added ✓" : "+ Add"}
+                              </button>
+                            </div>
+                            <div className="text-neutral-400">{s.reason}</div>
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : (
                     <p className="text-[11px] text-neutral-400">

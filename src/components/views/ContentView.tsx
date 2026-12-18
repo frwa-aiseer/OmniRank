@@ -573,9 +573,9 @@ export function ContentView() {
     try {
       const headers = await getAuthHeaders(isLiveSupabase);
       const [seoRes, geoRes, brandRes] = await Promise.all([
-        fetch(`/api/articles/${brandId}/${art.id}/audit/seo`, { method: "POST", headers, body: JSON.stringify({}) }),
-        fetch(`/api/articles/${brandId}/${art.id}/audit/geo`, { method: "POST", headers, body: JSON.stringify({}) }),
-        fetch(`/api/articles/${brandId}/${art.id}/audit/brand`, { method: "POST", headers, body: JSON.stringify({}) }),
+        fetch(`/api/articles/${brandId}/${art.id}/audits/seo`, { method: "POST", headers, body: JSON.stringify({}) }),
+        fetch(`/api/articles/${brandId}/${art.id}/audits/geo`, { method: "POST", headers, body: JSON.stringify({}) }),
+        fetch(`/api/articles/${brandId}/${art.id}/audits/brand`, { method: "POST", headers, body: JSON.stringify({}) }),
       ]);
       const [seoData, geoData, brandData] = await Promise.all([
         seoRes.json().catch(() => ({})),
