@@ -146,6 +146,7 @@ export function ContentView() {
   const [selectedDeliverables, setSelectedDeliverables] = useState<string[]>(["table", "visual_diagram", "internal_links"]);
   const [costMode, setCostMode] = useState<"free_only" | "economy_within_budget" | "quality_within_budget">("quality_within_budget");
   const [executionMode, setExecutionMode] = useState<"automatic" | "single_model" | "multi_agent">("automatic");
+  const [targetWordCount, setTargetWordCount] = useState<number>(1200);
   const [catalogModels, setCatalogModels] = useState<CatalogModel[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [showAdvancedCreate, setShowAdvancedCreate] = useState(false);
@@ -539,6 +540,7 @@ export function ContentView() {
           competitorUrls: compUrls,
           requestedDeliverables: selectedDeliverables,
           generateVisualAssets: selectedDeliverables.includes("visual_diagram"),
+          targetWordCount: contentType === "blog_article" || contentType === "blog_social_package" ? targetWordCount : undefined,
         }),
       });
       const data = await res.json();
@@ -1289,14 +1291,24 @@ export function ContentView() {
               </div>
             )}
 
-            {/* Step 1: Effortless 1-Click Auto-Create (Pipeline Idea OR Topic -> Complete Content) */}
-            <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="font-semibold text-neutral-900 text-sm">1. Pick a Pipeline Idea or Enter a Topic</div>
-                  <p className="text-[11px] text-neutral-500 mt-0.5">
-                    OmniRank automatically extracts seed keywords, Brand Brain sources, competitor gaps, outline, and full content — zero manual form filling required.
-                  </p>
+            {/* Content Blueprint: Effortless 1-Click Auto-Create */}
+            <div className="p-5 rounded-2xl bg-white border border-indigo-200/80 shadow-xs space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-neutral-100">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-xs">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-neutral-900 text-sm">Content Blueprint</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        Instant AI Studio
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-500 mt-0.5">
+                      Pick a Pipeline idea or enter a topic — OmniRank auto-extracts keywords, sources, competitor gaps, outline &amp; full content.
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1390,6 +1402,45 @@ export function ContentView() {
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
                     Optional Manual Overrides (Leave blank to let AI auto-extract)
                   </div>
+                  {(contentType === "blog_article" || contentType === "blog_social_package") && (
+                    <div className="p-3 rounded-xl bg-indigo-50/40 border border-indigo-200/70 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <label className="font-semibold text-neutral-800 block">Target Blog Article Length (Words)</label>
+                        <span className="text-[11px] text-neutral-500">Choose your desired word count for the generated blog post.</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {[
+                          { label: "Short (~600)", words: 600 },
+                          { label: "Standard (~1,200)", words: 1200 },
+                          { label: "In-Depth (~1,800)", words: 1800 },
+                          { label: "Deep Guide (~2,500)", words: 2500 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.words}
+                            type="button"
+                            onClick={() => setTargetWordCount(preset.words)}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition ${
+                              targetWordCount === preset.words
+                                ? "bg-indigo-600 text-white border-indigo-600"
+                                : "bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-50"
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={300}
+                          max={5000}
+                          step={100}
+                          value={targetWordCount}
+                          onChange={(e) => setTargetWordCount(Math.max(300, Math.min(5000, Number(e.target.value) || 1200)))}
+                          className="w-20 px-2 py-1 border border-neutral-300 rounded-lg bg-white text-center font-semibold text-neutral-800"
+                          title="Custom word count (300 - 5000)"
+                        />
+                      </div>
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <label className="font-medium text-neutral-700">Seed Keywords (comma-separated)</label>
@@ -1578,7 +1629,13 @@ export function ContentView() {
               <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold text-neutral-800">2. Keyword Intelligence (Transparent 100-pt Score)</span>
+                    <span className="w-6 h-6 rounded-lg bg-sky-100 text-sky-700 inline-flex items-center justify-center">
+                      <Search className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="font-bold text-neutral-900 text-sm">Keyword Intelligence Radar</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
+                      100-pt Transparency Score
+                    </span>
                     <span
                       className={`px-2 py-0.5 rounded font-medium ${
                         keywordSetStatus === "approved"
@@ -1681,7 +1738,13 @@ export function ContentView() {
               <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold text-neutral-800">3. Editable SEO/GEO Outline & Visual Plan</span>
+                    <span className="w-6 h-6 rounded-lg bg-violet-100 text-violet-700 inline-flex items-center justify-center">
+                      <ListChecks className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="font-bold text-neutral-900 text-sm">SEO / GEO Structure Studio</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200">
+                      Editable Blueprint
+                    </span>
                     <span
                       className={`px-2 py-0.5 rounded font-medium ${
                         outlineStatus === "approved"
@@ -1781,10 +1844,20 @@ export function ContentView() {
               </div>
             )}
 
-            {/* Step 4: OpenRouter Model, Orchestration Mode & Launch (shown in Advanced / Step-by-Step mode) */}
+            {/* AI Engine & Model Routing (shown in Advanced / Step-by-Step mode) */}
             {(showAdvancedCreate || outlineSections.length > 0) && (
-            <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
-              <div className="font-semibold text-neutral-800">4. OpenRouter Model & Orchestration Mode</div>
+            <div className="p-5 rounded-2xl bg-white border border-violet-200/80 shadow-xs space-y-4 text-xs">
+              <div className="flex items-center gap-2.5 pb-2 border-b border-neutral-100">
+                <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-violet-600 to-fuchsia-600 text-white flex items-center justify-center shadow-xs">
+                  <Wand2 className="w-3.5 h-3.5" />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-neutral-900 text-sm">AI Engine &amp; Model Routing</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-violet-50 text-violet-700 border border-violet-200">
+                    OmniRouter Studio
+                  </span>
+                </div>
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="space-y-1">
                   <label className="font-medium text-neutral-700">Cost Mode</label>

@@ -2250,6 +2250,7 @@ workflowV3Router.post("/auto-generate/:brandId", async (req: Request, res: Respo
       competitorUrls: manualCompUrls = [],
       requestedDeliverables = ["table", "internal_links"],
       generateVisualAssets = true,
+      targetWordCount,
     } = req.body as {
       topic?: string;
       opportunityId?: string;
@@ -2263,6 +2264,7 @@ workflowV3Router.post("/auto-generate/:brandId", async (req: Request, res: Respo
       competitorUrls?: string[];
       requestedDeliverables?: DeliverableKind[];
       generateVisualAssets?: boolean;
+      targetWordCount?: number;
     };
 
     const modelCheck = validateModelSelectionForCostMode(preferredModelId, costMode);
@@ -2583,6 +2585,23 @@ workflowV3Router.post("/auto-generate/:brandId", async (req: Request, res: Respo
       d === "citations" ? evidenceClaims.length > 0 : true
     );
 
+    const clampedTargetWords =
+      typeof targetWordCount === "number" && Number.isFinite(targetWordCount)
+        ? Math.max(300, Math.min(5000, Math.round(targetWordCount)))
+        : null;
+
+    const scaledOutlineSections =
+      clampedTargetWords && proposal.sections.length > 0
+        ? proposal.sections.map((sec) => ({
+            ...sec,
+            estimatedWords: Math.max(80, Math.round(clampedTargetWords / proposal.sections.length)),
+          }))
+        : proposal.sections;
+
+    if (clampedTargetWords) {
+      autoRefNotes.push(`Target Blog Article Length: approximately ${clampedTargetWords} words total across all sections.`);
+    }
+
     const genResult = await executeOrchestratedArticleGeneration(router, {
       organizationId: orgId,
       brandId,
@@ -2593,7 +2612,7 @@ workflowV3Router.post("/auto-generate/:brandId", async (req: Request, res: Respo
       contentType,
       primaryKeyword,
       secondaryKeywords,
-      outlineSections: proposal.sections,
+      outlineSections: scaledOutlineSections,
       faqItems: proposal.faqItems,
       brandProfile,
       policies,

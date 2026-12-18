@@ -1654,13 +1654,25 @@ export function ArticleEditorView({
                     <div className="p-2.5 rounded-lg bg-neutral-50 border border-neutral-200 space-y-1.5">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-neutral-700">Evidence Status</span>
-                        <span className={cn(
-                          "text-xs font-bold px-1.5 py-0.5 rounded",
-                          evidenceAudit.score === 100 ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"
-                        )}>
-                          {evidenceAudit.score === 100 ? "Verified" : "Blocked"}
-                        </span>
+                        {evidenceAudit.unsupportedClaims?.length > 0 ? (
+                          <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-800">
+                            Blocked ({evidenceAudit.unsupportedClaims.length} Unsupported)
+                          </span>
+                        ) : (evidenceAudit.verifiedClaimIds?.length ?? 0) > 0 ? (
+                          <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                            Verified ({evidenceAudit.verifiedClaimIds.length} Claims)
+                          </span>
+                        ) : (
+                          <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                            No Claims Yet (0 Verified)
+                          </span>
+                        )}
                       </div>
+                      {evidenceAudit.unsupportedClaims?.length === 0 && (evidenceAudit.verifiedClaimIds?.length ?? 0) === 0 && (
+                        <div className="text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200 rounded p-2">
+                          Nothing is blocked because this article has 0 statistic/citation blocks, and 0 verified claims are linked yet. Add verified claims in <b>Brand Brain → Knowledge Base → Evidence &amp; Claims</b> to cite real data.
+                        </div>
+                      )}
                       {evidenceAudit.unsupportedClaims?.length > 0 && (
                         <div className="text-[11px] text-red-600 space-y-1 pt-1">
                           {evidenceAudit.unsupportedClaims.map((uc: any, i: number) => (
