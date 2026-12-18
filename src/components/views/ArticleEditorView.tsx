@@ -778,7 +778,7 @@ export function ArticleEditorView({
   const handleRewriteBlock = async () => {
     if (!selectedBlockId || !aiInstruction) return;
     setAiLoading(true);
-    setStatusMessage("Rewriting block with OmniRouter...");
+    setStatusMessage("Rewriting block with AI...");
     try {
       const token = await getAuthToken();
       const res = await fetch(`/api/articles/${brandId}/${articleId}/blocks/${selectedBlockId}/rewrite`, {
@@ -794,7 +794,7 @@ export function ArticleEditorView({
         const bnPartial = omniBlockToBnPartial(updatedBlock);
         editor.updateBlock(selectedBlockId, bnPartial as any);
       }
-      setStatusMessage("Block rewritten via OmniRouter");
+      setStatusMessage("Block rewritten successfully");
       setAiInstruction("");
     } catch (err: any) {
       alert(err.message);
@@ -807,7 +807,7 @@ export function ArticleEditorView({
   const handleGenerateFromBrief = async () => {
     if (!briefIdInput) return;
     setAiLoading(true);
-    setStatusMessage("Generating draft from brief with OmniRouter...");
+    setStatusMessage("Generating draft from brief...");
     try {
       const token = await getAuthToken();
       const res = await fetch(`/api/articles/${brandId}/generate-from-brief`, {
@@ -829,7 +829,7 @@ export function ArticleEditorView({
       if (data.version) {
         setVersions((prev) => [data.version, ...prev]);
       }
-      setStatusMessage(`Generated ${blocks.length} blocks via OmniRouter`);
+      setStatusMessage(`Generated ${blocks.length} blocks`);
     } catch (err: any) {
       alert(err.message);
       setStatusMessage(null);
@@ -1428,7 +1428,7 @@ export function ArticleEditorView({
                     </label>
                     <p className="text-xs font-semibold text-neutral-800 flex items-center gap-1.5 mb-1">
                       <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
-                      Block Rewrite (OmniRouter)
+                      Smart Block Rewrite
                     </p>
                     <p className="text-[11px] text-neutral-400 mb-2">
                       Select a block from the document and provide rewrite instructions.
@@ -1460,7 +1460,7 @@ export function ArticleEditorView({
                       disabled={aiLoading || !selectedBlockId || !aiInstruction}
                       className="w-full text-xs bg-indigo-600 text-white rounded px-2 py-1.5 hover:bg-indigo-700 disabled:opacity-50 cursor-pointer font-medium"
                     >
-                      {aiLoading ? "Rewriting with OmniRouter..." : "Rewrite Block"}
+                      {aiLoading ? "Rewriting Block..." : "Rewrite Block"}
                     </button>
                   </div>
 

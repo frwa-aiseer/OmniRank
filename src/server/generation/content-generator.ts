@@ -279,9 +279,12 @@ ${JSON.stringify(req.currentContent, null, 2)}
 
 Return JSON with shape: { "content": {...}, "attributes": {...} }`;
 
+  const qualityTier = req.quality ?? "balanced";
   const routerReq: RouterRequest = {
     taskCode: "block_rewrite",
-    quality: req.quality ?? "balanced",
+    quality: qualityTier,
+    costMode: qualityTier === "economy" ? "economy_within_budget" : "quality_within_budget",
+    allowPaidFallback: true,
     systemPrompt,
     userPrompt,
     structuredOutput: true,
