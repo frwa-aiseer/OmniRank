@@ -292,14 +292,14 @@ export function OverviewTab({ knowledge, onNavigateTab, canEdit }: OverviewTabPr
           <div>
             <h3 className="font-semibold text-neutral-900 text-sm">Knowledge Documents</h3>
             <p className="text-xs text-neutral-500 mt-1">
-              PDFs, whitepapers, spreadsheets, and web crawls ingested into vector store.
+              PDFs, whitepapers, spreadsheets, and web crawls indexed for your brand.
             </p>
           </div>
           <div className="pt-2 border-t border-neutral-100 flex items-center justify-between text-xs text-neutral-500">
             <span className="text-indigo-600 font-medium">
-              {knowledge.documents?.reduce((acc, d) => acc + d.chunkCount, 0) || 0} Semantic Chunks
+              {knowledge.documents?.reduce((acc, d) => acc + d.chunkCount, 0) || 0} Indexed Sections
             </span>
-            <span className="text-emerald-600 font-medium">pgvector Ready</span>
+            <span className="text-emerald-600 font-medium">AI Search Ready</span>
           </div>
         </div>
 

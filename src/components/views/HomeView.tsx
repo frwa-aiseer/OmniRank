@@ -136,7 +136,7 @@ export function HomeView() {
             <span>Operational Pipeline State</span>
           </h2>
           <span className="text-[11px] text-neutral-400">
-            Source: {summary?.source === "database" ? "PostgreSQL (Live)" : "Local Workspace"}
+            {summary?.source === "database" ? "Live Workspace Sync" : "Local Workspace"}
           </span>
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 text-center">

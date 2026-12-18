@@ -32,10 +32,14 @@ import {
   AlertCircle,
   Loader2,
   ListChecks,
+  Maximize2,
+  Minimize2,
+  PictureInPicture2,
+  X,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 import { supabase } from "../../lib/supabase/client.ts";
-import { ArticleEditorView } from "./ArticleEditorView.tsx";
+import { ArticleEditorView, EditorDisplayMode } from "./ArticleEditorView.tsx";
 import { OpportunitiesView } from "./OpportunitiesView.tsx";
 import { CONTENT_TYPES, ContentTypeId } from "../../lib/opportunities/kanban.ts";
 import { ContentStudioSection } from "../../lib/navigation/router.ts";
@@ -104,7 +108,7 @@ interface SocialOutputRow {
   publication_mode?: string;
 }
 
-export function ContentView() {
+export function ContentView({ isBackgroundView = false }: { isBackgroundView?: boolean } = {}) {
   const { currentBrand, currentUser, isLiveSupabase, navState, navigate } = useApp();
 
   const rawSection = (navState.section || "pipeline") as ContentStudioSection;
@@ -123,6 +127,7 @@ export function ContentView() {
   const [editingWorkingDoc, setEditingWorkingDoc] = useState<ArticleEnvelope | undefined>(undefined);
   const [editingVersions, setEditingVersions] = useState<ArticleVersion[]>([]);
   const [editorLoading, setEditorLoading] = useState(false);
+  const [editorDisplayMode, setEditorDisplayMode] = useState<EditorDisplayMode>("inline");
 
   // ---- Idea Discovery quick ingest state ----
   const [ideaUrl, setIdeaUrl] = useState("");
@@ -1088,33 +1093,103 @@ export function ContentView() {
   };
 
   // ============================================================
-  // EDITOR MODE (Preserves BlockNote Editor & URL Continuity)
+  // BACKGROUND VIEW MODE (Keeps Floating Editor Alive Across Tabs)
+  // ============================================================
+  if (isBackgroundView && (!editingArticle || editorDisplayMode !== "floating")) {
+    return null;
+  }
+
+  // ============================================================
+  // EDITOR MODE (Inline, Full-Screen, or Floating Over Other Tabs)
   // ============================================================
   if (editingArticle) {
+    const isFullscreen = editorDisplayMode === "fullscreen";
+    const isFloating = editorDisplayMode === "floating";
+
+    const containerClass = isFullscreen
+      ? "fixed inset-0 z-50 flex flex-col bg-white shadow-2xl"
+      : isFloating
+        ? "fixed bottom-4 right-4 z-50 w-[min(94vw,860px)] h-[78vh] rounded-2xl border-2 border-indigo-200 bg-white shadow-2xl flex flex-col overflow-hidden"
+        : "h-full flex flex-col";
+
     return (
-      <div className="h-full flex flex-col">
-        <div className="flex items-center gap-3 px-4 py-2 border-b border-neutral-200 bg-white shrink-0">
-          <button
-            onClick={() => {
-              setEditingArticle(null);
-              navigate({ view: "content", section: activeTab, articleId: undefined });
-              loadArticles();
-            }}
-            className="flex items-center gap-1.5 text-xs text-neutral-500 hover:text-neutral-900 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Content Studio
-          </button>
-          <span className="text-neutral-300">|</span>
-          <span className="text-xs font-medium text-neutral-700 truncate">{editingArticle.title}</span>
-          <span className="ml-auto text-[10px] font-semibold px-2 py-0.5 rounded border bg-indigo-50 text-indigo-700 border-indigo-200">
+      <div className={containerClass} data-editor-mode={editorDisplayMode}>
+        <div className="flex items-center gap-2.5 px-4 py-2 border-b border-indigo-100 bg-gradient-to-r from-[#f5f3ff] via-white to-[#f0f9ff] shrink-0">
+          {!isFloating && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditorDisplayMode("inline");
+                setEditingArticle(null);
+                navigate({ view: "content", section: activeTab, articleId: undefined });
+                loadArticles();
+              }}
+              className="flex items-center gap-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg transition cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Content Studio
+            </button>
+          )}
+          {isFloating && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-200 shrink-0">
+              <PictureInPicture2 className="w-3 h-3" />
+              Floating Editor
+            </span>
+          )}
+          <span className="text-indigo-200">|</span>
+          <span className="text-xs font-semibold text-neutral-800 truncate">{editingArticle.title}</span>
+          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border bg-indigo-50 text-indigo-700 border-indigo-200 shrink-0">
             {editingArticle.status.toUpperCase()}
           </span>
+
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setEditorDisplayMode(isFloating ? "inline" : "floating")}
+              title={isFloating ? "Dock editor back into Content Studio" : "Float editor on top of other tabs"}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                isFloating
+                  ? "bg-purple-100 text-purple-800 border-purple-200"
+                  : "bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+              }`}
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
+              <span>{isFloating ? "Dock Inline" : "Float Over Tabs"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditorDisplayMode(isFullscreen ? "inline" : "fullscreen")}
+              title={isFullscreen ? "Exit full screen" : "Full screen editor"}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                isFullscreen
+                  ? "bg-sky-100 text-sky-800 border-sky-200"
+                  : "bg-white text-sky-700 border-sky-200 hover:bg-sky-50"
+              }`}
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span>{isFullscreen ? "Exit Full Screen" : "Full Screen"}</span>
+            </button>
+            {isFloating && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditorDisplayMode("inline");
+                  setEditingArticle(null);
+                  navigate({ view: "content", section: activeTab, articleId: undefined });
+                  loadArticles();
+                }}
+                title="Close floating editor"
+                className="p-1 rounded-lg text-neutral-500 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         {editorLoading ? (
           <div className="flex-1 flex items-center justify-center text-neutral-400 text-sm">
-            Loading BlockNote editor…
+            Loading editor…
           </div>
         ) : (
           <div className="flex-1 overflow-hidden">
@@ -1128,6 +1203,8 @@ export function ContentView() {
               onAutosave={apiAutosave}
               onSaveVersion={handleSaveVersion}
               onRestoreVersion={apiRestoreVersion}
+              displayMode={editorDisplayMode}
+              onChangeDisplayMode={setEditorDisplayMode}
             />
           </div>
         )}
@@ -1486,7 +1563,7 @@ export function ContentView() {
                     </div>
                   </div>
                   <div className="space-y-1.5">
-                    <label className="font-medium text-neutral-700">Requested Canonical Deliverables</label>
+                    <label className="font-medium text-neutral-700">Included Content Elements</label>
                     <div className="flex flex-wrap gap-3">
                       {[
                         { id: "table", label: "Summary Table" },

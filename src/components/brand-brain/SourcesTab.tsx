@@ -193,7 +193,7 @@ export function SourcesTab({
               Knowledge Ingestion Pipeline
             </h2>
             <p className="text-sm text-slate-600 mt-1">
-              Ingest whitepapers, PDFs, spreadsheets, Markdown docs, and websites. Automatically chunked, embedded with pgvector, and protected against adversarial instructions.
+              Ingest whitepapers, PDFs, spreadsheets, Markdown docs, and websites. Automatically indexed for AI search and protected against unsafe instructions.
             </p>
           </div>
 
@@ -352,10 +352,10 @@ export function SourcesTab({
           <div>
             <h3 className="text-md font-bold text-slate-900 flex items-center gap-2">
               <Search className="w-4 h-4 text-indigo-600" />
-              Test Semantic Vector Retrieval (pgvector Sandbox)
+              Test Smart Knowledge Search
             </h3>
             <p className="text-xs text-slate-600 mt-0.5">
-              Query Brand Brain embeddings in real-time. Verified strict brand-isolation prevents any cross-tenant data leakage.
+              Search your Brand Brain knowledge in real-time with strict brand isolation.
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">

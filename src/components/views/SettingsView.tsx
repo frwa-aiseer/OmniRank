@@ -325,7 +325,7 @@ export function SettingsView({
           {
             name: "Server Diagnostics Call Failed",
             passed: false,
-            details: err.error || "Failed to execute real PostgreSQL RLS diagnostics",
+            details: err.error || "Failed to execute workspace security diagnostics",
           },
         ]);
       }
@@ -429,86 +429,55 @@ export function SettingsView({
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="flex border-b border-neutral-200 gap-6 text-sm font-medium">
+      {/* Sub-tabs ONLY for Settings (Integrations, Team, and Billing & Usage each have their own dedicated sidebar entry — no duplicate tabs!) */}
+      {(!initialAdminTab || initialAdminTab === "settings") && (
+      <div className="flex flex-wrap border-b border-indigo-100 gap-5 text-sm font-medium">
         <button
           onClick={() => setActiveTab("tenancy")}
-          className={`pb-3 transition flex items-center gap-2 ${
+          className={`pb-3 transition flex items-center gap-2 cursor-pointer ${
             activeTab === "tenancy"
-              ? "border-b-2 border-indigo-600 text-indigo-600"
-              : "text-neutral-500 hover:text-neutral-800"
+              ? "border-b-2 border-indigo-500 text-indigo-700 font-semibold"
+              : "text-slate-500 hover:text-indigo-700"
           }`}
         >
           <Building className="w-4 h-4" />
-          <span>Hierarchy & Switcher</span>
-        </button>
-        <button
-          onClick={() => setActiveTab("members")}
-          className={`pb-3 transition flex items-center gap-2 ${
-            activeTab === "members"
-              ? "border-b-2 border-indigo-600 text-indigo-600"
-              : "text-neutral-500 hover:text-neutral-800"
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          <span>Roles & Members</span>
+          <span>Workspace &amp; Brands</span>
         </button>
         <button
           onClick={() => setActiveTab("websites")}
-          className={`pb-3 transition flex items-center gap-2 ${
+          className={`pb-3 transition flex items-center gap-2 cursor-pointer ${
             activeTab === "websites"
-              ? "border-b-2 border-indigo-600 text-indigo-600"
-              : "text-neutral-500 hover:text-neutral-800"
+              ? "border-b-2 border-indigo-500 text-indigo-700 font-semibold"
+              : "text-slate-500 hover:text-indigo-700"
           }`}
         >
           <Globe className="w-4 h-4" />
           <span>Websites ({currentBrand?.name || "No Brand"})</span>
         </button>
         <button
-          onClick={() => setActiveTab("rls-verify")}
-          className={`pb-3 transition flex items-center gap-2 ${
-            activeTab === "rls-verify"
-              ? "border-b-2 border-indigo-600 text-indigo-600"
-              : "text-neutral-500 hover:text-neutral-800"
-          }`}
-        >
-          <Shield className="w-4 h-4" />
-          <span>RLS Diagnostics</span>
-        </button>
-        <button
-          onClick={() => setActiveTab("integrations")}
-          className={`pb-3 transition flex items-center gap-2 ${
-            activeTab === "integrations"
-              ? "border-b-2 border-indigo-600 text-indigo-600"
-              : "text-neutral-500 hover:text-neutral-800"
-          }`}
-        >
-          <Server className="w-4 h-4" />
-          <span>Integrations</span>
-        </button>
-        <button
           onClick={() => setActiveTab("automations")}
-          className={`pb-3 transition flex items-center gap-2 ${
+          className={`pb-3 transition flex items-center gap-2 cursor-pointer ${
             activeTab === "automations"
-              ? "border-b-2 border-indigo-600 text-indigo-600"
-              : "text-neutral-500 hover:text-neutral-800"
+              ? "border-b-2 border-indigo-500 text-indigo-700 font-semibold"
+              : "text-slate-500 hover:text-indigo-700"
           }`}
         >
           <Sparkles className="w-4 h-4" />
           <span>Automations</span>
         </button>
         <button
-          onClick={() => setActiveTab("billing")}
-          className={`pb-3 transition flex items-center gap-2 ${
-            activeTab === "billing"
-              ? "border-b-2 border-indigo-600 text-indigo-600"
-              : "text-neutral-500 hover:text-neutral-800"
+          onClick={() => setActiveTab("rls-verify")}
+          className={`pb-3 transition flex items-center gap-2 cursor-pointer ${
+            activeTab === "rls-verify"
+              ? "border-b-2 border-indigo-500 text-indigo-700 font-semibold"
+              : "text-slate-500 hover:text-indigo-700"
           }`}
         >
-          <Database className="w-4 h-4" />
-          <span>Billing & Usage</span>
+          <Shield className="w-4 h-4" />
+          <span>Workspace Security</span>
         </button>
       </div>
+      )}
 
       {/* Tab 1: Tenancy Hierarchy */}
       {activeTab === "tenancy" && (
@@ -734,7 +703,7 @@ export function SettingsView({
               <span>Interactive Role Impersonation (Simulate Permission Testing)</span>
             </div>
             <p className="text-amber-800">
-              Change your active simulated role to test frontend and backend RLS boundary behavior.
+              Change your active simulated role to test workspace permission boundaries.
             </p>
             <div className="flex flex-wrap gap-4 pt-1">
               <div>
@@ -1026,7 +995,7 @@ export function SettingsView({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 text-xs">
               <div className="p-3 bg-neutral-50 rounded-lg border border-neutral-200">
-                <div className="text-neutral-500 font-medium">Supabase Auth</div>
+                <div className="text-neutral-500 font-medium">Authentication</div>
                 <div className="mt-1 flex items-center gap-1.5 font-semibold">
                   <span
                     className={`w-2 h-2 rounded-full ${
@@ -1043,7 +1012,7 @@ export function SettingsView({
                 <div className="text-neutral-500 font-medium">Server Persistence</div>
                 <div className="mt-1 font-semibold text-neutral-900">
                   {serverStatus?.serverMode === "LIVE_SUPABASE" ? (
-                    <span className="text-emerald-700">Supabase PostgreSQL</span>
+                    <span className="text-emerald-700">Live Cloud Workspace</span>
                   ) : (
                     <span className="text-neutral-700">Security Adapter (DEMO_MODE)</span>
                   )}
@@ -1054,7 +1023,7 @@ export function SettingsView({
                 <div className="text-neutral-500 font-medium">Current Session</div>
                 <div className="mt-1 font-semibold text-neutral-900 truncate">
                   {serverStatus?.isRealSupabaseSession ? (
-                    <span className="text-emerald-700">Verified Supabase JWT</span>
+                    <span className="text-emerald-700">Verified Session</span>
                   ) : (
                     <span className="text-neutral-700">Development Session</span>
                   )}
@@ -1087,7 +1056,7 @@ export function SettingsView({
               <div>
                 <h3 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
                   <Shield className="w-4 h-4 text-emerald-600" />
-                  <span>Row Level Security (RLS) Verification Engine</span>
+                  <span>Workspace Isolation Verification</span>
                 </h3>
                 <p className="text-xs text-neutral-500 mt-0.5">
                   Runs genuine server-side authorization queries against the API and database policies to verify isolation.
@@ -1100,7 +1069,7 @@ export function SettingsView({
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 transition disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5" />
-                <span>{isRunningTests ? "Running Verification..." : "Run RLS Test Suite"}</span>
+                <span>{isRunningTests ? "Running Verification..." : "Run Security Check"}</span>
               </button>
             </div>
 
@@ -1155,7 +1124,7 @@ export function SettingsView({
       {activeTab === "automations" && (
         <div className="space-y-4 text-xs">
           <form onSubmit={handleCreateAutomationRule} className="bg-white rounded-xl border border-neutral-200 p-6 space-y-3 shadow-xs">
-            <h3 className="text-sm font-semibold text-neutral-900">Create Brand Automation Rule (Supabase-Backed)</h3>
+            <h3 className="text-sm font-semibold text-neutral-900">Create Brand Automation Rule</h3>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <input
                 type="text"

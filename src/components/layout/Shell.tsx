@@ -32,10 +32,10 @@ export function Shell() {
     );
   }
 
-  const renderView = () => {
+  const isContentView = currentView === "content" || !["overview", "brand-brain", "growth", "integrations", "team", "billing", "settings"].includes(currentView);
+
+  const renderNonContentView = () => {
     switch (currentView) {
-      case "content":
-        return <ContentView />;
       case "overview":
         return <HomeView />;
       case "brand-brain":
@@ -51,20 +51,21 @@ export function Shell() {
       case "settings":
         return <SettingsView initialAdminTab="settings" />;
       default:
-        return <ContentView />;
+        return null;
     }
   };
 
   return (
     <div
       id="omnirank-root"
-      className="flex h-screen w-screen overflow-hidden bg-neutral-100 font-sans antialiased text-neutral-900"
+      className="flex h-screen w-screen overflow-hidden bg-[#f8f7ff] font-sans antialiased text-neutral-900"
     >
       <Sidebar />
       <div className="flex-1 flex flex-col h-full overflow-hidden">
         <Header />
-        <main className="flex-1 overflow-y-auto bg-neutral-50/50">
-          {renderView()}
+        <main className="flex-1 overflow-y-auto bg-[#f8f7ff]">
+          <ContentView isBackgroundView={!isContentView} />
+          {!isContentView && renderNonContentView()}
         </main>
       </div>
     </div>

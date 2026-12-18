@@ -46,6 +46,13 @@ import {
   Minus,
   Sparkles,
   CheckCircle2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Maximize2,
+  Minimize2,
+  PictureInPicture2,
 } from "lucide-react";
 import { cn } from "../../lib/utils.ts";
 import { supabase } from "../../lib/supabase/client.ts";
@@ -452,36 +459,56 @@ function VersionRow({
   isApproved?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between px-2 py-1.5 rounded hover:bg-neutral-100 group">
-      <div className="min-w-0">
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onRestore(version.id)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onRestore(version.id);
+        }
+      }}
+      title="Click to load this version into the editor"
+      className="flex items-center justify-between px-2.5 py-2 rounded-xl border border-transparent hover:border-indigo-200 hover:bg-indigo-50/70 transition-all cursor-pointer group"
+    >
+      <div className="min-w-0 flex-1 pr-1">
         <div className="flex items-center gap-1.5">
-          <span className="text-xs font-medium text-neutral-700 truncate">
+          <span className="text-xs font-semibold text-neutral-700 group-hover:text-indigo-700 truncate">
             v{version.versionNumber} {version.label && `— ${version.label}`}
           </span>
           {isApproved && (
-            <span className="px-1 py-0.2 text-[9px] font-semibold bg-emerald-100 text-emerald-700 rounded">
+            <span className="px-1.5 py-0.5 text-[9px] font-semibold bg-emerald-100 text-emerald-700 rounded-full shrink-0">
               Approved
             </span>
           )}
         </div>
-        <div className="text-[10px] text-neutral-400">
+        <div className="text-[10px] text-neutral-400 mt-0.5">
           {new Date(version.createdAt).toLocaleString()}
         </div>
       </div>
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 shrink-0">
         {onApprove && !isApproved && (
           <button
-            onClick={() => onApprove(version.id)}
-            className="p-1 rounded text-neutral-400 hover:text-emerald-600 hover:bg-emerald-50 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onApprove(version.id);
+            }}
+            className="p-1 rounded-lg text-emerald-600 bg-emerald-50/80 hover:bg-emerald-100 transition-colors cursor-pointer"
             title="Approve this version"
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
           </button>
         )}
         <button
-          onClick={() => onRestore(version.id)}
-          className="p-1 rounded text-neutral-400 hover:text-indigo-600 hover:bg-indigo-50 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-          title="Restore this version"
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRestore(version.id);
+          }}
+          className="p-1 rounded-lg text-indigo-600 bg-indigo-50/80 hover:bg-indigo-100 transition-colors cursor-pointer"
+          title="Load / restore this version"
         >
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
@@ -494,6 +521,8 @@ function VersionRow({
 // Main Editor View
 // ============================================================================
 
+export type EditorDisplayMode = "inline" | "fullscreen" | "floating";
+
 export interface ArticleEditorViewProps {
   articleId: string;
   brandId: string;
@@ -504,6 +533,8 @@ export interface ArticleEditorViewProps {
   onAutosave?: (content: ArticleEnvelope) => Promise<void>;
   onSaveVersion?: (content: ArticleEnvelope, label: string) => Promise<ArticleVersion>;
   onRestoreVersion?: (versionId: string) => Promise<ArticleEnvelope | void>;
+  displayMode?: EditorDisplayMode;
+  onChangeDisplayMode?: (mode: EditorDisplayMode) => void;
 }
 
 export function ArticleEditorView({
@@ -516,6 +547,8 @@ export function ArticleEditorView({
   onAutosave,
   onSaveVersion,
   onRestoreVersion,
+  displayMode = "inline",
+  onChangeDisplayMode,
 }: ArticleEditorViewProps) {
   // ---- State ----
   const [title, setTitle] = useState(initialContent?.title ?? "Untitled Article");
@@ -524,8 +557,10 @@ export function ArticleEditorView({
   const [versions, setVersions] = useState<ArticleVersion[]>(initialVersions);
   const [leftPanel, setLeftPanel] = useState<LeftPanel>("outline");
   const [rightPanel, setRightPanel] = useState<RightPanel>("seo");
-  const [leftExpanded, setLeftExpanded] = useState(true);
-  const [rightExpanded, setRightExpanded] = useState(true);
+  const [leftExpanded, setLeftExpanded] = useState(displayMode !== "floating");
+  const [rightExpanded, setRightExpanded] = useState(displayMode !== "floating");
+  const [activeOutlineBlockId, setActiveOutlineBlockId] = useState<string | null>(null);
+  const editorScrollRef = useRef<HTMLDivElement | null>(null);
   const [versionLabel, setVersionLabel] = useState("");
   const [saving, setSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
@@ -645,6 +680,31 @@ export function ArticleEditorView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docVersion, title, seo, geo, onAutosave]);
 
+  // Scroll to and focus a specific block in BlockNote (used by Outline clicks & Block insertion)
+  const scrollToBlock = useCallback(
+    (blockId: string) => {
+      setActiveOutlineBlockId(blockId);
+      try {
+        editor.setTextCursorPosition(blockId, "start");
+        editor.focus();
+      } catch {
+        // Fallback to DOM scrolling if cursor positioning is unavailable
+      }
+      const container = editorScrollRef.current || document;
+      const el = container.querySelector(`[data-id="${CSS.escape(blockId)}"]`) as HTMLElement | null;
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.style.transition = "background-color 0.35s ease, box-shadow 0.35s ease";
+        el.style.backgroundColor = "#eef2ff";
+        el.style.borderRadius = "8px";
+        setTimeout(() => {
+          el.style.backgroundColor = "";
+        }, 1400);
+      }
+    },
+    [editor]
+  );
+
   // Insert block handler for Blocks tab
   const handleInsertBlock = (type: BlockType) => {
     const lastBlock = editor.document[editor.document.length - 1];
@@ -727,6 +787,7 @@ export function ArticleEditorView({
     try {
       editor.insertBlocks([newBnBlock as unknown as Block], lastBlock, "after");
       setStatusMessage(`Added ${type} block.`);
+      setTimeout(() => scrollToBlock(newId), 60);
       setTimeout(() => setStatusMessage(null), 2500);
     } catch {
       // fallback insert
@@ -1217,35 +1278,46 @@ export function ArticleEditorView({
   ];
 
   return (
-    <div className="flex h-full overflow-hidden bg-neutral-50" data-testid="article-editor">
+    <div className="flex h-full overflow-hidden bg-[#f8f7ff]" data-testid="article-editor">
       {/* LEFT PANEL */}
       <aside
         className={cn(
-          "flex flex-col border-r border-neutral-200 bg-white transition-all duration-200 shrink-0",
-          leftExpanded ? "w-56" : "w-10"
+          "flex flex-col border-r border-indigo-100 bg-white/95 transition-all duration-200 shrink-0",
+          leftExpanded ? "w-56" : "w-11"
         )}
       >
-        <button
-          onClick={() => setLeftExpanded((p) => !p)}
-          className="p-2 flex items-center justify-end text-neutral-400 hover:text-neutral-700 cursor-pointer"
-        >
-          {leftExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-        </button>
+        <div className={cn("p-2 flex items-center border-b border-indigo-50", leftExpanded ? "justify-between" : "justify-center")}>
+          {leftExpanded && (
+            <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 px-1">
+              Navigator
+            </span>
+          )}
+          <button
+            type="button"
+            id="toggle-editor-left-sidebar"
+            onClick={() => setLeftExpanded((p) => !p)}
+            title={leftExpanded ? "Collapse left sidebar" : "Expand left sidebar"}
+            className="p-1.5 rounded-lg bg-indigo-50/70 text-indigo-600 hover:bg-indigo-100 transition-colors cursor-pointer"
+          >
+            {leftExpanded ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+          </button>
+        </div>
 
         {leftExpanded && (
           <>
-            <div className="flex border-b border-neutral-100">
+            <div className="flex border-b border-indigo-100">
               {leftTabs.map((tab) => {
                 const Icon = tab.icon;
                 return (
                   <button
                     key={tab.id}
+                    type="button"
                     onClick={() => setLeftPanel(tab.id)}
                     className={cn(
-                      "flex-1 flex flex-col items-center py-2 text-[10px] font-medium transition-colors cursor-pointer",
+                      "flex-1 flex flex-col items-center py-2 text-[10px] font-semibold transition-colors cursor-pointer",
                       leftPanel === tab.id
-                        ? "text-indigo-600 border-b-2 border-indigo-600"
-                        : "text-neutral-400 hover:text-neutral-700"
+                        ? "text-indigo-700 bg-indigo-50/60 border-b-2 border-indigo-500"
+                        : "text-neutral-400 hover:text-indigo-600 hover:bg-indigo-50/30"
                     )}
                   >
                     <Icon className="w-3.5 h-3.5 mb-0.5" />
@@ -1258,22 +1330,31 @@ export function ArticleEditorView({
             <div className="flex-1 overflow-y-auto p-2 space-y-1">
               {leftPanel === "outline" && (
                 <>
-                  {editor.document.length === 0 ? (
-                    <p className="text-[11px] text-neutral-400 px-1">Start typing in the editor.</p>
+                  {editor.document.filter((b) => b.type === "heading").length === 0 ? (
+                    <p className="text-[11px] text-neutral-400 px-1">Add headings in the editor to build an interactive outline.</p>
                   ) : (
                     editor.document
                       .filter((b) => b.type === "heading")
                       .map((b) => {
-                        const text = extractBlockPreviewText(b as unknown as { type?: string; content?: unknown; props?: Record<string, unknown> }, 40) || "(empty)";
+                        const text = extractBlockPreviewText(b as unknown as { type?: string; content?: unknown; props?: Record<string, unknown> }, 44) || "(empty)";
                         const level = (b.props as Record<string, unknown>).level as number ?? 2;
+                        const isSelected = activeOutlineBlockId === b.id;
                         return (
-                          <div
+                          <button
+                            type="button"
                             key={b.id}
-                            className="text-[11px] text-neutral-600 px-1 py-0.5 hover:text-indigo-600 cursor-pointer truncate"
-                            style={{ paddingLeft: `${(level - 1) * 8 + 4}px` }}
+                            onClick={() => scrollToBlock(b.id)}
+                            title={`Jump to: ${text}`}
+                            className={cn(
+                              "w-full text-left text-[11px] px-2 py-1.5 rounded-lg transition-colors cursor-pointer truncate block",
+                              isSelected
+                                ? "bg-indigo-100 text-indigo-800 font-semibold"
+                                : "text-neutral-600 hover:bg-indigo-50 hover:text-indigo-700"
+                            )}
+                            style={{ paddingLeft: `${(level - 1) * 8 + 8}px` }}
                           >
                             {text}
-                          </div>
+                          </button>
                         );
                       })
                   )}
@@ -1282,18 +1363,19 @@ export function ArticleEditorView({
 
               {leftPanel === "blocks" && (
                 <div className="space-y-1">
-                  <p className="text-[10px] text-neutral-400 font-semibold uppercase tracking-wider px-1 mb-2">
-                    V1 Canonical Blocks
+                  <p className="text-[10px] text-indigo-400 font-semibold uppercase tracking-wider px-1 mb-2">
+                    Content Blocks
                   </p>
                   {INSERTABLE_BLOCKS.map((b) => {
                     const Icon = b.icon;
                     return (
                       <button
+                        type="button"
                         key={b.type}
                         onClick={() => handleInsertBlock(b.type)}
-                        className="w-full flex items-center gap-2 px-2 py-1.5 text-xs rounded-lg text-neutral-700 hover:bg-neutral-100 hover:text-neutral-900 transition-colors cursor-pointer text-left"
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-lg text-neutral-700 hover:bg-indigo-50 hover:text-indigo-700 transition-colors cursor-pointer text-left"
                       >
-                        <Icon className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                        <Icon className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                         <span className="truncate">{b.label}</span>
                       </button>
                     );
@@ -1302,19 +1384,20 @@ export function ArticleEditorView({
               )}
 
               {leftPanel === "versions" && (
-                <div className="space-y-1">
-                  <div className="mb-2 space-y-1">
+                <div className="space-y-1.5">
+                  <div className="mb-2 space-y-1.5">
                     <input
                       type="text"
                       value={versionLabel}
                       onChange={(e) => setVersionLabel(e.target.value)}
                       placeholder="Version label…"
-                      className="w-full text-xs border border-neutral-200 rounded px-2 py-1 outline-none focus:border-indigo-400"
+                      className="w-full text-xs border border-indigo-200 rounded-lg px-2 py-1.5 outline-none focus:border-indigo-400"
                     />
                     <button
+                      type="button"
                       onClick={handleSaveVersion}
                       disabled={!onSaveVersion}
-                      className="w-full text-xs bg-indigo-600 text-white rounded px-2 py-1.5 hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                      className="w-full text-xs bg-indigo-600 text-white rounded-lg px-2 py-1.5 hover:bg-indigo-700 disabled:opacity-50 cursor-pointer font-semibold"
                     >
                       Save milestone
                     </button>
@@ -1340,26 +1423,61 @@ export function ArticleEditorView({
       </aside>
 
       {/* CENTER — EDITOR */}
-      <main className="flex-1 flex flex-col overflow-hidden">
+      <main className="flex-1 flex flex-col overflow-hidden min-w-0">
         {/* Toolbar */}
-        <div className="flex items-center justify-between px-4 py-2 border-b border-neutral-200 bg-white shrink-0">
+        <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-indigo-100 bg-white/95 shrink-0">
           <input
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Article title…"
-            className="text-sm font-semibold bg-transparent outline-none text-neutral-800 placeholder-neutral-300 flex-1 mr-4"
+            className="text-sm font-semibold bg-transparent outline-none text-neutral-800 placeholder-neutral-300 flex-1 min-w-0 mr-2"
           />
-          <div className="flex items-center gap-2 shrink-0">
-            {statusMessage && <span className="text-xs text-indigo-600">{statusMessage}</span>}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {statusMessage && <span className="text-xs text-indigo-600 font-medium hidden md:inline">{statusMessage}</span>}
             {saving && <span className="text-xs text-neutral-400">Saving…</span>}
             {lastSaved && !saving && (
-              <span className="text-xs text-neutral-400">Saved {lastSaved.toLocaleTimeString()}</span>
+              <span className="text-xs text-neutral-400 hidden lg:inline">Saved {lastSaved.toLocaleTimeString()}</span>
+            )}
+            {onChangeDisplayMode && (
+              <div className="flex items-center gap-1 mr-1 pl-2 border-l border-indigo-100">
+                <button
+                  type="button"
+                  id="editor-floating-btn"
+                  onClick={() => onChangeDisplayMode(displayMode === "floating" ? "inline" : "floating")}
+                  title={displayMode === "floating" ? "Dock editor back inline" : "Float editor on top of other tabs"}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer",
+                    displayMode === "floating"
+                      ? "bg-purple-100 text-purple-800 border border-purple-200"
+                      : "bg-indigo-50/80 text-indigo-700 hover:bg-indigo-100 border border-indigo-100"
+                  )}
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">{displayMode === "floating" ? "Dock" : "Float"}</span>
+                </button>
+                <button
+                  type="button"
+                  id="editor-fullscreen-btn"
+                  onClick={() => onChangeDisplayMode(displayMode === "fullscreen" ? "inline" : "fullscreen")}
+                  title={displayMode === "fullscreen" ? "Exit full screen" : "Expand editor to full screen"}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg transition-colors cursor-pointer",
+                    displayMode === "fullscreen"
+                      ? "bg-sky-100 text-sky-800 border border-sky-200"
+                      : "bg-sky-50/80 text-sky-700 hover:bg-sky-100 border border-sky-100"
+                  )}
+                >
+                  {displayMode === "fullscreen" ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                  <span className="hidden xl:inline">{displayMode === "fullscreen" ? "Exit Full" : "Full Screen"}</span>
+                </button>
+              </div>
             )}
             <button
+              type="button"
               onClick={handleSaveVersion}
               disabled={!onSaveVersion}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               Save version
@@ -1368,7 +1486,7 @@ export function ArticleEditorView({
         </div>
 
         {/* BlockNote editor */}
-        <div className="flex-1 overflow-y-auto p-4">
+        <div ref={editorScrollRef} className="flex-1 overflow-y-auto p-4 bg-white">
           <BlockNoteView editor={editor} theme="light" />
         </div>
       </main>
@@ -1376,16 +1494,26 @@ export function ArticleEditorView({
       {/* RIGHT PANEL */}
       <aside
         className={cn(
-          "flex flex-col border-l border-neutral-200 bg-white transition-all duration-200 shrink-0",
-          rightExpanded ? "w-56" : "w-10"
+          "flex flex-col border-l border-indigo-100 bg-white/95 transition-all duration-200 shrink-0",
+          rightExpanded ? "w-60" : "w-11"
         )}
       >
-        <button
-          onClick={() => setRightExpanded((p) => !p)}
-          className="p-2 flex items-center text-neutral-400 hover:text-neutral-700 cursor-pointer"
-        >
-          {rightExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-        </button>
+        <div className={cn("p-2 flex items-center border-b border-indigo-50", rightExpanded ? "justify-between" : "justify-center")}>
+          <button
+            type="button"
+            id="toggle-editor-right-sidebar"
+            onClick={() => setRightExpanded((p) => !p)}
+            title={rightExpanded ? "Collapse right sidebar" : "Expand right sidebar"}
+            className="p-1.5 rounded-lg bg-indigo-50/70 text-indigo-600 hover:bg-indigo-100 transition-colors cursor-pointer"
+          >
+            {rightExpanded ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
+          </button>
+          {rightExpanded && (
+            <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 px-1">
+              Studio Tools
+            </span>
+          )}
+        </div>
 
         {rightExpanded && (
           <>

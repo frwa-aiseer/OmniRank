@@ -66,7 +66,7 @@ export function AuthView({ onSuccess, onExploreDemo }: AuthViewProps) {
           if (onSuccess) onSuccess();
         } else {
           setMessage(
-            "Account registration submitted! If email confirmation is enabled on your Supabase project, please check your inbox to confirm your account."
+            "Account registration submitted! Please check your inbox if email confirmation is required to activate your account."
           );
         }
       }
@@ -79,7 +79,7 @@ export function AuthView({ onSuccess, onExploreDemo }: AuthViewProps) {
         err?.name === "TypeError";
 
       if (isNetworkOrFetchError) {
-        setError("Connection Failed: Unable to reach the Supabase authentication server.");
+        setError("Connection Failed: Unable to reach the authentication service.");
         setErrorDetails(
           `Target Service: ${clientEnv.VITE_SUPABASE_URL}\n` +
             `Error Type: ${err?.name || "TypeError"} ("${rawMsg}")\n\n` +

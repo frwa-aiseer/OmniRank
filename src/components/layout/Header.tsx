@@ -29,39 +29,45 @@ export function Header() {
       case "RLS Verified":
         return {
           Icon: ShieldCheck,
-          className: "bg-emerald-50 text-emerald-700 border-emerald-200/60",
-          title: "Row Level Security has been verified with live integration tests against Supabase PostgreSQL.",
+          label: "Workspace Verified",
+          className: "bg-emerald-50 text-emerald-700 border-emerald-200/70",
+          title: "Workspace security and tenant isolation are verified.",
         };
       case "RLS Configured":
         return {
           Icon: Shield,
-          className: "bg-blue-50 text-blue-700 border-blue-200/60",
-          title: "RLS schema & policies are configured on PostgreSQL. Run verification tests in Settings to confirm full isolation.",
+          label: "Workspace Secure",
+          className: "bg-sky-50 text-sky-700 border-sky-200/70",
+          title: "Workspace isolation and security policies are active.",
         };
       case "Database Not Initialized":
         return {
           Icon: Database,
-          className: "bg-amber-50 text-amber-700 border-amber-200/60",
-          title: "Connected Supabase project does not have OmniRank database tables or migrations applied yet.",
+          label: "Setup Pending",
+          className: "bg-amber-50 text-amber-700 border-amber-200/70",
+          title: "Workspace setup is pending initialization.",
         };
       case "Verification Required":
         return {
           Icon: AlertTriangle,
-          className: "bg-orange-50 text-orange-700 border-orange-200/60",
-          title: "Supabase connection requires authenticated session to verify Row Level Security policies.",
+          label: "Sign In Required",
+          className: "bg-orange-50 text-orange-700 border-orange-200/70",
+          title: "Sign in to verify workspace security.",
         };
       case "Security Error":
         return {
           Icon: XCircle,
-          className: "bg-rose-50 text-rose-700 border-rose-200/60",
-          title: "Error connecting to Supabase database or verifying Row Level Security.",
+          label: "Connection Issue",
+          className: "bg-rose-50 text-rose-700 border-rose-200/70",
+          title: "Unable to verify workspace connection.",
         };
       case "Demo Mode":
       default:
         return {
           Icon: Shield,
-          className: "bg-neutral-100 text-neutral-600 border-neutral-200",
-          title: "Running in local demo mode with deterministic mock adapter.",
+          label: "Demo Mode",
+          className: "bg-purple-50 text-purple-700 border-purple-200/70",
+          title: "Running in local demo mode.",
         };
     }
   };
@@ -206,7 +212,7 @@ export function Header() {
           className={`flex items-center gap-1.5 text-xs border px-2 py-1 rounded transition hover:opacity-80 cursor-pointer ${badge.className}`}
         >
           <BadgeIcon className="w-3.5 h-3.5" />
-          <span className="font-medium hidden sm:inline">{rlsState}</span>
+          <span className="font-medium hidden sm:inline">{badge.label}</span>
         </button>
 
         <button
