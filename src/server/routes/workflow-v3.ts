@@ -1924,6 +1924,779 @@ workflowV3Router.patch("/social/:brandId/:outputId", async (req: Request, res: R
 });
 
 // ============================================================================
+// 8B. CONNECTED SOCIAL MEDIA ACCOUNTS & DIRECT SOCIAL PUBLISHING
+// Stored cleanly in `integrations` (type = 'custom_webhook', config.category = 'social_account')
+// ============================================================================
+const ALLOWED_SOCIAL_PLATFORMS = new Set(["linkedin", "x", "facebook", "instagram"]);
+
+workflowV3Router.get("/social-accounts/:brandId", async (req: Request, res: Response) => {
+  try {
+    const { brandId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (access.isDemo) return void res.json({ accounts: [] });
+
+    const db = createScopedUserSupabaseClient(access.token);
+    const { data, error } = await db
+      .from("integrations")
+      .select("id, brand_id, name, status, config, created_at, updated_at")
+      .eq("brand_id", brandId)
+      .eq("type", "custom_webhook")
+      .order("created_at", { ascending: false });
+    if (error) return void res.status(500).json({ error: error.message });
+
+    const accounts = (data ?? [])
+      .filter((row: any) => row.config && typeof row.config === "object" && row.config.category === "social_account")
+      .map((row: any) => ({
+        id: row.id,
+        brandId: row.brand_id,
+        platform: String(row.config.platform || "linkedin"),
+        accountHandle: String(row.config.accountHandle || row.name || ""),
+        profileUrl: String(row.config.profileUrl || ""),
+        webhookUrl: String(row.config.webhookUrl || ""),
+        postingMode: row.config.webhookUrl ? "webhook_auto" : "profile_linked",
+        status: row.status,
+        createdAt: row.created_at,
+      }));
+    res.json({ accounts });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+workflowV3Router.post("/social-accounts/:brandId", async (req: Request, res: Response) => {
+  try {
+    const { brandId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const { platform, accountHandle, profileUrl = "", webhookUrl = "" } = req.body as {
+      platform?: string;
+      accountHandle?: string;
+      profileUrl?: string;
+      webhookUrl?: string;
+    };
+    const normPlatform = String(platform || "").trim().toLowerCase();
+    if (!ALLOWED_SOCIAL_PLATFORMS.has(normPlatform)) {
+      return void res.status(400).json({ error: "platform must be one of: linkedin, x, facebook, instagram" });
+    }
+    if (!accountHandle?.trim()) {
+      return void res.status(400).json({ error: "accountHandle is required (e.g. @pycodeai or PyCode AI Page)" });
+    }
+
+    const cleanWebhook = webhookUrl.trim();
+    if (cleanWebhook) {
+      try {
+        await validateWordPressEndpointUrl(cleanWebhook);
+      } catch (urlErr: unknown) {
+        return void res.status(400).json({ error: `Invalid social webhook URL: ${(urlErr as Error).message}` });
+      }
+    }
+
+    const configPayload = {
+      category: "social_account",
+      platform: normPlatform,
+      accountHandle: accountHandle.trim(),
+      profileUrl: profileUrl.trim(),
+      webhookUrl: cleanWebhook,
+    };
+
+    if (access.isDemo) {
+      return void res.status(201).json({
+        account: {
+          id: crypto.randomUUID(),
+          brandId,
+          ...configPayload,
+          postingMode: cleanWebhook ? "webhook_auto" : "profile_linked",
+          status: "active",
+        },
+      });
+    }
+
+    const db = createScopedUserSupabaseClient(access.token);
+    const { data, error } = await db
+      .from("integrations")
+      .insert({
+        organization_id: access.organizationId,
+        brand_id: brandId,
+        type: "custom_webhook",
+        name: `${normPlatform.toUpperCase()} — ${accountHandle.trim()}`,
+        status: "active",
+        config: configPayload,
+        created_by: access.userId,
+      })
+      .select("id, brand_id, name, status, config, created_at")
+      .single();
+    if (error || !data) return void res.status(400).json({ error: error?.message || "Failed to connect social account" });
+
+    res.status(201).json({
+      account: {
+        id: data.id,
+        brandId: data.brand_id,
+        platform: normPlatform,
+        accountHandle: accountHandle.trim(),
+        profileUrl: profileUrl.trim(),
+        webhookUrl: cleanWebhook,
+        postingMode: cleanWebhook ? "webhook_auto" : "profile_linked",
+        status: data.status,
+        createdAt: data.created_at,
+      },
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+workflowV3Router.delete("/social-accounts/:brandId/:accountId", async (req: Request, res: Response) => {
+  try {
+    const { brandId, accountId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (access.isDemo) return void res.json({ deleted: true });
+
+    const db = createScopedUserSupabaseClient(access.token);
+    const { error } = await db
+      .from("integrations")
+      .delete()
+      .eq("id", accountId)
+      .eq("brand_id", brandId)
+      .eq("type", "custom_webhook");
+    if (error) return void res.status(400).json({ error: error.message });
+    res.json({ deleted: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+workflowV3Router.post("/social/:brandId/:outputId/publish", async (req: Request, res: Response) => {
+  try {
+    const { brandId, outputId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "reviewer"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const { accountId } = (req.body || {}) as { accountId?: string };
+    if (access.isDemo) {
+      return void res.json({ published: true, mode: "demo", message: "Social post published in demo mode." });
+    }
+
+    const db = createScopedUserSupabaseClient(access.token);
+    const { data: post, error: postErr } = await db
+      .from("social_content_outputs")
+      .select("*")
+      .eq("id", outputId)
+      .eq("brand_id", brandId)
+      .single();
+    if (postErr || !post) return void res.status(404).json({ error: "Social post not found" });
+
+    // Find matching connected social account for this platform
+    let query = db
+      .from("integrations")
+      .select("id, name, status, config")
+      .eq("brand_id", brandId)
+      .eq("type", "custom_webhook")
+      .eq("status", "active");
+    if (accountId) query = query.eq("id", accountId);
+    const { data: integrations, error: intErr } = await query;
+    if (intErr) return void res.status(500).json({ error: intErr.message });
+
+    const account = (integrations ?? []).find(
+      (r: any) =>
+        r.config?.category === "social_account" &&
+        (accountId ? r.id === accountId : String(r.config?.platform).toLowerCase() === String(post.platform).toLowerCase())
+    );
+
+    if (!account) {
+      return void res.status(400).json({
+        error: `No connected ${String(post.platform).toUpperCase()} account found. Connect your ${String(post.platform).toUpperCase()} account in Integrations or Publish first.`,
+      });
+    }
+
+    const webhookUrl = String((account.config as any)?.webhookUrl || "").trim();
+    const profileUrl = String((account.config as any)?.profileUrl || "").trim();
+    const accountHandle = String((account.config as any)?.accountHandle || account.name);
+
+    if (webhookUrl) {
+      try {
+        await validateWordPressEndpointUrl(webhookUrl);
+      } catch (urlErr: unknown) {
+        return void res.status(400).json({ error: `Social webhook URL blocked: ${(urlErr as Error).message}` });
+      }
+      const dispatchRes = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": "OmniRank-SocialPublisher/1.0" },
+        body: JSON.stringify({
+          event: "social.post.publish",
+          brandId,
+          outputId: post.id,
+          articleId: post.article_id,
+          platform: post.platform,
+          accountHandle,
+          title: post.title,
+          body: post.body,
+          hashtags: post.hashtags ?? [],
+          publishedAt: new Date().toISOString(),
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+
+      if (!dispatchRes.ok) {
+        const text = await dispatchRes.text().catch(() => "");
+        return void res.status(502).json({
+          error: `Social webhook returned HTTP ${dispatchRes.status}: ${text.slice(0, 200)}`,
+        });
+      }
+
+      let remoteUrl = profileUrl || null;
+      try {
+        const respJson = (await dispatchRes.json()) as { url?: string; postUrl?: string };
+        if (respJson.postUrl || respJson.url) remoteUrl = String(respJson.postUrl || respJson.url);
+      } catch {
+        // non-JSON 200 webhook response is valid
+      }
+
+      const { data: updated, error: updErr } = await db
+        .from("social_content_outputs")
+        .update({
+          status: "published",
+          publication_mode: "api_auto",
+          external_url: remoteUrl,
+          published_at: new Date().toISOString(),
+          published_by: access.userId,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", outputId)
+        .eq("brand_id", brandId)
+        .select()
+        .single();
+      if (updErr) return void res.status(500).json({ error: updErr.message });
+
+      return void res.json({
+        published: true,
+        mode: "webhook_auto",
+        accountHandle,
+        output: updated,
+      });
+    }
+
+    // Profile is linked without an automated webhook: never fake an external API post;
+    // return honest manual_ready payload with profileUrl so the user can post directly.
+    res.json({
+      published: false,
+      mode: "profile_linked",
+      accountHandle,
+      profileUrl,
+      message: `Connected ${String(post.platform).toUpperCase()} (${accountHandle}) does not have an automated posting webhook URL yet. Copy the post and open your profile link, or add a Make/Zapier/n8n webhook URL in Social Accounts for 1-click auto-posting.`,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ============================================================================
+// 8C. ONE-CLICK AUTO-RESEARCH & GENERATE (Zero Manual Inputs Required!)
+// Given ONLY a topic or pipeline opportunityId, automatically extracts seed
+// keywords, reference URLs, competitor URLs, and reference notes from Brand Brain
+// + Pipeline, approves keywords & outline, generates the full article + social pack.
+// ============================================================================
+function extractAutoSeedKeywords(topic: string, summary = ""): string[] {
+  const stopWords = new Set([
+    "how", "to", "the", "a", "an", "and", "or", "for", "of", "in", "on", "with",
+    "your", "best", "top", "guide", "what", "is", "are", "why", "from", "into", "about",
+  ]);
+  const words = `${topic} ${summary}`
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !stopWords.has(w));
+  const phrases: string[] = [topic.trim()];
+  for (let i = 0; i < words.length - 1 && phrases.length < 5; i++) {
+    const bigram = `${words[i]} ${words[i + 1]}`;
+    if (!phrases.includes(bigram)) phrases.push(bigram);
+  }
+  return Array.from(new Set(phrases)).slice(0, 6);
+}
+
+workflowV3Router.post("/auto-generate/:brandId", async (req: Request, res: Response) => {
+  try {
+    const { brandId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer", "reviewer"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const {
+      topic: rawTopic = "",
+      opportunityId,
+      contentType = "blog_article",
+      costMode = "quality_within_budget",
+      executionMode = "automatic",
+      preferredModelId,
+      seedKeywords: manualSeeds = [],
+      referenceUrls: manualRefUrls = [],
+      referenceNotes: manualRefNotes = [],
+      competitorUrls: manualCompUrls = [],
+      requestedDeliverables = ["table", "internal_links"],
+      generateVisualAssets = true,
+    } = req.body as {
+      topic?: string;
+      opportunityId?: string;
+      contentType?: string;
+      costMode?: AiCostMode;
+      executionMode?: AiExecutionMode;
+      preferredModelId?: string;
+      seedKeywords?: string[];
+      referenceUrls?: string[];
+      referenceNotes?: string[];
+      competitorUrls?: string[];
+      requestedDeliverables?: DeliverableKind[];
+      generateVisualAssets?: boolean;
+    };
+
+    const modelCheck = validateModelSelectionForCostMode(preferredModelId, costMode);
+    if (!modelCheck.valid) return void res.status(400).json({ error: modelCheck.error });
+
+    const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
+    const adminDb = access.isDemo ? null : getAdminSupabaseClient();
+
+    // 1. Auto-load linked Pipeline Opportunity + Brand Brain + Website Knowledge + Competitors
+    let resolvedTopic = rawTopic.trim();
+    let oppSummary = "";
+    const autoRefUrls = new Set<string>(manualRefUrls.map((u) => u.trim()).filter(Boolean));
+    const autoRefNotes: string[] = [...manualRefNotes.map((n) => n.trim()).filter(Boolean)];
+    const autoCompUrls = new Set<string>(manualCompUrls.map((u) => u.trim()).filter(Boolean));
+    let brandName = "Brand";
+    let brandProfile: { mission?: string; positioning?: string; toneKeywords?: string[] } | undefined;
+    let policies: Array<{ title: string; description: string; severity: string }> = [];
+    let websitePages: WebsitePageRecord[] = [];
+    let evidenceClaims: Array<{ id: string; claimText: string; sourceIds?: string[] }> = [];
+    const retrievedSources: Array<{ id: string; title: string; url?: string; type?: string }> = [];
+    let brandTerms: string[] = [];
+
+    if (db) {
+      if (opportunityId) {
+        const { data: oppRow } = await db
+          .from("opportunities")
+          .select("id, title, summary, rationale, target_keyword, target_url")
+          .eq("id", opportunityId)
+          .eq("brand_id", brandId)
+          .maybeSingle();
+        if (oppRow) {
+          if (!resolvedTopic) resolvedTopic = oppRow.title;
+          oppSummary = [oppRow.summary, oppRow.rationale].filter(Boolean).join(" — ");
+          if (oppSummary) autoRefNotes.push(`Pipeline Idea Context: ${oppSummary}`);
+          if (oppRow.target_url) autoRefUrls.add(oppRow.target_url);
+        }
+      }
+
+      const [brandRes, profRes, polRes, wpRes, compRes, evRes, docRes] = await Promise.all([
+        db.from("brands").select("name").eq("id", brandId).maybeSingle(),
+        db.from("brand_profiles").select("mission, positioning, tone_keywords").eq("brand_id", brandId).maybeSingle(),
+        db.from("brand_editorial_policies").select("title, description, severity").eq("brand_id", brandId).eq("is_active", true).limit(10),
+        db.from("brand_website_pages").select("id, url, title, topic_summary, headings, extracted_keywords, status").eq("brand_id", brandId).eq("status", "active").limit(20),
+        db.from("brand_competitors").select("name, domain, positioning").eq("brand_id", brandId).eq("status", "active").limit(5),
+        db.from("evidence_claims").select("id, claim_text, source_ids").eq("brand_id", brandId).eq("verification_status", "verified").limit(10),
+        db.from("knowledge_documents").select("id, title, source_url, extracted_text").eq("brand_id", brandId).limit(5),
+      ]);
+
+      brandName = brandRes.data?.name || "Brand";
+      if (profRes.data) {
+        brandProfile = {
+          mission: profRes.data.mission || undefined,
+          positioning: profRes.data.positioning || undefined,
+          toneKeywords: Array.isArray(profRes.data.tone_keywords) ? profRes.data.tone_keywords : undefined,
+        };
+        if (profRes.data.positioning) autoRefNotes.push(`Brand Positioning: ${profRes.data.positioning}`);
+        if (profRes.data.mission) autoRefNotes.push(`Brand Mission: ${profRes.data.mission}`);
+        brandTerms = [
+          ...(Array.isArray(profRes.data.tone_keywords) ? profRes.data.tone_keywords : []),
+          ...String(profRes.data.positioning || "").split(/\s+/).slice(0, 6),
+        ].filter((t) => t.length > 3);
+      }
+      policies = (polRes.data ?? []).map((p) => ({
+        title: p.title,
+        description: p.description,
+        severity: p.severity || "warn",
+      }));
+      websitePages = (wpRes.data ?? []).map((w) => ({
+        id: w.id,
+        organizationId: access.organizationId || "",
+        brandId,
+        url: w.url,
+        title: w.title,
+        metaDescription: "",
+        pageType: "article",
+        topicSummary: w.topic_summary || "",
+        headings: Array.isArray(w.headings) ? w.headings : [],
+        extractedKeywords: Array.isArray(w.extracted_keywords) ? w.extracted_keywords : [],
+        contentFingerprint: "",
+        wordCount: 0,
+        linkEligible: true,
+        excludedByUser: false,
+        sourceMethod: "crawl",
+        status: w.status as "active" | "excluded" | "error",
+        lastSyncedAt: new Date().toISOString(),
+      }));
+      for (const w of websitePages.slice(0, 2)) {
+        if (autoRefUrls.size < 3) autoRefUrls.add(w.url);
+      }
+      for (const comp of compRes.data ?? []) {
+        if (comp.domain && autoCompUrls.size < 3) {
+          const url = comp.domain.startsWith("http") ? comp.domain : `https://${comp.domain}`;
+          autoCompUrls.add(url);
+        }
+      }
+      evidenceClaims = (evRes.data ?? []).map((e) => ({
+        id: e.id,
+        claimText: e.claim_text,
+        sourceIds: Array.isArray(e.source_ids) ? e.source_ids : [],
+      }));
+      for (const doc of docRes.data ?? []) {
+        retrievedSources.push({ id: doc.id, title: doc.title, url: doc.source_url || undefined, type: "knowledge_document" });
+        if (doc.extracted_text) autoRefNotes.push(`${doc.title}: ${String(doc.extracted_text).slice(0, 220)}`);
+      }
+    }
+
+    if (!resolvedTopic) {
+      return void res.status(400).json({ error: "Enter an idea/topic or pick an idea from Ideas & Pipeline first." });
+    }
+
+    const resolvedSeeds =
+      manualSeeds.length > 0 ? manualSeeds : extractAutoSeedKeywords(resolvedTopic, oppSummary);
+    const resolvedRefUrls = Array.from(autoRefUrls).slice(0, 3);
+    const resolvedCompUrls = Array.from(autoCompUrls).slice(0, 3);
+
+    // 2. Auto Keyword Intelligence (Web discovery + Competitor gap + Brand context)
+    const [competitorResult, webDiscoveredKeywords] = await Promise.all([
+      resolvedCompUrls.length > 0
+        ? analyzeCompetitorUrls(resolvedCompUrls, [...brandTerms, ...websitePages.map((w) => w.title)])
+        : Promise.resolve({ snapshots: [], gapSummary: { analyzedUrls: 0, commonTopics: [], missingAngles: [], recommendedGaps: [] } }),
+      discoverTopicWebKeywords(resolvedTopic),
+    ]);
+
+    const kwItems = buildKeywordIntelligenceSet({
+      topic: resolvedTopic,
+      seedKeywords: resolvedSeeds,
+      brandTerms,
+      websitePageTitles: websitePages.map((w) => w.title),
+      evidenceTexts: evidenceClaims.map((e) => e.claimText),
+      referenceTexts: autoRefNotes,
+      referenceDocuments: [],
+      webDiscoveredKeywords,
+      competitorSnapshots: competitorResult.snapshots,
+      gscRows: [],
+    });
+
+    const primaryKeyword = kwItems.find((k) => k.keywordRole === "primary")?.keyword || resolvedTopic;
+    const secondaryKeywords = kwItems
+      .filter((k) => k.keywordRole !== "primary")
+      .slice(0, 8)
+      .map((k) => k.keyword);
+
+    // Persist & auto-approve keyword set
+    let keywordSetId: string = crypto.randomUUID();
+    let persistedKeywordItems: any[] = kwItems;
+    if (db) {
+      const { data: setRow, error: setErr } = await db
+        .from("keyword_sets")
+        .insert({
+          organization_id: access.organizationId,
+          brand_id: brandId,
+          opportunity_id: opportunityId || null,
+          topic: resolvedTopic,
+          status: "draft",
+          competitor_urls: resolvedCompUrls,
+          competitor_gap_summary: competitorResult.gapSummary,
+          created_by: access.userId,
+        })
+        .select()
+        .single();
+      if (setErr || !setRow) return void res.status(400).json({ error: setErr?.message || "Failed to save keyword set" });
+      keywordSetId = setRow.id;
+
+      const { data: insItems } = await db
+        .from("keyword_items")
+        .insert(
+          kwItems.map((it) => ({
+            organization_id: access.organizationId,
+            brand_id: brandId,
+            keyword_set_id: keywordSetId,
+            keyword: it.keyword,
+            keyword_role: it.keywordRole,
+            search_intent: it.searchIntent,
+            opportunity_score: it.opportunityScore,
+            score_breakdown: it.scoreBreakdown,
+            source_provenance: it.sourceProvenance,
+            external_metrics_status: it.externalMetricsStatus,
+            gsc_impressions: it.gscImpressions ?? null,
+            gsc_clicks: it.gscClicks ?? null,
+            gsc_ctr: it.gscCtr ?? null,
+            gsc_position: it.gscPosition ?? null,
+            selected: true,
+          }))
+        )
+        .select();
+      if (insItems) persistedKeywordItems = insItems;
+
+      const { error: kwApproveErr } = await db.rpc("approve_keyword_set", { p_keyword_set_id: keywordSetId });
+      if (kwApproveErr) {
+        return void res.status(403).json({
+          error: `Auto-approval requires Strategist/Reviewer/Owner role: ${kwApproveErr.message}`,
+          keywordSetId,
+        });
+      }
+    }
+
+    // 3. Auto SEO/GEO Outline Generation & Approval
+    const missingAngles = (competitorResult.gapSummary as { missingAngles?: string[] }).missingAngles ?? [];
+    const router = getOmniRouter(getAdminSupabaseClient());
+    const proposal = isOpenRouterConfigured()
+      ? await generateAiOutlineWithOmniRouter(router, {
+          topic: resolvedTopic,
+          primaryKeyword,
+          secondaryKeywords,
+          audience: "Decision makers and practitioners",
+          searchIntent: "informational",
+          brandName,
+          brandMission: brandProfile?.mission || "",
+          evidenceSnippets: evidenceClaims.map((e) => e.claimText).slice(0, 5),
+          competitorMissingAngles: missingAngles.slice(0, 6),
+          costMode,
+          preferredModelId,
+          context: { organizationId: access.organizationId, brandId, userId: access.userId },
+        })
+      : buildSeoGeoOutlineProposal({
+          topic: resolvedTopic,
+          primaryKeyword,
+          secondaryKeywords,
+          audience: "Decision makers and practitioners",
+          searchIntent: "informational",
+          brandName,
+          evidenceSnippets: evidenceClaims.map((e) => e.claimText).slice(0, 5),
+          competitorMissingAngles: missingAngles.slice(0, 6),
+        });
+
+    let outlineId: string = crypto.randomUUID();
+    if (db) {
+      const { data: outRow, error: outErr } = await db
+        .from("content_outlines")
+        .insert({
+          organization_id: access.organizationId,
+          brand_id: brandId,
+          keyword_set_id: keywordSetId,
+          title: proposal.title,
+          seo_title: proposal.seoTitle,
+          meta_description: proposal.metaDescription,
+          search_intent: proposal.searchIntent,
+          target_audience: proposal.targetAudience,
+          sections: proposal.sections,
+          faq_items: proposal.faqItems,
+          key_takeaways: proposal.keyTakeaways,
+          visual_plan: proposal.visualPlan,
+          status: "draft",
+          created_by: access.userId,
+        })
+        .select()
+        .single();
+      if (outErr || !outRow) return void res.status(400).json({ error: outErr?.message || "Failed to save outline" });
+      outlineId = outRow.id;
+
+      const { error: outApproveErr } = await db.rpc("approve_content_outline", { p_outline_id: outlineId });
+      if (outApproveErr) {
+        return void res.status(403).json({
+          error: `Auto-approval of outline requires Strategist/Reviewer/Owner role: ${outApproveErr.message}`,
+          outlineId,
+        });
+      }
+    }
+
+    // 4. Reserve Generation Run + Execute Full AI Article Generation
+    const finalTitle = proposal.title || resolvedTopic;
+    const candidateSlug =
+      finalTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 72) + `-${Date.now().toString(36).slice(-4)}`;
+
+    const autoKey = `autogen:${brandId}:${keywordSetId}:${outlineId}:${Date.now().toString(36)}`;
+    const inputFingerprint = crypto
+      .createHash("sha256")
+      .update(JSON.stringify({ brandId, keywordSetId, outlineId, finalTitle, contentType, costMode, executionMode }))
+      .digest("hex");
+
+    const orgId = access.organizationId || "11111111-1111-4000-8000-111111111111";
+    let articleId: string = crypto.randomUUID();
+    let articleSlug: string = candidateSlug;
+    let reservedConfigId: string | null = null;
+    let generationLeaseToken: string | null = null;
+
+    if (adminDb && db && access.organizationId) {
+      const { data: resv, error: resvErr } = await adminDb.rpc("reserve_generation_run", {
+        p_organization_id: access.organizationId,
+        p_brand_id: brandId,
+        p_user_id: access.userId,
+        p_idempotency_key: autoKey,
+        p_keyword_set_id: keywordSetId,
+        p_outline_id: outlineId,
+        p_opportunity_id: opportunityId || null,
+        p_title: finalTitle,
+        p_slug: candidateSlug,
+        p_content_type: contentType,
+        p_primary_keyword: primaryKeyword,
+        p_secondary_keywords: secondaryKeywords,
+        p_cost_mode: costMode,
+        p_execution_mode: executionMode,
+        p_preferred_model_id: preferredModelId || null,
+        p_input_fingerprint: inputFingerprint,
+      });
+      if (resvErr) return void res.status(400).json({ error: resvErr.message });
+      if (String(resv?.outcome) === "entitlement_exceeded") {
+        return void res.status(402).json({ error: "Monthly article run limit reached for your organization." });
+      }
+      articleId = String(resv.article_id);
+      articleSlug = String(resv.article_slug || candidateSlug);
+      reservedConfigId = String(resv.config_id);
+      generationLeaseToken = resv.lease_token ? String(resv.lease_token) : null;
+    }
+
+    const internalLinks = suggestInternalLinksFromPages(websitePages, {
+      topic: finalTitle,
+      keywords: [primaryKeyword, ...secondaryKeywords],
+      sectionHeadings: proposal.sections.map((s) => s.heading),
+      maxSuggestions: 5,
+    });
+
+    const safeDeliverables = requestedDeliverables.filter((d) =>
+      d === "citations" ? evidenceClaims.length > 0 : true
+    );
+
+    const genResult = await executeOrchestratedArticleGeneration(router, {
+      organizationId: orgId,
+      brandId,
+      articleId,
+      userId: access.userId,
+      title: finalTitle,
+      slug: articleSlug,
+      contentType,
+      primaryKeyword,
+      secondaryKeywords,
+      outlineSections: proposal.sections,
+      faqItems: proposal.faqItems,
+      brandProfile,
+      policies,
+      evidenceClaims,
+      referenceNotes: autoRefNotes,
+      retrievedSources,
+      internalLinks,
+      requestedDeliverables: safeDeliverables,
+      generateVisualAssets: Boolean(generateVisualAssets && contentType !== "social_post"),
+      storageAdapter: {
+        upload: (p) => r2Storage.uploadObject(p),
+      },
+      costMode,
+      executionMode,
+      preferredModelId,
+    });
+
+    const repo = getArticleRepository(access.token);
+    await repo.autosaveWorkingDocument(articleId, brandId, orgId, genResult.envelope, access.userId);
+    const v1 = await repo.createVersion(articleId, brandId, orgId, genResult.envelope, "AI Generated v1", access.userId);
+
+    if (db) {
+      await db
+        .from("articles")
+        .update({
+          content_type: contentType,
+          opportunity_id: opportunityId || null,
+          sources: genResult.envelope.sources,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", articleId)
+        .eq("brand_id", brandId);
+    }
+
+    if (adminDb && reservedConfigId && generationLeaseToken) {
+      await adminDb.rpc("complete_generation_run", {
+        p_config_id: reservedConfigId,
+        p_lease_token: generationLeaseToken,
+        p_orchestration_engine: genResult.orchestrationEngine,
+        p_execution_trace: genResult.executionTrace,
+        p_models_used: genResult.modelsUsed,
+        p_total_cost_usd: genResult.totalCostUsd,
+      });
+    }
+
+    // 5. Auto-generate Social Media Posts when Social Post or Blog + Social Package is selected
+    let socialOutputs: any[] = [];
+    if (contentType === "social_post" || contentType === "blog_social_package") {
+      const keyTakeaways = proposal.sections.slice(0, 4).map((s) => s.heading);
+      const drafts = buildSocialAdaptations({
+        title: finalTitle,
+        summary: oppSummary || `Complete guide to ${primaryKeyword} by ${brandName}.`,
+        keyTakeaways,
+        brandName,
+        targetUrl: resolvedRefUrls[0],
+      });
+      if (db) {
+        const { data: insSocial } = await db
+          .from("social_content_outputs")
+          .insert(
+            drafts.map((d) => ({
+              organization_id: access.organizationId,
+              brand_id: brandId,
+              article_id: articleId,
+              platform: d.platform,
+              title: d.title,
+              body: d.body,
+              hashtags: d.hashtags,
+              status: "draft",
+              publication_mode: "manual",
+              created_by: access.userId,
+            }))
+          )
+          .select();
+        socialOutputs = insSocial ?? drafts;
+      } else {
+        socialOutputs = drafts;
+      }
+    }
+
+    const finalArticle = (await repo.getArticle(articleId, brandId)) ?? {
+      id: articleId,
+      organizationId: orgId,
+      brandId,
+      schemaVersion: "1.0",
+      status: "drafting",
+      title: finalTitle,
+      slug: candidateSlug,
+      locale: "en",
+    };
+
+    res.status(201).json({
+      article: finalArticle,
+      version: v1,
+      workingDocument: genResult.envelope,
+      autoExtracted: {
+        seedKeywords: resolvedSeeds,
+        referenceUrls: resolvedRefUrls,
+        competitorUrls: resolvedCompUrls,
+        referenceNotesCount: autoRefNotes.length,
+        internalLinksCount: internalLinks.length,
+      },
+      keywordSetId,
+      keywordCount: persistedKeywordItems.length,
+      outlineId,
+      outlineSections: proposal.sections.length,
+      socialOutputs,
+      orchestrationEngine: genResult.orchestrationEngine,
+      modelsUsed: genResult.modelsUsed,
+      totalCostUsd: genResult.totalCostUsd,
+      executionTrace: genResult.executionTrace,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message || "Auto-generation failed" });
+  }
+});
+
+// ============================================================================
 // 9. REAL TWO-TENANT ISOLATED RLS DIAGNOSTICS (Admin-Only, Real Fixtures + Cleanup)
 // ============================================================================
 workflowV3Router.post("/security/rls-diagnostics", async (req: Request, res: Response) => {
