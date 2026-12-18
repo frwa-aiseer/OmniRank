@@ -1263,7 +1263,7 @@ export function ContentView() {
             </div>
 
             {/* 4-Column Kanban Pipeline */}
-            <OpportunitiesView key={signalsRefreshKey} />
+            <OpportunitiesView key={signalsRefreshKey} onOpenArticle={openEditor} />
           </div>
         )}
 

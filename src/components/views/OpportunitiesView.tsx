@@ -64,7 +64,7 @@ function reorderArticles(
   return [updatedDragged, ...withoutDragged];
 }
 
-export const OpportunitiesView: React.FC = () => {
+export const OpportunitiesView: React.FC<{ onOpenArticle?: (article: Article) => void }> = ({ onOpenArticle }) => {
   const { currentBrand, currentUser, isLiveSupabase, setCurrentView } = useApp();
 
   // ---- View & filter state ----
@@ -553,27 +553,46 @@ export const OpportunitiesView: React.FC = () => {
       scheduled: [],
       published: [],
     };
+    // Track opportunity IDs & normalized titles already progressed past Ideation so no duplicate card shows in Ideation
+    const progressedOppIds = new Set<string>();
+    const progressedTitles = new Set<string>();
     for (const article of filteredActiveArticles) {
       const stageId = getStageForArticleStatus(article.status);
-      if (stageId) {
-        map[stageId].push(article);
+      if (stageId && stageId !== "ideation") {
+        const oppId = (article as unknown as { opportunityId?: string; opportunity_id?: string }).opportunityId
+          || (article as unknown as { opportunity_id?: string }).opportunity_id;
+        if (oppId) progressedOppIds.add(oppId);
+        if (article.title) progressedTitles.add(article.title.trim().toLowerCase());
       }
+    }
+    for (const article of filteredActiveArticles) {
+      const stageId = getStageForArticleStatus(article.status);
+      if (!stageId) continue;
+      if (stageId === "ideation") {
+        const oppId = (article as unknown as { opportunityId?: string; opportunity_id?: string }).opportunityId
+          || (article as unknown as { opportunity_id?: string }).opportunity_id;
+        const normTitle = (article.title || "").trim().toLowerCase();
+        if ((oppId && progressedOppIds.has(oppId)) || (normTitle && progressedTitles.has(normTitle))) {
+          continue;
+        }
+      }
+      map[stageId].push(article);
     }
     return map;
   }, [filteredActiveArticles]);
 
   const pipelineSummary = useMemo(() => {
-    let ideation = 0;
-    let inProgress = 0;
-    let published = 0;
-    for (const article of activeArticles) {
-      const stage = getStageForArticleStatus(article.status);
-      if (stage === "ideation") ideation += 1;
-      else if (stage === "in_progress") inProgress += 1;
-      else if (stage === "published") published += 1;
-    }
-    return { total: activeArticles.length, ideation, inProgress, published };
-  }, [activeArticles]);
+    return {
+      total:
+        groupedByStage.ideation.length +
+        groupedByStage.in_progress.length +
+        groupedByStage.scheduled.length +
+        groupedByStage.published.length,
+      ideation: groupedByStage.ideation.length,
+      inProgress: groupedByStage.in_progress.length,
+      published: groupedByStage.published.length,
+    };
+  }, [groupedByStage]);
 
   const draggingArticle = useMemo(
     () => (draggingId ? articles.find((a) => a.id === draggingId) ?? null : null),
@@ -939,6 +958,7 @@ export const OpportunitiesView: React.FC = () => {
                               setDetailError(null);
                               setSelectedArticleId(a.id);
                             }}
+                            onOpenEditor={onOpenArticle}
                             onMoveStatus={handleMoveStatus}
                           />
                         ))}

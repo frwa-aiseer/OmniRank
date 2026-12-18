@@ -1584,6 +1584,21 @@ workflowV3Router.post("/generate-article/:brandId", async (req: Request, res: Re
           if (artUpdErr) {
             throw new Error(`Failed to update article metadata: ${artUpdErr.message}`);
           }
+          if (opportunityId) {
+            // Move linked pipeline idea out of Ideation -> In Progress (no duplicate cards!)
+            await db
+              .from("opportunities")
+              .update({ status: "completed", related_article_id: articleId, updated_at: new Date().toISOString() })
+              .eq("id", opportunityId)
+              .eq("brand_id", brandId);
+            await db
+              .from("articles")
+              .update({ archived_at: new Date().toISOString() })
+              .eq("brand_id", brandId)
+              .eq("opportunity_id", opportunityId)
+              .eq("status", "idea")
+              .neq("id", articleId);
+          }
         }
 
         if (adminDb && db) {
@@ -2611,6 +2626,21 @@ workflowV3Router.post("/auto-generate/:brandId", async (req: Request, res: Respo
         })
         .eq("id", articleId)
         .eq("brand_id", brandId);
+      if (opportunityId) {
+        // Automatically move linked pipeline idea out of Ideation -> In Progress (no duplicate cards!)
+        await db
+          .from("opportunities")
+          .update({ status: "completed", related_article_id: articleId, updated_at: new Date().toISOString() })
+          .eq("id", opportunityId)
+          .eq("brand_id", brandId);
+        await db
+          .from("articles")
+          .update({ archived_at: new Date().toISOString() })
+          .eq("brand_id", brandId)
+          .eq("opportunity_id", opportunityId)
+          .eq("status", "idea")
+          .neq("id", articleId);
+      }
     }
 
     if (adminDb && reservedConfigId && generationLeaseToken) {

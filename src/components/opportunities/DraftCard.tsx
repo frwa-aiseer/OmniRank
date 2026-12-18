@@ -1,5 +1,5 @@
 import React from "react";
-import { ArrowLeft, ArrowRight, GripVertical } from "lucide-react";
+import { ArrowLeft, ArrowRight, GripVertical, Sparkles } from "lucide-react";
 import { Article, ArticleStatus } from "../../types/article.ts";
 import {
   KanbanStageId,
@@ -23,6 +23,7 @@ interface DraftCardProps {
   onCardDragOver: (e: React.DragEvent<HTMLDivElement>, article: Article) => void;
   onCardDrop: (e: React.DragEvent<HTMLDivElement>, article: Article, stageId: KanbanStageId) => void;
   onOpenDetail: (article: Article) => void;
+  onOpenEditor?: (article: Article) => void;
   onMoveStatus: (article: Article, targetStatus: ArticleStatus) => void;
 }
 
@@ -39,6 +40,7 @@ export const DraftCard: React.FC<DraftCardProps> = ({
   onCardDragOver,
   onCardDrop,
   onOpenDetail,
+  onOpenEditor,
   onMoveStatus,
 }) => {
   const meta = extractDraftMeta(article);
@@ -148,17 +150,33 @@ export const DraftCard: React.FC<DraftCardProps> = ({
           </div>
         )}
 
-        {/* Footer: slug + accessible stage step buttons */}
+        {/* Footer: primary studio action + accessible stage step buttons */}
         <div className="mt-3 pt-2.5 border-t border-neutral-100 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            draggable={false}
-            onClick={() => onOpenDetail(article)}
-            className="font-mono text-[11px] text-neutral-400 hover:text-neutral-700 truncate max-w-[180px] text-left cursor-pointer"
-            title={article.slug ? `/${article.slug}` : "Edit draft details"}
-          >
-            {article.slug ? `/${article.slug}` : "Open details"}
-          </button>
+          {stageId !== "ideation" && onOpenEditor ? (
+            <button
+              type="button"
+              draggable={false}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenEditor(article);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-[11px] font-semibold hover:from-indigo-700 hover:to-violet-700 shadow-xs transition cursor-pointer"
+              title="Open this draft in the Content Studio Editor"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Craft &amp; Polish</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              draggable={false}
+              onClick={() => onOpenDetail(article)}
+              className="font-mono text-[11px] text-neutral-400 hover:text-neutral-700 truncate max-w-[180px] text-left cursor-pointer"
+              title={article.slug ? `/${article.slug}` : "Edit draft details"}
+            >
+              {article.slug ? `/${article.slug}` : "Open details"}
+            </button>
+          )}
 
           {canEdit && (
             <div className="flex items-center gap-1 shrink-0">
