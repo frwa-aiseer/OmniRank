@@ -61,6 +61,7 @@ export function SettingsView({
     removeBrandMember,
     isLiveSupabase,
     refreshRlsStatus,
+    navigate,
   } = useApp();
 
   type SettingsTab = "tenancy" | "members" | "websites" | "integrations" | "automations" | "billing" | "rls-verify";
@@ -396,17 +397,40 @@ export function SettingsView({
   const currentOrgBrands = (brands || []).filter((b) => b && currentOrg?.id && b.organizationId === currentOrg.id);
   const currentBrandWebsites = (websites || []).filter((w) => w && currentBrand?.id && w.brandId === currentBrand.id);
 
+  const pageMeta =
+    initialAdminTab === "integrations"
+      ? {
+          eyebrow: "Connected Channels",
+          title: "Integrations & Publishing Channels",
+          subtitle: "Connect your website, social profiles, and analytics so OmniRank can publish content and track performance.",
+        }
+      : initialAdminTab === "team"
+        ? {
+            eyebrow: "Collaborators",
+            title: "Team & Permissions",
+            subtitle: "Manage organization members and brand-level editing, review, and publishing access.",
+          }
+        : initialAdminTab === "billing"
+          ? {
+              eyebrow: "Subscription",
+              title: "Plans & Usage",
+              subtitle: "Review your active plan limits, monthly content usage, and upgrade options.",
+            }
+          : {
+              eyebrow: "Workspace",
+              title: "Workspace Settings",
+              subtitle: "Manage your organizations, brands, connected websites, and scheduled automations.",
+            };
+
   return (
     <div id="settings-view" className="p-8 max-w-5xl mx-auto space-y-6">
       <div>
         <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">
           <Settings className="w-4 h-4" />
-          <span>Hierarchy & Tenancy</span>
+          <span>{pageMeta.eyebrow}</span>
         </div>
-        <h1 className="text-2xl font-bold text-neutral-900 tracking-tight">Authentication & Tenancy Management</h1>
-        <p className="text-sm text-neutral-500">
-          User → Organization → Brand → Website hierarchy with database Row Level Security and role-based access control.
-        </p>
+        <h1 className="text-2xl font-bold text-stone-900 tracking-tight">{pageMeta.title}</h1>
+        <p className="text-sm text-stone-500 mt-0.5">{pageMeta.subtitle}</p>
       </div>
 
       {actionError && (
@@ -696,46 +720,48 @@ export function SettingsView({
       {/* Tab 2: Roles & Members */}
       {activeTab === "members" && (
         <div className="space-y-6">
-          {/* Quick Role Switcher for Simulator / Testing */}
-          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs space-y-2">
-            <div className="flex items-center gap-2 font-semibold text-amber-900">
-              <Lock className="w-4 h-4 text-amber-700" />
-              <span>Interactive Role Impersonation (Simulate Permission Testing)</span>
-            </div>
-            <p className="text-amber-800">
-              Change your active simulated role to test workspace permission boundaries.
-            </p>
-            <div className="flex flex-wrap gap-4 pt-1">
-              <div>
-                <span className="font-medium text-amber-900 mr-2">Org Role:</span>
-                {(["owner", "admin", "member"] as OrgRole[]).map((r) => (
-                  <button
-                    key={r}
-                    onClick={() => setCurrentUserRole(r, currentUser.brandRole)}
-                    className={`px-2 py-1 rounded text-xs mr-1 capitalize ${
-                      currentUser.orgRole === r ? "bg-amber-700 text-white font-semibold" : "bg-white text-neutral-700 border border-amber-300"
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
+          {/* Role impersonation is only shown in local Demo Mode (hidden in live workspaces) */}
+          {!isLiveSupabase && (
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 text-xs space-y-2">
+              <div className="flex items-center gap-2 font-semibold text-amber-900">
+                <Lock className="w-4 h-4 text-amber-700" />
+                <span>Demo Role Preview</span>
               </div>
-              <div>
-                <span className="font-medium text-amber-900 mr-2">Brand Role:</span>
-                {(["strategist", "writer", "reviewer", "viewer"] as BrandRole[]).map((r) => (
-                  <button
-                    key={r}
-                    onClick={() => setCurrentUserRole(currentUser.orgRole, r)}
-                    className={`px-2 py-1 rounded text-xs mr-1 capitalize ${
-                      currentUser.brandRole === r ? "bg-amber-700 text-white font-semibold" : "bg-white text-neutral-700 border border-amber-300"
-                    }`}
-                  >
-                    {r}
-                  </button>
-                ))}
+              <p className="text-amber-800">
+                Preview how different workspace roles experience permissions in Demo Mode.
+              </p>
+              <div className="flex flex-wrap gap-4 pt-1">
+                <div>
+                  <span className="font-medium text-amber-900 mr-2">Org Role:</span>
+                  {(["owner", "admin", "member"] as OrgRole[]).map((r) => (
+                    <button
+                      key={r}
+                      onClick={() => setCurrentUserRole(r, currentUser.brandRole)}
+                      className={`px-2 py-1 rounded text-xs mr-1 capitalize ${
+                        currentUser.orgRole === r ? "bg-amber-700 text-white font-semibold" : "bg-white text-neutral-700 border border-amber-300"
+                      }`}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+                <div>
+                  <span className="font-medium text-amber-900 mr-2">Brand Role:</span>
+                  {(["strategist", "writer", "reviewer", "viewer"] as BrandRole[]).map((r) => (
+                    <button
+                      key={r}
+                      onClick={() => setCurrentUserRole(currentUser.orgRole, r)}
+                      className={`px-2 py-1 rounded text-xs mr-1 capitalize ${
+                        currentUser.brandRole === r ? "bg-amber-700 text-white font-semibold" : "bg-white text-neutral-700 border border-amber-300"
+                      }`}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {/* Organization Members */}
@@ -1099,23 +1125,91 @@ export function SettingsView({
         </div>
       )}
 
-      {/* Tab 5: Integrations */}
+      {/* Tab 5: Integrations — Actionable Connected Channels Hub */}
       {activeTab === "integrations" && (
-        <div className="bg-white rounded-xl border border-neutral-200 p-6 space-y-4 shadow-xs text-xs">
-          <h3 className="text-sm font-semibold text-neutral-900">Connected Services & Alpha Adapters</h3>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="p-4 rounded-lg border border-neutral-200 bg-neutral-50 space-y-1">
-              <div className="font-semibold text-neutral-900">OpenRouter (OmniRouter AI)</div>
-              <p className="text-neutral-500">Single required live Alpha AI provider with free-first routing, ZDR privacy enforcement, and $5 budget cap.</p>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-stone-900">WordPress Publishing</h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  Ready
+                </span>
+              </div>
+              <p className="text-stone-500 leading-relaxed">
+                Connect your WordPress website to publish or schedule approved articles directly from Content Studio.
+              </p>
             </div>
-            <div className="p-4 rounded-lg border border-neutral-200 bg-neutral-50 space-y-1">
-              <div className="font-semibold text-neutral-900">WordPress REST API</div>
-              <p className="text-neutral-500">SSRF-hardened publishing and scheduling integration managed per brand in Content → Publish.</p>
+            <button
+              type="button"
+              onClick={() => navigate({ view: "content", section: "publish" })}
+              className="w-full py-2 px-3 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition cursor-pointer"
+            >
+              Manage Website Connection →
+            </button>
+          </div>
+
+          <div className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-stone-900">Social Media Accounts</h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
+                  LinkedIn · X · FB · IG
+                </span>
+              </div>
+              <p className="text-stone-500 leading-relaxed">
+                Link your brand social pages to auto-publish social posts and keep your Brand Brain aligned with your social voice.
+              </p>
             </div>
-            <div className="p-4 rounded-lg border border-neutral-200 bg-neutral-50 space-y-1">
-              <div className="font-semibold text-neutral-900">Google Search Console & GA4</div>
-              <p className="text-neutral-500">OAuth-based organic search and conversion analytics configured in Growth Brain.</p>
+            <button
+              type="button"
+              onClick={() => navigate({ view: "content", section: "publish" })}
+              className="w-full py-2 px-3 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition cursor-pointer"
+            >
+              Connect Social Channels →
+            </button>
+          </div>
+
+          <div className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-stone-900">Google Search Console &amp; Analytics</h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">
+                  Growth Insights
+                </span>
+              </div>
+              <p className="text-stone-500 leading-relaxed">
+                Sync search rankings, impressions, clicks, and engagement metrics to power automatic growth recommendations.
+              </p>
             </div>
+            <button
+              type="button"
+              onClick={() => navigate({ view: "growth" })}
+              className="w-full py-2 px-3 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition cursor-pointer"
+            >
+              Configure Analytics Sync →
+            </button>
+          </div>
+
+          <div className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-stone-900">Brand Website &amp; Knowledge</h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                  Auto-Fill Ready
+                </span>
+              </div>
+              <p className="text-stone-500 leading-relaxed">
+                Scan your website and social profiles to automatically populate your Brand Brain and internal link library.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate({ view: "brand-brain", section: "profile" })}
+              className="w-full py-2 px-3 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition cursor-pointer"
+            >
+              Open Brand Brain Auto-Fill →
+            </button>
           </div>
         </div>
       )}
@@ -1181,67 +1275,67 @@ export function SettingsView({
 
       {/* Tab 7: Billing & Usage */}
       {activeTab === "billing" && (
-        <div className="bg-white rounded-xl border border-neutral-200 p-6 space-y-5 shadow-xs text-xs">
+        <div className="bg-white rounded-xl border border-stone-200 p-6 space-y-5 shadow-xs text-xs">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-neutral-900">Billing, Entitlements & AI Budget</h3>
-              <p className="text-neutral-500 mt-0.5">
-                Subscription entitlements are managed via Paddle Billing ({String(billingSummary?.paddleEnvironment || "sandbox")} mode). Free Alpha plan requires no payment details.
+              <h3 className="text-sm font-semibold text-stone-900">Plans &amp; Monthly Usage</h3>
+              <p className="text-stone-500 mt-0.5">
+                Start free with 1 brand and 2 AI articles per month, then upgrade anytime as your content grows.
               </p>
             </div>
-            <span className="px-2.5 py-1 rounded bg-neutral-100 text-neutral-700 font-medium">
-              Paddle ({String(billingSummary?.paddleEnvironment || "sandbox")}):{" "}
-              {billingSummary?.paddleConfigured ? "Configured" : "Pending Sandbox Keys"}
-            </span>
           </div>
           {billingSummary ? (
             <>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
-                  <div className="text-neutral-500">Active Plan</div>
-                  <div className="text-lg font-bold text-neutral-900 mt-1">
-                    {String((billingSummary.plan as Record<string, unknown>)?.name || "Alpha Free")}
+                <div className="p-4 rounded-xl bg-stone-50 border border-stone-200">
+                  <div className="text-stone-500">Active Plan</div>
+                  <div className="text-lg font-bold text-stone-900 mt-1">
+                    {String((billingSummary.plan as Record<string, unknown>)?.name || "Free Starter")}
                   </div>
-                  <div className="text-[11px] text-neutral-500 mt-1">
+                  <div className="text-[11px] text-emerald-700 font-medium mt-1 capitalize">
                     Status: {String((billingSummary.subscription as Record<string, unknown> | null)?.status || "active")}
                   </div>
                 </div>
-                <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
-                  <div className="text-neutral-500">Monthly Article Runs</div>
-                  <div className="text-lg font-bold text-neutral-900 mt-1">
+                <div className="p-4 rounded-xl bg-stone-50 border border-stone-200">
+                  <div className="text-stone-500">Monthly AI Articles</div>
+                  <div className="text-lg font-bold text-stone-900 mt-1">
                     {String((billingSummary.usage as Record<string, unknown>)?.articleRunsUsed ?? 0)} /{" "}
-                    {String((billingSummary.plan as Record<string, unknown>)?.monthlyArticleRunsLimit ?? 25)}
+                    {String((billingSummary.plan as Record<string, unknown>)?.monthlyArticleRunsLimit ?? 2)}
                   </div>
                 </div>
-                <div className="p-4 rounded-lg bg-neutral-50 border border-neutral-200">
-                  <div className="text-neutral-500">Cumulative Alpha AI Spend</div>
-                  <div className="text-lg font-bold text-neutral-900 mt-1">
-                    ${Number((billingSummary.usage as Record<string, unknown>)?.aiSpendUsd ?? 0).toFixed(4)} / $
+                <div className="p-4 rounded-xl bg-stone-50 border border-stone-200">
+                  <div className="text-stone-500">AI Usage This Period</div>
+                  <div className="text-lg font-bold text-stone-900 mt-1">
+                    ${Number((billingSummary.usage as Record<string, unknown>)?.aiSpendUsd ?? 0).toFixed(2)} / $
                     {Number((billingSummary.usage as Record<string, unknown>)?.alphaBudgetCapUsd ?? 5).toFixed(2)}
                   </div>
                 </div>
               </div>
 
-              <div className="space-y-2 pt-2">
-                <div className="font-semibold text-neutral-900">Available Plans</div>
+              <div className="space-y-2.5 pt-2">
+                <div className="font-semibold text-stone-900">Choose Your Plan</div>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                   {((billingSummary.plans as Array<Record<string, unknown>>) || []).map((planRow) => {
                     const code = String(planRow.code || "");
                     const isCurrent = code === String((billingSummary.plan as Record<string, unknown>)?.code || "alpha_free");
                     const cents = Number(planRow.price_usd_cents ?? 0);
                     return (
-                      <div key={code} className={`p-4 rounded-lg border space-y-2 ${isCurrent ? "border-indigo-400 bg-indigo-50/40" : "border-neutral-200 bg-white"}`}>
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-neutral-900">{String(planRow.name || code)}</span>
-                          {Boolean(planRow.is_test_pricing) && cents > 0 && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-medium">Test Pricing</span>
-                          )}
-                        </div>
-                        <div className="text-base font-bold text-neutral-900">
-                          {cents === 0 ? "Free" : `$${(cents / 100).toFixed(0)} / ${String(planRow.billing_interval || "mo")}`}
-                        </div>
-                        <div className="text-neutral-600">
-                          {String(planRow.monthly_article_runs_limit ?? 25)} article runs / mo · Up to {String(planRow.max_brands ?? 3)} brands
+                      <div key={code} className={`p-4 rounded-xl border space-y-2.5 flex flex-col justify-between ${isCurrent ? "border-indigo-400 bg-indigo-50/35" : "border-stone-200 bg-white"}`}>
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-stone-900 text-sm">{String(planRow.name || code)}</span>
+                            {isCurrent && (
+                              <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-semibold">Current</span>
+                            )}
+                          </div>
+                          <div className="text-xl font-bold text-stone-900">
+                            {cents === 0 ? "$0" : `$${(cents / 100).toFixed(0)}`}
+                            <span className="text-xs font-normal text-stone-500"> / {String(planRow.billing_interval || "mo")}</span>
+                          </div>
+                          <div className="text-stone-600 text-[11px] leading-relaxed">
+                            • {String(planRow.monthly_article_runs_limit ?? 2)} AI articles / month
+                            <br />• Up to {String(planRow.max_brands ?? 1)} {Number(planRow.max_brands ?? 1) === 1 ? "brand" : "brands"}
+                          </div>
                         </div>
                         <button
                           disabled={isCurrent || billingActionBusy || code === "alpha_free"}

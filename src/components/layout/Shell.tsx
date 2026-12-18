@@ -58,12 +58,12 @@ export function Shell() {
   return (
     <div
       id="omnirank-root"
-      className="flex h-screen w-screen overflow-hidden bg-[#f8f7ff] font-sans antialiased text-neutral-900"
+      className="flex h-screen w-screen overflow-hidden bg-[#fafaf9] font-sans antialiased text-stone-900"
     >
       <Sidebar />
       <div className="flex-1 flex flex-col h-full overflow-hidden">
         <Header />
-        <main className="flex-1 overflow-y-auto bg-[#f8f7ff]">
+        <main className="flex-1 overflow-y-auto bg-[#fafaf9]">
           <ContentView isBackgroundView={!isContentView} />
           {!isContentView && renderNonContentView()}
         </main>

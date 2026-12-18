@@ -1,89 +1,93 @@
 @import "tailwindcss";
 
-@layer base {
-  body {
-    background-color: #f8f7ff;
-    color: #1e1b4b;
-  }
-
-  /* Tactile 3D pastel button feel across interactive controls */
-  button:not(:disabled) {
-    transition: transform 120ms ease, box-shadow 150ms ease, background-color 150ms ease, border-color 150ms ease;
-  }
-
-  button[class*="bg-indigo-600"]:not(:disabled),
-  button[class*="from-indigo-600"]:not(:disabled) {
-    background-image: linear-gradient(180deg, #818cf8 0%, #6366f1 100%);
-    border: 1px solid #4f46e5;
-    box-shadow: 0 3px 0 0 #4338ca, 0 5px 12px -2px rgba(99, 102, 241, 0.35);
-  }
-  button[class*="bg-indigo-600"]:not(:disabled):hover,
-  button[class*="from-indigo-600"]:not(:disabled):hover {
-    background-image: linear-gradient(180deg, #8b95fa 0%, #5b5ef0 100%);
-    box-shadow: 0 3px 0 0 #3730a3, 0 7px 16px -2px rgba(99, 102, 241, 0.42);
-  }
-  button[class*="bg-indigo-600"]:not(:disabled):active,
-  button[class*="from-indigo-600"]:not(:disabled):active {
-    transform: translateY(2px);
-    box-shadow: 0 1px 0 0 #4338ca, 0 2px 4px -1px rgba(99, 102, 241, 0.25);
-  }
-
-  button[class*="bg-emerald-600"]:not(:disabled) {
-    background-image: linear-gradient(180deg, #6ee7b7 0%, #10b981 100%);
-    color: #064e3b;
-    border: 1px solid #059669;
-    box-shadow: 0 3px 0 0 #047857, 0 5px 12px -2px rgba(16, 185, 129, 0.3);
-  }
-  button[class*="bg-emerald-600"]:not(:disabled):active {
-    transform: translateY(2px);
-    box-shadow: 0 1px 0 0 #047857;
-  }
-
-  button[class*="bg-amber-600"]:not(:disabled) {
-    background-image: linear-gradient(180deg, #fcd34d 0%, #f59e0b 100%);
-    color: #451a03;
-    border: 1px solid #d97706;
-    box-shadow: 0 3px 0 0 #b45309, 0 5px 12px -2px rgba(245, 158, 11, 0.3);
-  }
-  button[class*="bg-amber-600"]:not(:disabled):active {
-    transform: translateY(2px);
-    box-shadow: 0 1px 0 0 #b45309;
-  }
-
-  button[class*="bg-neutral-900"]:not(:disabled) {
-    background-image: linear-gradient(180deg, #a78bfa 0%, #7c3aed 100%);
-    color: #ffffff;
-    border: 1px solid #6d28d9;
-    box-shadow: 0 3px 0 0 #5b21b6, 0 5px 12px -2px rgba(124, 58, 237, 0.32);
-  }
-  button[class*="bg-neutral-900"]:not(:disabled):active {
-    transform: translateY(2px);
-    box-shadow: 0 1px 0 0 #5b21b6;
-  }
-
-  button[class*="border-neutral-300"]:not(:disabled),
-  button[class*="border-neutral-200"]:not(:disabled) {
-    box-shadow: 0 2px 0 0 #e2e8f0;
-  }
-  button[class*="border-neutral-300"]:not(:disabled):active,
-  button[class*="border-neutral-200"]:not(:disabled):active {
-    transform: translateY(1px);
-    box-shadow: 0 1px 0 0 #e2e8f0;
-  }
+:root {
+  --omni-bg: #fafaf9;
+  --omni-surface: #ffffff;
+  --omni-border: #e7e5e4;
+  --omni-primary: #5b5fc7;
+  --omni-primary-dark: #4347a3;
+  --omni-mint: #10b981;
+  --omni-mint-dark: #059669;
+  --omni-sky: #0ea5e9;
+  --omni-sky-dark: #0284c7;
+  --omni-rose: #f43f5e;
+  --omni-rose-dark: #e11d48;
 }
 
-/* Soft pastel scrollbars */
+body {
+  background-color: var(--omni-bg);
+  color: #1c1917;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Tactile 3D polish for primary & solid action buttons */
+button[class*="bg-indigo-600"],
+button[class*="bg-indigo-500"],
+a[class*="bg-indigo-600"] {
+  background-color: #5b5fc7;
+  box-shadow: 0 2px 0 #3f439e, 0 3px 8px rgba(91, 95, 199, 0.18);
+  transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.15s ease;
+}
+button[class*="bg-indigo-600"]:hover:not(:disabled),
+button[class*="bg-indigo-500"]:hover:not(:disabled) {
+  background-color: #4f53b8;
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 #3f439e, 0 5px 12px rgba(91, 95, 199, 0.24);
+}
+button[class*="bg-indigo-600"]:active:not(:disabled),
+button[class*="bg-indigo-500"]:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 #3f439e;
+}
+
+button[class*="bg-emerald-600"],
+button[class*="bg-emerald-500"] {
+  background-color: #10b981;
+  box-shadow: 0 2px 0 #047857, 0 3px 8px rgba(16, 185, 129, 0.16);
+  transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.15s ease;
+}
+button[class*="bg-emerald-600"]:hover:not(:disabled),
+button[class*="bg-emerald-500"]:hover:not(:disabled) {
+  background-color: #059669;
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 #047857, 0 5px 12px rgba(16, 185, 129, 0.22);
+}
+button[class*="bg-emerald-600"]:active:not(:disabled),
+button[class*="bg-emerald-500"]:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 #047857;
+}
+
+button[class*="bg-neutral-900"],
+button[class*="bg-slate-900"] {
+  background-color: #292524;
+  box-shadow: 0 2px 0 #0c0a09, 0 3px 8px rgba(28, 25, 23, 0.16);
+  transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.15s ease;
+}
+button[class*="bg-neutral-900"]:hover:not(:disabled),
+button[class*="bg-slate-900"]:hover:not(:disabled) {
+  background-color: #1c1917;
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 #0c0a09, 0 5px 12px rgba(28, 25, 23, 0.22);
+}
+button[class*="bg-neutral-900"]:active:not(:disabled),
+button[class*="bg-slate-900"]:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 #0c0a09;
+}
+
+/* Subtle clean scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
 }
 ::-webkit-scrollbar-track {
-  background: #f5f3ff;
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #c7d2fe;
-  border-radius: 999px;
+  background: #d6d3d1;
+  border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #a5b4fc;
+  background: #a8a29e;
 }

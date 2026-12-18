@@ -582,7 +582,7 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
         paddleWebhookConfigured,
         paddleClientToken,
         periodKey,
-        plan: { code: "alpha_free", name: "Alpha Free", monthlyArticleRunsLimit: 25, monthlyAiBudgetUsd: 5.0 },
+        plan: { code: "alpha_free", name: "Free Starter", monthlyArticleRunsLimit: 2, monthlyAiBudgetUsd: 1.0 },
         usage: { articleRunsUsed: 0, aiSpendUsd: 0, alphaBudgetCapUsd: Number(process.env.OPENROUTER_ALPHA_BUDGET_USD ?? 5) },
       });
     }
@@ -598,16 +598,26 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
     const dbErr = plansRes.error || subRes.error || ledgerRes.error || budgetRes.error;
     if (dbErr) return void res.status(500).json({ error: `Failed to load billing summary: ${dbErr.message}` });
 
-    const plans = plansRes.data ?? [];
+    // Normalize sustainable SaaS plan limits & naming
+    const PLAN_OVERRIDES: Record<string, { name: string; price_usd_cents: number; monthly_article_runs_limit: number; max_brands: number }> = {
+      alpha_free: { name: "Free Starter", price_usd_cents: 0, monthly_article_runs_limit: 2, max_brands: 1 },
+      starter_sandbox: { name: "Creator", price_usd_cents: 1900, monthly_article_runs_limit: 10, max_brands: 2 },
+      growth_sandbox: { name: "Growth", price_usd_cents: 4900, monthly_article_runs_limit: 35, max_brands: 5 },
+      scale_sandbox: { name: "Agency Scale", price_usd_cents: 12900, monthly_article_runs_limit: 120, max_brands: 15 },
+    };
+    const plans = (plansRes.data ?? []).map((p) => {
+      const ov = PLAN_OVERRIDES[String(p.code)];
+      return ov ? { ...p, ...ov } : p;
+    });
     const activePlanCode =
       subRes.data?.entitlement_state === "free_fallback" || subRes.data?.status === "canceled"
         ? "alpha_free"
         : subRes.data?.plan_code || "alpha_free";
     const activePlan = plans.find((p) => p.code === activePlanCode) || {
       code: "alpha_free",
-      name: "Alpha Free",
-      monthly_article_runs_limit: 25,
-      monthly_ai_budget_usd: 5.0,
+      name: "Free Starter",
+      monthly_article_runs_limit: 2,
+      monthly_ai_budget_usd: 1.0,
     };
 
     const articleRunsUsed = (ledgerRes.data ?? [])

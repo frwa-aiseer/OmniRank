@@ -443,6 +443,7 @@ workflowV3Router.post("/discovery/:brandId/manual", async (req: Request, res: Re
           target_keyword: candidate.targetKeyword,
           target_url: candidate.sourceUrls[0] || null,
           source_signals: {
+            origin: "manual_user_input",
             acquisitionMode: candidate.acquisitionMode,
             sourceUrls: candidate.sourceUrls,
             scoreExplanation: candidate.scoreExplanation,
@@ -455,7 +456,58 @@ workflowV3Router.post("/discovery/:brandId/manual", async (req: Request, res: Re
       .single();
 
     if (error) return void res.status(400).json({ error: error.message });
-    res.status(201).json({ opportunity: data, candidate });
+
+    // Also create a canonical Ideation card on the Pipeline Board so the fetched URL/idea appears directly in Ideation
+    let createdArticle: Record<string, unknown> | null = null;
+    try {
+      const slugBase =
+        candidate.title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "")
+          .slice(0, 56) || `idea-${Date.now()}`;
+      const { data: existingArt } = await db
+        .from("articles")
+        .select("id, title, status")
+        .eq("brand_id", brandId)
+        .eq("opportunity_id", data.id)
+        .maybeSingle();
+
+      if (existingArt) {
+        createdArticle = existingArt;
+      } else {
+        const { data: artRow } = await db
+          .from("articles")
+          .insert({
+            organization_id: access.organizationId,
+            brand_id: brandId,
+            opportunity_id: data.id,
+            title: candidate.title,
+            slug: `${slugBase}-${Date.now().toString(36).slice(-4)}`,
+            status: "idea",
+            locale: "en",
+            content_type: "blog_article",
+            seo: candidate.targetKeyword ? { primaryKeyword: candidate.targetKeyword } : {},
+            metadata: {
+              summary: candidate.summary,
+              targetKeyword: candidate.targetKeyword,
+              targetUrl: candidate.sourceUrls[0] || undefined,
+              sourceUrls: candidate.sourceUrls,
+              notes: notes?.trim() || undefined,
+              priority: candidate.priorityScore >= 75 ? "high" : candidate.priorityScore >= 50 ? "medium" : "low",
+              contentType: "blog_article",
+            },
+            created_by: access.userId,
+          })
+          .select()
+          .single();
+        createdArticle = artRow ?? null;
+      }
+    } catch {
+      // Non-fatal if article insert fails
+    }
+
+    res.status(201).json({ opportunity: data, article: createdArticle, candidate });
   } catch (err: unknown) {
     res.status(400).json({ error: (err as Error).message || "Failed to ingest idea" });
   }

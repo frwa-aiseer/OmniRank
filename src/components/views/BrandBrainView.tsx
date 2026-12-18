@@ -76,6 +76,15 @@ export function BrandBrainView() {
   const [syncingWebsite, setSyncingWebsite] = useState(false);
   const [websiteError, setWebsiteError] = useState<string | null>(null);
 
+  // Quick Auto-Fill Brand Brain from Website + Social Pages
+  const [autoFillWebsite, setAutoFillWebsite] = useState(currentBrand?.primaryDomain ? `https://${currentBrand.primaryDomain.replace(/^https?:\/\//i, "")}` : "");
+  const [autoFillLinkedin, setAutoFillLinkedin] = useState("");
+  const [autoFillX, setAutoFillX] = useState("");
+  const [autoFillInstagram, setAutoFillInstagram] = useState("");
+  const [autoFillFacebook, setAutoFillFacebook] = useState("");
+  const [autoFillingBrain, setAutoFillingBrain] = useState(false);
+  const [autoFillError, setAutoFillError] = useState<string | null>(null);
+
   const brandId =
     currentBrand?.id && currentBrand.id !== "00000000-0000-0000-0000-000000000000" ? currentBrand.id : "";
   const user = { id: currentUser.id, name: currentUser.fullName };
@@ -245,6 +254,39 @@ export function BrandBrainView() {
     loadWebsitePages();
   };
 
+  const handleAutoFillBrandBrain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!brandId) return;
+    setAutoFillingBrain(true);
+    setAutoFillError(null);
+    try {
+      const res = await fetch(`/api/brand-brain/${brandId}/auto-fill`, {
+        method: "POST",
+        headers: await getHeaders(),
+        body: JSON.stringify({
+          websiteUrl: autoFillWebsite.trim(),
+          socialUrls: {
+            linkedin: autoFillLinkedin.trim(),
+            x: autoFillX.trim(),
+            instagram: autoFillInstagram.trim(),
+            facebook: autoFillFacebook.trim(),
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Unable to auto-fill Brand Brain");
+      showNotification(
+        `Brand Brain auto-filled from ${data.sourcesScanned} source(s) (${data.productsAdded} offerings & ${data.audiencesAdded} audiences added).`
+      );
+      await loadKnowledge();
+      await loadWebsitePages();
+    } catch (err: unknown) {
+      setAutoFillError((err as Error).message || "Auto-fill failed");
+    } finally {
+      setAutoFillingBrain(false);
+    }
+  };
+
   // Brand Brain CRUD handlers
   const handleSaveProduct = async (productData: Partial<BrandProduct>) => {
     await brandBrainApi.saveProduct(brandId, productData, user.id);
@@ -372,21 +414,93 @@ export function BrandBrainView() {
       ) : (
         <>
           {activeTab === "profile" && (
-            <OverviewTab
-              knowledge={knowledge}
-              canEdit={isStrategistOrAdmin}
-              onNavigateTab={(tab) => {
-                if (tab === "sources" || tab === "evidence") {
-                  setActiveTab("knowledge");
-                  setKnowledgeSub(tab);
-                } else if (tab === "products" || tab === "audiences" || tab === "competitors") {
-                  setActiveTab("audience");
-                  setAudienceSub(tab);
-                } else {
-                  setActiveTab("guidelines");
-                }
-              }}
-            />
+            <div className="space-y-6">
+              {/* Auto-Fill Brand Brain from Website & Social Pages */}
+              <form
+                onSubmit={handleAutoFillBrandBrain}
+                className="p-5 rounded-xl bg-white border border-stone-200 shadow-xs space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-stone-900 flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-indigo-600" />
+                      <span>Auto-Fill Brand Brain from Website &amp; Social Media</span>
+                    </h2>
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      Skip manual form filling — paste your website and social profiles and OmniRank will automatically extract your brand positioning, voice, offerings, and target audiences.
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={autoFillingBrain || (!autoFillWebsite.trim() && !autoFillLinkedin.trim() && !autoFillX.trim() && !autoFillInstagram.trim() && !autoFillFacebook.trim())}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 transition cursor-pointer shrink-0"
+                  >
+                    {autoFillingBrain ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    <span>{autoFillingBrain ? "Analyzing Brand..." : "Auto-Fill Brand Brain"}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                  <input
+                    type="url"
+                    value={autoFillWebsite}
+                    onChange={(e) => setAutoFillWebsite(e.target.value)}
+                    placeholder="Website URL (e.g. https://yourbrand.com)"
+                    className="px-3 py-2 border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                  />
+                  <input
+                    type="url"
+                    value={autoFillLinkedin}
+                    onChange={(e) => setAutoFillLinkedin(e.target.value)}
+                    placeholder="LinkedIn Page URL (optional)"
+                    className="px-3 py-2 border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                  />
+                  <input
+                    type="url"
+                    value={autoFillX}
+                    onChange={(e) => setAutoFillX(e.target.value)}
+                    placeholder="X / Twitter Profile URL (optional)"
+                    className="px-3 py-2 border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                  />
+                  <input
+                    type="url"
+                    value={autoFillInstagram}
+                    onChange={(e) => setAutoFillInstagram(e.target.value)}
+                    placeholder="Instagram Page URL (optional)"
+                    className="px-3 py-2 border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                  />
+                  <input
+                    type="url"
+                    value={autoFillFacebook}
+                    onChange={(e) => setAutoFillFacebook(e.target.value)}
+                    placeholder="Facebook Page URL (optional)"
+                    className="px-3 py-2 border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
+                  />
+                </div>
+
+                {autoFillError && (
+                  <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-lg">
+                    {autoFillError}
+                  </div>
+                )}
+              </form>
+
+              <OverviewTab
+                knowledge={knowledge}
+                canEdit={isStrategistOrAdmin}
+                onNavigateTab={(tab) => {
+                  if (tab === "sources" || tab === "evidence") {
+                    setActiveTab("knowledge");
+                    setKnowledgeSub(tab);
+                  } else if (tab === "products" || tab === "audiences" || tab === "competitors") {
+                    setActiveTab("audience");
+                    setAudienceSub(tab);
+                  } else {
+                    setActiveTab("guidelines");
+                  }
+                }}
+              />
+            </div>
           )}
 
           {activeTab === "knowledge" && (

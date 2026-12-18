@@ -24,6 +24,7 @@ interface DraftCardProps {
   onCardDrop: (e: React.DragEvent<HTMLDivElement>, article: Article, stageId: KanbanStageId) => void;
   onOpenDetail: (article: Article) => void;
   onOpenEditor?: (article: Article) => void;
+  onWriteInCanvas?: (article: Article) => void;
   onMoveStatus: (article: Article, targetStatus: ArticleStatus) => void;
 }
 
@@ -41,6 +42,7 @@ export const DraftCard: React.FC<DraftCardProps> = ({
   onCardDrop,
   onOpenDetail,
   onOpenEditor,
+  onWriteInCanvas,
   onMoveStatus,
 }) => {
   const meta = extractDraftMeta(article);
@@ -152,7 +154,21 @@ export const DraftCard: React.FC<DraftCardProps> = ({
 
         {/* Footer: primary studio action + accessible stage step buttons */}
         <div className="mt-3 pt-2.5 border-t border-neutral-100 flex items-center justify-between gap-2">
-          {stageId !== "ideation" && onOpenEditor ? (
+          {stageId === "ideation" && onWriteInCanvas ? (
+            <button
+              type="button"
+              draggable={false}
+              onClick={(e) => {
+                e.stopPropagation();
+                onWriteInCanvas(article);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 shadow-xs transition cursor-pointer"
+              title="Open this idea in Canvas to research and generate content"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Write in Canvas</span>
+            </button>
+          ) : stageId !== "ideation" && onOpenEditor ? (
             <button
               type="button"
               draggable={false}
@@ -160,7 +176,7 @@ export const DraftCard: React.FC<DraftCardProps> = ({
                 e.stopPropagation();
                 onOpenEditor(article);
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-[11px] font-semibold hover:from-indigo-700 hover:to-violet-700 shadow-xs transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 shadow-xs transition cursor-pointer"
               title="Open this draft in the Content Studio Editor"
             >
               <Sparkles className="w-3 h-3" />

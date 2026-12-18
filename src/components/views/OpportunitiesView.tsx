@@ -64,7 +64,10 @@ function reorderArticles(
   return [updatedDragged, ...withoutDragged];
 }
 
-export const OpportunitiesView: React.FC<{ onOpenArticle?: (article: Article) => void }> = ({ onOpenArticle }) => {
+export const OpportunitiesView: React.FC<{
+  onOpenArticle?: (article: Article) => void;
+  onWriteInCanvas?: (article: Article) => void;
+}> = ({ onOpenArticle, onWriteInCanvas }) => {
   const { currentBrand, currentUser, isLiveSupabase, setCurrentView } = useApp();
 
   // ---- View & filter state ----
@@ -602,10 +605,20 @@ export const OpportunitiesView: React.FC<{ onOpenArticle?: (article: Article) =>
     ? getStageForArticleStatus(draggingArticle.status)
     : null;
 
+  const isSystemDetectedSignal = (o: Opportunity) => {
+    const signals = (o.sourceSignals ?? {}) as Record<string, unknown>;
+    if (signals.origin === "manual_user_input") return false;
+    if (signals.acquisitionMode === "manual_url" || signals.acquisitionMode === "manual_idea" || signals.acquisitionMode === "manual_multi_source") {
+      return false;
+    }
+    return true;
+  };
+
   const activeSignals = useMemo(
     () =>
       opportunities.filter(
         (o) =>
+          isSystemDetectedSignal(o) &&
           (o.status === "new" || o.status === "accepted" || o.status === "in_progress") &&
           (signalTypeFilter === "all" || o.type === signalTypeFilter)
       ),
@@ -615,7 +628,9 @@ export const OpportunitiesView: React.FC<{ onOpenArticle?: (article: Article) =>
   const totalOpenSignals = useMemo(
     () =>
       opportunities.filter(
-        (o) => o.status === "new" || o.status === "accepted" || o.status === "in_progress"
+        (o) =>
+          isSystemDetectedSignal(o) &&
+          (o.status === "new" || o.status === "accepted" || o.status === "in_progress")
       ).length,
     [opportunities]
   );
@@ -660,20 +675,22 @@ export const OpportunitiesView: React.FC<{ onOpenArticle?: (article: Article) =>
       <div className="px-6 pt-6 pb-4 border-b border-neutral-200 bg-white">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-neutral-900">
-              Content Opportunities
+            <h1 className="text-xl font-semibold tracking-tight text-stone-900">
+              {viewMode === "board" ? "Content Pipeline" : "AI-Detected Signals"}
             </h1>
-            <p className="text-sm text-neutral-500 mt-0.5">
-              Drag content drafts between Ideation, In-Progress, and Published as work advances.
+            <p className="text-xs text-stone-500 mt-0.5">
+              {viewMode === "board"
+                ? "Move ideas from Ideation to Canvas, In-Progress, and Published."
+                : "Fresh content ideas automatically derived from your Brand Brain and In-Progress / Published articles."}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
             {/* Segmented Mode Switch */}
             <div
-              className="inline-flex items-center p-0.5 bg-neutral-100 border border-neutral-200 rounded-lg"
+              className="inline-flex items-center p-0.5 bg-stone-100 border border-stone-200 rounded-lg"
               role="tablist"
-              aria-label="Content Opportunities View Mode"
+              aria-label="Content Pipeline View Mode"
             >
               <button
                 type="button"
@@ -683,8 +700,8 @@ export const OpportunitiesView: React.FC<{ onOpenArticle?: (article: Article) =>
                 className={cn(
                   "px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer",
                   viewMode === "board"
-                    ? "bg-white text-neutral-900 shadow-xs"
-                    : "text-neutral-600 hover:text-neutral-900"
+                    ? "bg-white text-stone-900 shadow-xs"
+                    : "text-stone-600 hover:text-stone-900"
                 )}
               >
                 Pipeline Board
@@ -697,11 +714,11 @@ export const OpportunitiesView: React.FC<{ onOpenArticle?: (article: Article) =>
                 className={cn(
                   "px-3 py-1.5 text-xs font-medium rounded-md transition-colors tabular-nums cursor-pointer",
                   viewMode === "signals"
-                    ? "bg-white text-neutral-900 shadow-xs"
-                    : "text-neutral-600 hover:text-neutral-900"
+                    ? "bg-white text-stone-900 shadow-xs"
+                    : "text-stone-600 hover:text-stone-900"
                 )}
               >
-                Detected Signals{totalOpenSignals > 0 ? ` (${totalOpenSignals})` : ""}
+                AI Signals{totalOpenSignals > 0 ? ` (${totalOpenSignals})` : ""}
               </button>
             </div>
 
@@ -959,6 +976,7 @@ export const OpportunitiesView: React.FC<{ onOpenArticle?: (article: Article) =>
                               setSelectedArticleId(a.id);
                             }}
                             onOpenEditor={onOpenArticle}
+                            onWriteInCanvas={onWriteInCanvas}
                             onMoveStatus={handleMoveStatus}
                           />
                         ))}

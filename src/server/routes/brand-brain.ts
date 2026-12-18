@@ -6,6 +6,9 @@ import { tenancyRepo } from "../auth/tenancy.ts";
 import { authenticateRequest } from "../auth/middleware.ts";
 import { OrgRole, BrandRole, DocumentFileType } from "../../types/index.ts";
 import { ParserSecurityError } from "../brand-brain/parsers.ts";
+import { fetchWebsitePageSnapshot } from "../brand-brain/website-knowledge.ts";
+import { getOmniRouter } from "../omnirouter/router.ts";
+import { getAdminSupabaseClient } from "./v3-auth-helper.ts";
 
 export const ALLOWED_UPLOAD_EXTENSIONS = ["pdf", "docx", "xlsx", "csv", "md", "html", "txt"] as const;
 export type AllowedUploadExtension = (typeof ALLOWED_UPLOAD_EXTENSIONS)[number];
@@ -907,6 +910,217 @@ router.put("/:brandId/evidence/:claimId/status", async (req: Request, res: Respo
     res.json({ claim: updated });
   } catch (err: any) {
     res.status(404).json({ error: err.message || "Failed to update evidence claim" });
+  }
+});
+
+// Auto-Fill Brand Brain from Website URL + Social Media Pages
+async function fetchPublicPageSnapshot(rawUrl: string): Promise<{ url: string; title: string; description: string; snippet: string } | null> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const snap = await fetchWebsitePageSnapshot(normalized);
+    return {
+      url: snap.url,
+      title: snap.title,
+      description: snap.metaDescription || "",
+      snippet: snap.topicSummary || snap.headings.join(" · ") || "",
+    };
+  } catch {
+    try {
+      return { url: normalized, title: new URL(normalized).hostname, description: "", snippet: "" };
+    } catch {
+      return null;
+    }
+  }
+}
+
+router.post("/:brandId/auto-fill", async (req: Request, res: Response) => {
+  const { brandId } = req.params;
+  const auth = await resolveAuthContext(req, brandId);
+  if (auth.error || !auth.user) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+
+  if (!brandBrainRepo.checkPermission(auth.orgRole!, auth.brandRole!, ["strategist", "writer"])) {
+    res.status(403).json({ error: "Only Strategists and Writers can auto-fill Brand Brain" });
+    return;
+  }
+
+  try {
+    const body = (req.body ?? {}) as {
+      websiteUrl?: string;
+      socialUrls?: Record<string, string>;
+    };
+    const websiteUrl = String(body.websiteUrl || "").trim();
+    const socialUrlsObj = body.socialUrls && typeof body.socialUrls === "object" ? body.socialUrls : {};
+    const socialEntries = Object.entries(socialUrlsObj)
+      .map(([platform, url]) => [platform, String(url || "").trim()] as const)
+      .filter(([, url]) => Boolean(url));
+
+    if (!websiteUrl && socialEntries.length === 0) {
+      res.status(400).json({ error: "Please provide at least your Website URL or one Social Media page URL." });
+      return;
+    }
+
+    const targets = [
+      ...(websiteUrl ? [{ label: "website", url: websiteUrl }] : []),
+      ...socialEntries.map(([platform, url]) => ({ label: platform, url })),
+    ];
+
+    const snapshots = (
+      await Promise.all(
+        targets.map(async (t) => {
+          const snap = await fetchPublicPageSnapshot(t.url);
+          return snap ? { ...snap, label: t.label } : null;
+        })
+      )
+    ).filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+    const combinedContext = snapshots
+      .map((s) => `[${s.label.toUpperCase()} — ${s.url}]\nTitle: ${s.title}\nDescription: ${s.description}\nContent: ${s.snippet.slice(0, 1200)}`)
+      .join("\n\n");
+
+    const primarySnap = snapshots[0];
+    let extracted: {
+      mission: string;
+      positioningStatement: string;
+      targetMarket: string;
+      valueProposition: string;
+      toneKeywords: string[];
+      voiceArchetype: string;
+      products: Array<{ name: string; description: string; category: string }>;
+      audiences: Array<{ name: string; roleTitle: string; painPoints: string[]; goals: string[] }>;
+    } = {
+      mission: primarySnap?.description || `Deliver high-impact solutions and trusted insights through ${primarySnap?.title || "our brand"}.`,
+      positioningStatement: `${primarySnap?.title || "Our brand"} helps customers achieve measurable results with clear expertise and practical solutions.`,
+      targetMarket: "Growth-focused businesses and decision makers",
+      valueProposition: primarySnap?.description || `Actionable products, guidance, and services from ${primarySnap?.title || "our brand"}.`,
+      toneKeywords: ["Clear", "Authoritative", "Helpful", "Modern"],
+      voiceArchetype: "Trusted Advisor",
+      products: primarySnap?.title
+        ? [{ name: `${primarySnap.title} Core Offering`, description: primarySnap.description || "Primary product/service offering detected from brand website.", category: "Core" }]
+        : [],
+      audiences: [
+        {
+          name: "Primary Customers",
+          roleTitle: "Decision Makers & Practitioners",
+          painPoints: ["Finding reliable solutions quickly", "Comparing options with confidence"],
+          goals: ["Save time", "Achieve measurable business outcomes"],
+        },
+      ],
+    };
+
+    try {
+      const routerInstance = getOmniRouter(getAdminSupabaseClient());
+      const orgId = await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token, req.securityContext?.isServiceRole);
+      const aiRes = await routerInstance.route({
+        taskCode: "brand_extraction",
+        quality: "economy",
+        allowPaidFallback: true,
+        context: {
+          organizationId: orgId || brandId,
+          brandId,
+          userId: auth.user.id,
+        },
+        systemPrompt:
+          "You extract structured Brand Brain profiles from public website and social page text. Return ONLY valid JSON with keys: mission (string), positioningStatement (string), targetMarket (string), valueProposition (string), toneKeywords (string[] of 3-5 words), voiceArchetype (string), products (array of 1-3 {name, description, category}), audiences (array of 1-3 {name, roleTitle, painPoints: string[], goals: string[]}). Never include markdown fences.",
+        userPrompt: `Analyze these brand web & social pages and return the JSON Brand Brain profile:\n\n${combinedContext}`,
+      });
+      const raw = String(aiRes.text || "").trim().replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        extracted = {
+          mission: String(parsed.mission || extracted.mission),
+          positioningStatement: String(parsed.positioningStatement || extracted.positioningStatement),
+          targetMarket: String(parsed.targetMarket || extracted.targetMarket),
+          valueProposition: String(parsed.valueProposition || extracted.valueProposition),
+          toneKeywords: Array.isArray(parsed.toneKeywords) && parsed.toneKeywords.length > 0 ? parsed.toneKeywords.slice(0, 6).map(String) : extracted.toneKeywords,
+          voiceArchetype: String(parsed.voiceArchetype || extracted.voiceArchetype),
+          products: Array.isArray(parsed.products) ? parsed.products.slice(0, 3) : extracted.products,
+          audiences: Array.isArray(parsed.audiences) ? parsed.audiences.slice(0, 3) : extracted.audiences,
+        };
+      }
+    } catch {
+      // Deterministic extraction fallback already populated
+    }
+
+    const updatedProfile = await brandBrainRepo.updateProfileAsync(
+      brandId,
+      {
+        mission: extracted.mission,
+        positioningStatement: extracted.positioningStatement,
+        targetMarket: extracted.targetMarket,
+        valueProposition: extracted.valueProposition,
+        toneKeywords: extracted.toneKeywords,
+      },
+      auth.user,
+      req.token
+    );
+
+    await brandBrainRepo.updateVoiceProfileAsync(
+      brandId,
+      {
+        archetype: extracted.voiceArchetype,
+      },
+      auth.user,
+      req.token
+    );
+
+    const existingKnowledge = await brandBrainRepo.getBrandBrainAsync(brandId, req.token);
+    const existingProdNames = new Set((existingKnowledge.products || []).map((p) => p.name.toLowerCase()));
+    let productsAdded = 0;
+    for (const p of extracted.products) {
+      if (p?.name && !existingProdNames.has(String(p.name).toLowerCase())) {
+        await brandBrainRepo.createProductAsync(
+          brandId,
+          {
+            name: String(p.name).slice(0, 120),
+            category: String(p.category || "Core").slice(0, 80),
+            valueProposition: String(p.description || "").slice(0, 500),
+            keyFeatures: [],
+            targetAudience: extracted.targetMarket.slice(0, 120),
+            status: "active",
+          },
+          auth.user,
+          req.token
+        );
+        productsAdded += 1;
+      }
+    }
+
+    const existingAudNames = new Set((existingKnowledge.audiences || []).map((a) => a.name.toLowerCase()));
+    let audiencesAdded = 0;
+    for (const a of extracted.audiences) {
+      if (a?.name && !existingAudNames.has(String(a.name).toLowerCase())) {
+        await brandBrainRepo.createAudienceAsync(
+          brandId,
+          {
+            name: String(a.name).slice(0, 120),
+            jobTitle: String(a.roleTitle || "Decision Maker").slice(0, 120),
+            painPoints: Array.isArray(a.painPoints) ? a.painPoints.slice(0, 4).map(String) : [],
+            goals: Array.isArray(a.goals) ? a.goals.slice(0, 4).map(String) : [],
+            objections: [],
+            preferredChannels: socialEntries.map(([platform]) => platform),
+            status: "active",
+          },
+          auth.user,
+          req.token
+        );
+        audiencesAdded += 1;
+      }
+    }
+
+    res.json({
+      success: true,
+      sourcesScanned: snapshots.length,
+      productsAdded,
+      audiencesAdded,
+      profile: updatedProfile,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "Failed to auto-fill Brand Brain" });
   }
 });
 

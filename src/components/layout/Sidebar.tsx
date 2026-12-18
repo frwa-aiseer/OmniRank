@@ -1,219 +1,215 @@
 import { useState } from "react";
 import {
-  FileText,
-  Compass,
+  LayoutDashboard,
   Brain,
+  FileText,
   TrendingUp,
-  Plug,
   Settings,
+  Plug,
   Users,
   CreditCard,
-  Layers,
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 import { CanonicalAppView } from "../../lib/navigation/router.ts";
-import { cn } from "../../lib/utils.ts";
 
 interface NavItem {
   id: CanonicalAppView;
   label: string;
-  question: string;
   icon: typeof FileText;
-  pastelActive: string;
-  iconTone: string;
+  activeBg: string;
+  activeText: string;
+  activeBorder: string;
 }
 
-const primaryNavItems: NavItem[] = [
+const PRIMARY_NAV_ITEMS: NavItem[] = [
   {
     id: "content",
     label: "Content",
-    question: "Ideas, creation & publishing",
     icon: FileText,
-    pastelActive: "bg-indigo-100/90 text-indigo-950 border border-indigo-200 shadow-[0_2px_0_0_#c7d2fe]",
-    iconTone: "text-indigo-600",
+    activeBg: "bg-[#eef2ff]",
+    activeText: "text-[#4338ca]",
+    activeBorder: "border-[#c7d2fe]",
   },
   {
     id: "overview",
     label: "Overview",
-    question: "What should I do today?",
-    icon: Compass,
-    pastelActive: "bg-sky-100/90 text-sky-950 border border-sky-200 shadow-[0_2px_0_0_#bae6fd]",
-    iconTone: "text-sky-600",
+    icon: LayoutDashboard,
+    activeBg: "bg-[#ecfdf5]",
+    activeText: "text-[#047857]",
+    activeBorder: "border-[#a7f3d0]",
   },
   {
     id: "brand-brain",
     label: "Brand Brain",
-    question: "What does OmniRank know?",
     icon: Brain,
-    pastelActive: "bg-violet-100/90 text-violet-950 border border-violet-200 shadow-[0_2px_0_0_#ddd6fe]",
-    iconTone: "text-violet-600",
+    activeBg: "bg-[#f5f3ff]",
+    activeText: "text-[#6d28d9]",
+    activeBorder: "border-[#ddd6fe]",
   },
   {
     id: "growth",
     label: "Growth",
-    question: "What is working?",
     icon: TrendingUp,
-    pastelActive: "bg-emerald-100/90 text-emerald-950 border border-emerald-200 shadow-[0_2px_0_0_#a7f3d0]",
-    iconTone: "text-emerald-600",
+    activeBg: "bg-[#f0f9ff]",
+    activeText: "text-[#0369a1]",
+    activeBorder: "border-[#bae6fd]",
   },
 ];
 
-const adminNavItems: NavItem[] = [
+const ADMIN_NAV_ITEMS: NavItem[] = [
   {
     id: "integrations",
     label: "Integrations",
-    question: "CMS & analytics connections",
     icon: Plug,
-    pastelActive: "bg-rose-100/90 text-rose-950 border border-rose-200 shadow-[0_2px_0_0_#fecdd3]",
-    iconTone: "text-rose-600",
+    activeBg: "bg-[#fff7ed]",
+    activeText: "text-[#c2410c]",
+    activeBorder: "border-[#fed7aa]",
   },
   {
     id: "settings",
     label: "Settings",
-    question: "Workspace & automations",
     icon: Settings,
-    pastelActive: "bg-amber-100/90 text-amber-950 border border-amber-200 shadow-[0_2px_0_0_#fde68a]",
-    iconTone: "text-amber-600",
+    activeBg: "bg-[#f5f5f4]",
+    activeText: "text-[#292524]",
+    activeBorder: "border-[#d6d3d1]",
   },
   {
     id: "team",
     label: "Team",
-    question: "Members & roles",
     icon: Users,
-    pastelActive: "bg-teal-100/90 text-teal-950 border border-teal-200 shadow-[0_2px_0_0_#99f6e4]",
-    iconTone: "text-teal-600",
+    activeBg: "bg-[#fdf2f8]",
+    activeText: "text-[#be185d]",
+    activeBorder: "border-[#fbcfe8]",
   },
   {
     id: "billing",
     label: "Billing & Usage",
-    question: "Plans, runs & AI budget",
     icon: CreditCard,
-    pastelActive: "bg-fuchsia-100/90 text-fuchsia-950 border border-fuchsia-200 shadow-[0_2px_0_0_#f5d0fe]",
-    iconTone: "text-fuchsia-600",
+    activeBg: "bg-[#ecfeff]",
+    activeText: "text-[#0e7490]",
+    activeBorder: "border-[#a5f3fc]",
   },
 ];
 
 export function Sidebar() {
-  const { currentView, navigate, currentBrand } = useApp();
+  const { currentView, navigate } = useApp();
   const [collapsed, setCollapsed] = useState(false);
+
+  const handleSelect = (view: CanonicalAppView) => {
+    if (view === "content") {
+      navigate({ view: "content", section: "pipeline", articleId: undefined });
+    } else if (view === "brand-brain") {
+      navigate({ view: "brand-brain", section: "profile" });
+    } else {
+      navigate({ view, section: undefined, articleId: undefined });
+    }
+  };
 
   return (
     <aside
       id="omnirank-sidebar"
-      className={cn(
-        "bg-gradient-to-b from-[#f5f3ff] via-[#faf8ff] to-[#f0f9ff] text-slate-800 flex flex-col border-r border-indigo-100 shrink-0 select-none transition-all duration-200 overflow-y-auto",
-        collapsed ? "w-[68px]" : "w-64"
-      )}
+      className={`h-full bg-white text-stone-700 flex flex-col border-r border-stone-200/90 shrink-0 transition-all duration-200 ${
+        collapsed ? "w-16" : "w-60"
+      }`}
     >
-      {/* Brand Header + Toggle Button */}
-      <div className="p-3.5 flex items-center justify-between gap-2 border-b border-indigo-100/80">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-400 to-violet-500 flex items-center justify-center font-bold text-white shadow-[0_2px_0_0_#4f46e5] shrink-0">
-            <Layers className="w-4 h-4" />
-          </div>
-          {!collapsed && (
-            <div className="min-w-0">
-              <h1 className="font-bold text-sm tracking-tight text-indigo-950 leading-tight">OmniRank</h1>
-              <p className="text-[11px] text-slate-500 truncate max-w-[125px]">
-                {currentBrand?.name || "OmniRank Workspace"}
-              </p>
+      {/* Brand Logo + Toggle */}
+      <div className="h-14 flex items-center justify-between px-3.5 border-b border-stone-100">
+        {!collapsed && (
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-[#5b5fc7] flex items-center justify-center font-bold text-white text-sm shadow-xs shrink-0">
+              O
             </div>
-          )}
-        </div>
+            <div className="min-w-0">
+              <div className="font-semibold text-stone-900 tracking-tight text-sm leading-tight truncate">
+                OmniRank
+              </div>
+              <div className="text-[10px] text-stone-400 leading-tight truncate">
+                Content Growth OS
+              </div>
+            </div>
+          </div>
+        )}
         <button
-          type="button"
           id="toggle-main-sidebar"
+          type="button"
           onClick={() => setCollapsed((c) => !c)}
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          className="p-1.5 rounded-lg bg-white/80 hover:bg-indigo-50 text-slate-500 hover:text-indigo-700 border border-indigo-100 cursor-pointer shrink-0"
+          className={`p-1.5 rounded-lg text-stone-400 hover:bg-stone-100 hover:text-stone-700 transition-colors cursor-pointer ${
+            collapsed ? "mx-auto" : ""
+          }`}
         >
           {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
         </button>
       </div>
 
-      {/* Primary Navigation (Compact — no empty gap before Workspace Admin!) */}
-      <div className="p-3 space-y-1.5">
-        {!collapsed && (
-          <div className="px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-400">
-            Workspace
-          </div>
-        )}
-        <nav className="space-y-1.5" aria-label="Main Navigation">
-          {primaryNavItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = currentView === item.id;
-            return (
-              <button
-                key={item.id}
-                id={`nav-${item.id}`}
-                title={collapsed ? item.label : undefined}
-                onClick={() => navigate({ view: item.id })}
-                className={cn(
-                  "w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl text-sm font-semibold transition-all text-left group cursor-pointer",
-                  collapsed && "justify-center px-2",
-                  isActive
-                    ? item.pastelActive
-                    : "text-slate-600 hover:text-indigo-950 hover:bg-white/80 border border-transparent"
-                )}
-              >
-                <Icon
-                  className={cn(
-                    "w-4 h-4 shrink-0 transition-colors",
-                    isActive ? item.iconTone : "text-slate-400 group-hover:text-indigo-500"
-                  )}
-                />
-                {!collapsed && (
-                  <div className="flex-1 truncate">
-                    <div className="leading-none">{item.label}</div>
-                    <div className="text-[10px] text-slate-400 font-normal truncate mt-0.5">
-                      {item.question}
-                    </div>
-                  </div>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Administrative Navigation — sits cleanly right below Growth with compact spacing */}
-        <div className="mt-4 pt-4 border-t border-indigo-100 space-y-1.5" aria-label="Administrative Navigation">
+      {/* Navigation */}
+      <nav className="flex-1 overflow-y-auto px-2.5 py-4" aria-label="Main Navigation">
+        <div className="space-y-1">
           {!collapsed && (
-            <div className="px-2.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-400">
-              Workspace Admin
+            <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+              Workspace
             </div>
           )}
-          {adminNavItems.map((item) => {
+          {PRIMARY_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = currentView === item.id;
             return (
               <button
                 key={item.id}
-                id={`nav-${item.id}`}
+                id={`nav-item-${item.id}`}
+                type="button"
                 title={collapsed ? item.label : undefined}
-                onClick={() => navigate({ view: item.id })}
-                className={cn(
-                  "w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-xs font-semibold transition-all text-left group cursor-pointer",
-                  collapsed && "justify-center px-2",
+                onClick={() => handleSelect(item.id)}
+                className={`w-full flex items-center ${
+                  collapsed ? "justify-center px-2" : "gap-2.5 px-3"
+                } py-2 rounded-xl text-sm transition-all cursor-pointer border ${
                   isActive
-                    ? item.pastelActive
-                    : "text-slate-600 hover:text-indigo-950 hover:bg-white/80 border border-transparent"
-                )}
+                    ? `${item.activeBg} ${item.activeText} ${item.activeBorder} font-semibold shadow-2xs`
+                    : "border-transparent text-stone-600 hover:bg-stone-50 hover:text-stone-900"
+                }`}
               >
-                <Icon
-                  className={cn(
-                    "w-4 h-4 shrink-0 transition-colors",
-                    isActive ? item.iconTone : "text-slate-400 group-hover:text-indigo-500"
-                  )}
-                />
+                <Icon className="w-4 h-4 shrink-0" />
                 {!collapsed && <span className="truncate">{item.label}</span>}
               </button>
             );
           })}
         </div>
-      </div>
+
+        {/* Admin Navigation (compact, right below Growth) */}
+        <div className="mt-5 pt-4 border-t border-stone-100 space-y-1">
+          {!collapsed && (
+            <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-stone-400">
+              Admin
+            </div>
+          )}
+          {ADMIN_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = currentView === item.id;
+            return (
+              <button
+                key={item.id}
+                id={`nav-item-${item.id}`}
+                type="button"
+                title={collapsed ? item.label : undefined}
+                onClick={() => handleSelect(item.id)}
+                className={`w-full flex items-center ${
+                  collapsed ? "justify-center px-2" : "gap-2.5 px-3"
+                } py-2 rounded-xl text-sm transition-all cursor-pointer border ${
+                  isActive
+                    ? `${item.activeBg} ${item.activeText} ${item.activeBorder} font-semibold shadow-2xs`
+                    : "border-transparent text-stone-600 hover:bg-stone-50 hover:text-stone-900"
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                {!collapsed && <span className="truncate">{item.label}</span>}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </aside>
   );
 }

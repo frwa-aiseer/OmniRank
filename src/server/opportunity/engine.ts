@@ -103,8 +103,123 @@ export class OpportunityEngine {
       }
     }
 
-    // 3. Content Refresh
+    // 3. Brand Brain Products & Profile Signals (derive fresh ideas from Brand Brain)
+    const { data: products } = await this.client.from("brand_products").select("*").eq("brand_id", brandId);
+    if (products && products.length > 0) {
+      for (const prod of products) {
+        const prodName = String(prod.name || "").trim();
+        if (!prodName) continue;
+        const alreadyCovered = articles?.some((a) => String(a.title || "").toLowerCase().includes(prodName.toLowerCase()));
+        if (!alreadyCovered) {
+          const impact = 78;
+          const confidence = 84;
+          const effort = 45;
+          const brandRelevance = 98;
+          const gapStrength = 86;
+          const priority = this.calculateOpportunityScore(impact, confidence, effort, brandRelevance, gapStrength);
+          opportunities.push({
+            organizationId,
+            brandId,
+            fingerprint: `brand_product_guide:${prod.id}`,
+            type: "new_content",
+            status: "new",
+            title: `Complete Guide & Use Cases for ${prodName}`,
+            summary: `Based on your Brand Brain offering "${prodName}", you have no dedicated pillar guide covering its real-world value and buyer questions.`,
+            rationale: "Connecting Brand Brain offerings directly to search-focused guides builds product-led organic traffic.",
+            priorityScore: priority,
+            confidenceScore: confidence,
+            effortScore: effort,
+            impactScore: impact,
+            sourceSignals: {
+              origin: "brand_brain_signal",
+              productId: prod.id,
+              productName: prodName,
+            },
+            targetKeyword: `${prodName.toLowerCase()} guide`,
+          });
+        }
+      }
+    }
+
+    const { data: brandProfiles } = await this.client.from("brand_profiles").select("*").eq("brand_id", brandId);
+    const brandProfile = Array.isArray(brandProfiles) ? brandProfiles[0] : null;
+    if (brandProfile && (brandProfile.target_market || brandProfile.value_proposition)) {
+      const market = String(brandProfile.target_market || brand?.name || "your industry").trim();
+      const pillarTitle = `${market}: Practical Playbook & Common Mistakes to Avoid`;
+      const exists = articles?.some((a) => String(a.title || "").toLowerCase().includes(market.toLowerCase()));
+      if (!exists) {
+        const impact = 76;
+        const confidence = 80;
+        const effort = 50;
+        const brandRelevance = 95;
+        const gapStrength = 80;
+        const priority = this.calculateOpportunityScore(impact, confidence, effort, brandRelevance, gapStrength);
+        opportunities.push({
+          organizationId,
+          brandId,
+          fingerprint: `brand_profile_pillar:${brandId}:${market.toLowerCase().slice(0, 32)}`,
+          type: "content_gap",
+          status: "new",
+          title: pillarTitle,
+          summary: `Derived from your Brand Brain positioning for ${market}.`,
+          rationale: "Establishing a flagship authority playbook strengthens topical coverage for your core market.",
+          priorityScore: priority,
+          confidenceScore: confidence,
+          effortScore: effort,
+          impactScore: impact,
+          sourceSignals: {
+            origin: "brand_brain_signal",
+            targetMarket: market,
+          },
+          targetKeyword: `${market.toLowerCase()} playbook`,
+        });
+      }
+    }
+
+    // 4. Content Cluster Follow-Ups from In-Progress & Published Articles + Refresh Checks
     if (articles && articles.length > 0) {
+      const activeWorkArticles = articles.filter((a) =>
+        ["drafting", "in_review", "approved", "scheduled", "published"].includes(String(a.status || ""))
+      );
+      for (const art of activeWorkArticles.slice(0, 4)) {
+        const cleanTitle = String(art.title || "").trim();
+        if (!cleanTitle) continue;
+        const followUpTitle = `Follow-Up Checklist & Comparison: ${cleanTitle.slice(0, 64)}`;
+        const alreadyExists = articles.some((other) =>
+          String(other.title || "").toLowerCase().includes("checklist") &&
+          String(other.title || "").toLowerCase().includes(cleanTitle.slice(0, 20).toLowerCase())
+        );
+        if (!alreadyExists) {
+          const impact = 74;
+          const confidence = 86;
+          const effort = 35;
+          const brandRelevance = 96;
+          const gapStrength = 78;
+          const priority = this.calculateOpportunityScore(impact, confidence, effort, brandRelevance, gapStrength);
+          opportunities.push({
+            organizationId,
+            brandId,
+            fingerprint: `cluster_followup:art:${art.id}`,
+            type: "content_gap",
+            status: "new",
+            title: followUpTitle,
+            summary: `Expand on your ${art.status === "published" ? "published" : "in-progress"} piece "${cleanTitle}" with an actionable comparison & implementation checklist to build topical authority.`,
+            rationale: "Supporting your active/published content with companion cluster guides boosts internal linking and rankings.",
+            priorityScore: priority,
+            confidenceScore: confidence,
+            effortScore: effort,
+            impactScore: impact,
+            sourceSignals: {
+              origin: "content_cluster_signal",
+              sourceArticleId: art.id,
+              sourceArticleTitle: cleanTitle,
+              sourceArticleStatus: art.status,
+            },
+            relatedArticleId: art.id,
+          });
+        }
+      }
+
       for (const art of articles) {
         if (art.status === 'refresh_recommended' || art.status === 'published') {
           // If published > 6 months ago (mocking with a deterministic check)
