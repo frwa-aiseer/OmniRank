@@ -277,7 +277,7 @@ Instruction: ${req.instruction}
 Current block content:
 ${JSON.stringify(req.currentContent, null, 2)}
 
-Return JSON with shape: { "content": {...}, "attributes": {...} }`;
+Return ONLY valid JSON with shape: { "content": { "text": "your rewritten text here" }, "attributes": {} } (or for list blocks: { "content": { "items": ["item 1", "item 2"] }, "attributes": {} }). Do not wrap in markdown fences.`;
 
   const qualityTier = req.quality ?? "balanced";
   const routerReq: RouterRequest = {
@@ -294,12 +294,39 @@ Return JSON with shape: { "content": {...}, "attributes": {...} }`;
   const response = await router.route(routerReq);
   if (!response.success) throw new Error(`Block rewrite failed: ${response.error}`);
 
-  const updated = response.structured as
-    | { content?: Record<string, unknown>; attributes?: Record<string, unknown> }
-    | undefined;
+  // Flexibly extract rewritten content from structured JSON or plain text output
+  let parsedObj = response.structured as Record<string, unknown> | undefined;
+  if (!parsedObj && typeof response.text === "string" && response.text.trim()) {
+    const cleaned = response.text.trim().replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
+    try {
+      const candidate = JSON.parse(cleaned);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        parsedObj = candidate as Record<string, unknown>;
+      }
+    } catch {
+      parsedObj = { content: { text: cleaned } };
+    }
+  }
 
-  const newContent = updated?.content ?? req.currentContent;
-  const newAttributes = updated?.attributes ?? {};
+  let newContent: Record<string, unknown> = req.currentContent;
+  const rawContent = parsedObj?.content;
+  if (rawContent && typeof rawContent === "object" && !Array.isArray(rawContent)) {
+    newContent = { ...req.currentContent, ...(rawContent as Record<string, unknown>) };
+  } else if (typeof rawContent === "string" && rawContent.trim()) {
+    newContent = { ...req.currentContent, text: rawContent.trim() };
+  } else if (parsedObj && typeof parsedObj.text === "string" && parsedObj.text.trim()) {
+    newContent = { ...req.currentContent, text: parsedObj.text.trim() };
+  } else if (parsedObj && Array.isArray(parsedObj.items) && parsedObj.items.length > 0) {
+    newContent = { ...req.currentContent, items: parsedObj.items.map(String) };
+  } else if (typeof response.text === "string" && response.text.trim()) {
+    const plain = response.text.trim().replace(/^```[a-z]*\s*/i, "").replace(/```$/i, "").trim();
+    if (plain) newContent = { ...req.currentContent, text: plain };
+  }
+
+  const newAttributes =
+    parsedObj?.attributes && typeof parsedObj.attributes === "object" && !Array.isArray(parsedObj.attributes)
+      ? (parsedObj.attributes as Record<string, unknown>)
+      : {};
 
   // Reject unsafe HTML/JS in rewritten block content
   if (containsUnsafeHtml(JSON.stringify(newContent)) || containsUnsafeHtml(JSON.stringify(newAttributes))) {

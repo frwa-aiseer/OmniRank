@@ -53,6 +53,7 @@ import {
   Maximize2,
   Minimize2,
   PictureInPicture2,
+  Upload,
 } from "lucide-react";
 import { cn } from "../../lib/utils.ts";
 import { supabase } from "../../lib/supabase/client.ts";
@@ -571,7 +572,9 @@ export function ArticleEditorView({
   const [aiInstruction, setAiInstruction] = useState("");
   const [aiQuality, setAiQuality] = useState<"economy" | "balanced" | "quality">("balanced");
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiFeedback, setAiFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [briefIdInput, setBriefIdInput] = useState("");
+  const fileImportInputRef = useRef<HTMLInputElement | null>(null);
   const [approvedVersionId, setApprovedVersionId] = useState<string | null>(null);
 
   // Audits & internal links state
@@ -617,9 +620,70 @@ export function ArticleEditorView({
     []
   );
 
+  const handleUploadEditorFile = useCallback(
+    async (file: File): Promise<string> => {
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const token = sessionData?.session?.access_token;
+        const formData = new FormData();
+        formData.append("file", file);
+        const res = await fetch(`/api/articles/${brandId}/${articleId}/upload-media`, {
+          method: "POST",
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          body: formData,
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.url) return String(data.url);
+        }
+      } catch {
+        // Fallback to local data URL below
+      }
+      return await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Failed to read uploaded image"));
+        reader.readAsDataURL(file);
+      });
+    },
+    [brandId, articleId]
+  );
+
   const editor = useCreateBlockNote({
     initialContent: initialBnBlocks.length > 0 ? (initialBnBlocks as unknown as Block[]) : undefined,
+    uploadFile: handleUploadEditorFile,
   });
+
+  // Import a full article file (.md, .txt, .html) directly into the BlockNote editor
+  const handleImportArticleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const lowerName = file.name.toLowerCase();
+      let importedBlocks: unknown[] = [];
+
+      if (lowerName.endsWith(".html") || lowerName.endsWith(".htm")) {
+        importedBlocks = await editor.tryParseHTMLToBlocks(text);
+      } else {
+        importedBlocks = await editor.tryParseMarkdownToBlocks(text);
+      }
+
+      if (importedBlocks.length > 0) {
+        editor.replaceBlocks(editor.document, importedBlocks as unknown as Block[]);
+        const baseTitle = file.name.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim();
+        if (baseTitle && (!title || title === "Untitled Article")) {
+          setTitle(baseTitle);
+        }
+        setStatusMessage(`Imported "${file.name}" (${importedBlocks.length} blocks).`);
+        setTimeout(() => setStatusMessage(null), 3500);
+      }
+    } catch (err: unknown) {
+      setStatusMessage(`Import failed: ${(err as Error).message}`);
+    } finally {
+      if (fileImportInputRef.current) fileImportInputRef.current.value = "";
+    }
+  };
 
   // Subscribe to BlockNote document changes to trigger debounced autosave
   useEffect(() => {
@@ -837,28 +901,48 @@ export function ArticleEditorView({
   };
 
   const handleRewriteBlock = async () => {
-    if (!selectedBlockId || !aiInstruction) return;
+    if (!selectedBlockId || !aiInstruction.trim()) return;
     setAiLoading(true);
+    setAiFeedback(null);
     setStatusMessage("Rewriting block with AI...");
     try {
+      // Build current block snapshot so even newly added/unsaved blocks can be rewritten
+      const currentBnBlock = editor.document.find((b) => b.id === selectedBlockId);
+      const currentOmniBlock = currentBnBlock
+        ? bnBlockToOmniBlock(currentBnBlock, userId, blockTypeRegistryRef.current, blockMapRef.current)
+        : undefined;
+
       const token = await getAuthToken();
       const res = await fetch(`/api/articles/${brandId}/${articleId}/blocks/${selectedBlockId}/rewrite`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ instruction: aiInstruction, organizationId, quality: aiQuality }),
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token || "demo-token"}` },
+        body: JSON.stringify({
+          instruction: aiInstruction.trim(),
+          organizationId,
+          quality: aiQuality,
+          currentBlock: currentOmniBlock,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Rewrite failed");
-      const updatedBlock = data.rewrittenBlock;
+      const updatedBlock = data.rewrittenBlock as ArticleBlock | undefined;
       if (updatedBlock) {
         blockMapRef.current.set(updatedBlock.id, updatedBlock);
-        const bnPartial = omniBlockToBnPartial(updatedBlock);
-        editor.updateBlock(selectedBlockId, bnPartial as any);
+        const bnPartial = omniBlockToBnPartial(updatedBlock) as Record<string, unknown>;
+        const { id: _ignoreId, ...updatePayload } = bnPartial;
+        editor.updateBlock(selectedBlockId, updatePayload as any);
+        setDocVersion((v) => v + 1);
+        setTimeout(() => scrollToBlock(selectedBlockId), 60);
       }
-      setStatusMessage("Block rewritten successfully");
+      setStatusMessage("Block rewritten ✓");
+      setAiFeedback({
+        type: "success",
+        text: `Block rewritten successfully${data.modelUsed ? ` (${data.modelUsed})` : ""}.`,
+      });
       setAiInstruction("");
+      setTimeout(() => setStatusMessage(null), 3500);
     } catch (err: any) {
-      alert(err.message);
+      setAiFeedback({ type: "error", text: err.message || "Rewrite failed" });
       setStatusMessage(null);
     } finally {
       setAiLoading(false);
@@ -1473,6 +1557,22 @@ export function ArticleEditorView({
                 </button>
               </div>
             )}
+            <input
+              ref={fileImportInputRef}
+              type="file"
+              accept=".md,.txt,.html,.htm"
+              onChange={handleImportArticleFile}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileImportInputRef.current?.click()}
+              title="Upload a full article (.md, .txt, .html) directly into the editor"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-stone-100 text-stone-700 hover:bg-stone-200 rounded-lg transition cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Import File</span>
+            </button>
             <button
               type="button"
               onClick={handleSaveVersion}
@@ -1584,12 +1684,25 @@ export function ArticleEditorView({
                       className="w-full text-xs border border-neutral-200 rounded px-2 py-1 outline-none focus:border-indigo-400 resize-none mb-2"
                     />
                     <button
+                      type="button"
                       onClick={handleRewriteBlock}
-                      disabled={aiLoading || !selectedBlockId || !aiInstruction}
-                      className="w-full text-xs bg-indigo-600 text-white rounded px-2 py-1.5 hover:bg-indigo-700 disabled:opacity-50 cursor-pointer font-medium"
+                      disabled={aiLoading || !selectedBlockId || !aiInstruction.trim()}
+                      className="w-full text-xs bg-indigo-600 text-white rounded-lg px-2 py-1.5 hover:bg-indigo-700 disabled:opacity-50 cursor-pointer font-medium"
                     >
                       {aiLoading ? "Rewriting Block..." : "Rewrite Block"}
                     </button>
+                    {aiFeedback && (
+                      <div
+                        className={cn(
+                          "mt-2 p-2 rounded-lg text-[11px] border",
+                          aiFeedback.type === "success"
+                            ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                            : "bg-rose-50 text-rose-700 border-rose-200"
+                        )}
+                      >
+                        {aiFeedback.text}
+                      </div>
+                    )}
                   </div>
 
                   <div className="border-t border-neutral-100 pt-3">

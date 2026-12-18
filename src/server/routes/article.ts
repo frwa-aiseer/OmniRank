@@ -6,6 +6,7 @@
  */
 
 import { Router, Request, Response } from "express";
+import multer from "multer";
 import { authenticateRequest } from "../auth/middleware.ts";
 import { tenancyRepo } from "../auth/tenancy.ts";
 import { getArticleRepository } from "../article/repository.ts";
@@ -33,6 +34,11 @@ import {
 
 const router = Router();
 router.use(authenticateRequest);
+
+const mediaUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB image upload limit
+});
 
 // ---- Auth helper (same pattern as brand-brain.ts) ----
 async function resolveAuth(req: Request, brandId: string) {
@@ -736,10 +742,11 @@ router.post("/:brandId/:articleId/blocks/:blockId/rewrite", async (req: Request,
   const auth = await resolveAuth(req, brandId);
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
-  const { instruction, organizationId, quality } = req.body as {
+  const { instruction, organizationId, quality, currentBlock } = req.body as {
     instruction: string;
     organizationId?: string;
     quality?: "economy" | "balanced" | "quality";
+    currentBlock?: ArticleBlock;
   };
 
   if (!instruction) return void res.status(400).json({ error: "instruction is required" });
@@ -778,12 +785,12 @@ router.post("/:brandId/:articleId/blocks/:blockId/rewrite", async (req: Request,
     }
 
     const workingDoc = await getRepo(req).getWorkingDocument(articleId, brandId);
-    if (!workingDoc) return void res.status(404).json({ error: "Working document not found" });
+    if (!workingDoc && !currentBlock) return void res.status(404).json({ error: "Working document not found" });
 
-    const targetBlock = workingDoc.content.document.blocks.find((b) => b.id === blockId);
+    const targetBlock = workingDoc?.content?.document?.blocks?.find((b) => b.id === blockId) ?? currentBlock;
     if (!targetBlock) return void res.status(404).json({ error: "Block not found in document" });
 
-    const orgId = actualOrgId || workingDoc.organizationId;
+    const orgId = actualOrgId || workingDoc?.organizationId || organizationId || brandId;
     const userClient = createScopedUserSupabaseClient(req.token);
     const routerInstance = getOmniRouter(getAdminSupabaseClient());
 
@@ -816,17 +823,20 @@ router.post("/:brandId/:articleId/blocks/:blockId/rewrite", async (req: Request,
       },
     };
 
-    const updatedDoc = await getRepo(req).replaceBlock(
-      articleId,
-      brandId,
-      orgId,
-      blockId,
-      updatedBlock,
-      auth.userId!,
-      "block_rewrite",
-      rewriteResult.modelUsed,
-      instruction
-    );
+    let updatedDoc = workingDoc ?? null;
+    if (workingDoc?.content?.document?.blocks?.some((b) => b.id === blockId)) {
+      updatedDoc = await getRepo(req).replaceBlock(
+        articleId,
+        brandId,
+        orgId,
+        blockId,
+        updatedBlock,
+        auth.userId!,
+        "block_rewrite",
+        rewriteResult.modelUsed,
+        instruction
+      );
+    }
 
     res.json({
       workingDocument: updatedDoc,
@@ -1651,6 +1661,53 @@ router.post("/:brandId/:articleId/reviews/:reviewId/comments", async (req: Reque
     res.json({ comment: data });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// Upload image/media file directly from Editor (unlocks BlockNote Upload tab & drag-and-drop)
+router.post("/:brandId/:articleId/upload-media", mediaUpload.single("file"), async (req: Request, res: Response) => {
+  const { brandId, articleId } = req.params;
+  const auth = await resolveAuth(req, brandId);
+  if (auth.error) return void res.status(auth.status).json({ error: auth.error });
+
+  if (!req.file) {
+    return void res.status(400).json({ error: "No file uploaded" });
+  }
+
+  const allowedMime = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"];
+  if (!allowedMime.includes(req.file.mimetype)) {
+    return void res.status(400).json({ error: `Unsupported image type '${req.file.mimetype}'. Use PNG, JPG, WebP, GIF, or SVG.` });
+  }
+
+  try {
+    const actualOrgId =
+      (await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token, req.securityContext?.isServiceRole)) || brandId;
+    const safeName = req.file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "image.png";
+    const storagePath = `orgs/${actualOrgId}/brands/${brandId}/articles/${articleId}/${Date.now()}-${safeName}`;
+
+    try {
+      const adminClient = getAdminSupabaseClient();
+      const { error: uploadError } = await adminClient.storage
+        .from("brand-assets")
+        .upload(storagePath, req.file.buffer, {
+          contentType: req.file.mimetype,
+          upsert: true,
+        });
+      if (!uploadError) {
+        const { data: pubData } = adminClient.storage.from("brand-assets").getPublicUrl(storagePath);
+        if (pubData?.publicUrl) {
+          return void res.json({ url: pubData.publicUrl, storagePath });
+        }
+      }
+    } catch {
+      // Fallback to data URL below if storage bucket is unavailable
+    }
+
+    const base64 = req.file.buffer.toString("base64");
+    const dataUrl = `data:${req.file.mimetype};base64,${base64}`;
+    return void res.json({ url: dataUrl, storagePath: null });
+  } catch (err: unknown) {
+    return void res.status(500).json({ error: (err as Error).message || "Media upload failed" });
   }
 });
 
