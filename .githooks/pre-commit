@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "[pre-commit] Running automatic schema typo & OpenAPI drift auto-fixer..."
+bun scripts/autofix-schema-typos.ts --restage
+
+echo "[pre-commit] Verifying TypeScript types (bun run lint)..."
+bun run lint

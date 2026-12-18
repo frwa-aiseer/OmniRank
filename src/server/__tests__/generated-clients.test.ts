@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it, expect } from "vitest";
 import { buildOpenApiDocument } from "../../../scripts/generate-openapi.ts";
+import {
+  autofixTableNamesInSource,
+  findClosestTableName,
+  loadRealTableNames,
+} from "../../../scripts/autofix-schema-typos.ts";
 import { createOmniRankApiClient } from "../../lib/api-client.ts";
 import {
   createTypedUserSupabaseClient,
@@ -155,6 +160,39 @@ describe("Auto-Generated Typed DB & API Clients", () => {
       expect(seenRequests).toHaveLength(3);
       expect(seenRequests.every((r) => r.auth === "Bearer jwt-token-xyz")).toBe(true);
       expect(seenRequests[1].body).toEqual({ planCode: "starter_monthly" });
+    });
+  });
+
+  describe("Pre-Commit Automatic Schema Typo Auto-Fixer", () => {
+    it("automatically resolves common wrong/misspelled table names against real PostgreSQL tables", () => {
+      const realTables = loadRealTableNames();
+      expect(realTables.length).toBeGreaterThanOrEqual(70);
+
+      expect(findClosestTableName("article_outlines", realTables)).toBe("content_outlines");
+      expect(findClosestTableName("billing_subscriptions", realTables)).toBe("org_subscriptions");
+      expect(findClosestTableName("content_opportunities", realTables)).toBe("opportunities");
+      expect(findClosestTableName("artcles", realTables)).toBe("articles");
+      // Already valid table returns null (no change)
+      expect(findClosestTableName("content_outlines", realTables)).toBeNull();
+      // Completely unrelated string returns null (never guesses dangerously)
+      expect(findClosestTableName("totally_random_xyz_table", realTables)).toBeNull();
+    });
+
+    it("rewrites misspelled .from() calls in source code while preserving valid tables", () => {
+      const realTables = loadRealTableNames();
+      const input = `
+        const a = await db.from("article_outlines").select("*");
+        const b = await db.from('billing_subscriptions').select("id");
+        const c = await db.from("articles").select("id");
+      `;
+      const result = autofixTableNamesInSource(input, realTables);
+      expect(result.fixes).toEqual([
+        { from: "article_outlines", to: "content_outlines" },
+        { from: "billing_subscriptions", to: "org_subscriptions" },
+      ]);
+      expect(result.updated).toContain('.from("content_outlines")');
+      expect(result.updated).toContain(".from('org_subscriptions')");
+      expect(result.updated).toContain('.from("articles")');
     });
   });
 });

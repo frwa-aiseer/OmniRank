@@ -14,7 +14,9 @@
     "gen:db-types": "bun scripts/generate-db-types.ts",
     "gen:openapi": "bun scripts/generate-openapi.ts",
     "gen:api-client": "bun run gen:openapi && bunx openapi-typescript openapi/omnirank.openapi.json -o src/types/generated/api.types.ts",
-    "gen:all": "bun run gen:db-types && bun run gen:api-client"
+    "gen:all": "bun run gen:db-types && bun run gen:api-client",
+    "autofix:schema": "bun scripts/autofix-schema-typos.ts",
+    "prepare": "git config core.hooksPath .githooks || true"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1135.0",
