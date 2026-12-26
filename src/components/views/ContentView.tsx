@@ -1,3 +1,4 @@
+import { SocialDraftReviewCard, type SocialOutputRow, type SocialAccount, type ManualReady } from "./SocialDraftReviewCard.tsx";
 /**
  * OR-W01 V3.0 — Unified Content Studio
  *
@@ -98,16 +99,6 @@ interface OutlineSectionRow {
   estimatedWords: number;
 }
 
-interface SocialOutputRow {
-  id?: string;
-  platform: string;
-  title: string;
-  body: string;
-  hashtags?: string[];
-  status?: string;
-  publication_mode?: string;
-}
-
 export function ContentView({ isBackgroundView = false }: { isBackgroundView?: boolean } = {}) {
   const { currentBrand, currentUser, isLiveSupabase, navState, navigate } = useApp();
 
@@ -188,7 +179,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
   const [selectedPubArticleId, setSelectedPubArticleId] = useState<string>("");
   const [scheduleDateTime, setScheduleDateTime] = useState<string>("");
   const [socialOutputs, setSocialOutputs] = useState<SocialOutputRow[]>([]);
-  const [socialAccounts, setSocialAccounts] = useState<Array<{ id: string; platform: string; accountHandle: string; profileUrl: string; webhookUrl: string; postingMode: string; status: string }>>([]);
+  const [socialAccounts, setSocialAccounts] = useState<SocialAccount[]>([]);
   const [newSocialPlatform, setNewSocialPlatform] = useState<"linkedin" | "x" | "facebook" | "instagram">("linkedin");
   const [newSocialHandle, setNewSocialHandle] = useState("");
   const [newSocialProfileUrl, setNewSocialProfileUrl] = useState("");
@@ -197,7 +188,6 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
   const [publishingSocialId, setPublishingSocialId] = useState<string | null>(null);
   const [generatingSocial, setGeneratingSocial] = useState(false);
   const [publishFeedback, setPublishFeedback] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const brandId = currentBrand?.id && currentBrand.id !== "00000000-0000-0000-0000-000000000000" ? currentBrand.id : "";
   const orgId = currentBrand?.organizationId ?? "11111111-1111-4000-8000-111111111111";
@@ -271,9 +261,11 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
     }
   }, [activeTab, catalogModels.length, isLiveSupabase, selectedModelId, brandId]);
 
-  // Load social outputs & connected social accounts when Publish tab is opened
+  // Never show a stale loaded response for another selected operational brand.
   useEffect(() => {
     if (activeTab !== "publish" || !brandId) return;
+    let cancelled=false;
+    setSocialOutputs([]);setSocialAccounts([]);
     (async () => {
       try {
         const headers = await getAuthHeaders(isLiveSupabase);
@@ -283,17 +275,20 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
         ]);
         if (outRes.ok) {
           const data = await outRes.json();
-          setSocialOutputs(data.outputs ?? []);
+          if(!cancelled)setSocialOutputs((data.outputs??[]).filter((o:SocialOutputRow)=>o.brand_id===brandId));
         }
         if (accRes.ok) {
           const accData = await accRes.json();
-          setSocialAccounts(accData.accounts ?? []);
+          if(!cancelled)setSocialAccounts((accData.accounts??[]).filter((a:SocialAccount)=>a.brandId===brandId));
         }
       } catch {
         // non-fatal
       }
     })();
+    return ()=>{cancelled=true;};
   }, [activeTab, brandId, isLiveSupabase]);
+  const visibleSocialOutputs=socialOutputs.filter(o=>o.brand_id===brandId);
+  const visibleSocialAccounts=socialAccounts.filter(a=>a.brandId===brandId);
 
   const apiGetWorkingDocument = useCallback(
     async (artId: string, bId: string): Promise<ArticleEnvelope | null> => {
@@ -649,29 +644,25 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
     }
   };
 
-  const handlePublishSocialPost = async (out: SocialOutputRow) => {
-    if (!brandId || !out.id) return;
+  const handleSocialReview = async (out: SocialOutputRow, action:"edit"|"approve"|"prepare-manual", payload:Record<string,unknown>) => {
+    if (!brandId || !out.id || !out.review_revision) return null;
+    const requestBrand=brandId;
     setPublishingSocialId(out.id);
     setPublishFeedback(null);
     try {
-      const res = await fetch(`/api/workflow/social/${brandId}/${out.id}/publish`, {
-        method: "POST",
-        headers: await getAuthHeaders(isLiveSupabase),
-        body: JSON.stringify({}),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Social publish failed");
-      if (data.published && data.output) {
-        setSocialOutputs((prev) => prev.map((p) => (p.id === out.id ? data.output : p)));
-        setPublishFeedback(`Published to ${out.platform.toUpperCase()} (${data.accountHandle}) automatically!`);
-      } else {
-        setPublishFeedback(data.message || `Ready to post on ${out.platform.toUpperCase()}.`);
+      const url=`/api/workflow/social/${requestBrand}/${out.id}${action==="edit"?"":"/"+action}`;
+      const res=await fetch(url,{method:action==="edit"?"PATCH":"POST",headers:await getAuthHeaders(isLiveSupabase),
+        body:JSON.stringify({...payload,expectedRevision:out.review_revision})});
+      const data=await res.json();
+      if(!res.ok)throw new Error(data.error||"Social review failed");
+      if(data.output){
+        setSocialOutputs(prev=>prev.map(p=>p.id===out.id?data.output:p));
+        setPublishFeedback(action==="approve"?"Exact draft revision approved. Nothing was posted.":"Draft edit saved. Review required.");
       }
-    } catch (err: unknown) {
-      setPublishFeedback((err as Error).message);
-    } finally {
-      setPublishingSocialId(null);
-    }
+      if(data.mode==="manual_ready"&&data.published===false)return data as ManualReady;
+      return null;
+    }catch(err:unknown){setPublishFeedback((err as Error).message);return null;}
+    finally{setPublishingSocialId(null);}
   };
 
   // ---- Wizard Step 1: Keyword Intelligence ----
@@ -1032,7 +1023,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to generate social drafts");
-      setSocialOutputs((prev) => [...(data.outputs ?? []), ...prev]);
+      setSocialOutputs((prev) => [...(data.outputs ?? []).filter((o:SocialOutputRow)=>o.brand_id===brandId), ...prev]);
       setPublishFeedback("Generated LinkedIn, X, Facebook, and Instagram drafts (manual publish mode).");
     } catch (err: unknown) {
       setPublishFeedback((err as Error).message);
@@ -2181,11 +2172,11 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                 <div>
                   <div className="font-semibold text-neutral-900">Connected Social Media Accounts</div>
                   <p className="text-[11px] text-neutral-500">
-                    Connect LinkedIn, X (Twitter), Facebook, or Instagram pages. Add an optional Make/Zapier/n8n webhook URL for 1-click automated posting.
+                    Link your LinkedIn, X, Facebook or Instagram account for manual review. Automatic publishing is not commissioned; webhook configuration does not verify delivery.
                   </p>
                 </div>
                 <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
-                  {socialAccounts.length} Connected
+                  {visibleSocialAccounts.length} Connected
                 </span>
               </div>
 
@@ -2219,7 +2210,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                     type="url"
                     value={newSocialWebhookUrl}
                     onChange={(e) => setNewSocialWebhookUrl(e.target.value)}
-                    placeholder="Auto-post webhook URL (optional)"
+                    placeholder="Unverified webhook (optional)"
                     className="flex-1 min-w-0 px-3 py-2 border border-neutral-300 rounded-lg"
                   />
                   <button
@@ -2232,9 +2223,9 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                 </div>
               </form>
 
-              {socialAccounts.length > 0 && (
+              {visibleSocialAccounts.length > 0 && (
                 <div className="flex flex-wrap gap-2">
-                  {socialAccounts.map((acc) => (
+                  {visibleSocialAccounts.map((acc) => (
                     <div
                       key={acc.id}
                       className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-neutral-50 border border-neutral-200"
@@ -2242,7 +2233,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                       <span className="font-bold uppercase text-indigo-700">{acc.platform}</span>
                       <span className="font-medium text-neutral-800">{acc.accountHandle}</span>
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        {acc.postingMode === "webhook_auto" ? "Auto-Post Ready" : "Profile Linked"}
+                        {acc.postingMode === "webhook_unverified" ? "Webhook unverified" : "Profile Linked"}
                       </span>
                       <button
                         type="button"
@@ -2261,62 +2252,20 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
             {/* Social Content Outputs */}
             <div className="space-y-3">
               <div className="text-xs font-semibold text-neutral-800">
-                Social Content Outputs (Publish to Connected Accounts or Copy)
+                Social Content Outputs · Account-bound review
               </div>
-              {socialOutputs.length === 0 ? (
+              {visibleSocialOutputs.length === 0 ? (
                 <div className="p-6 rounded-xl bg-white border border-neutral-200 text-xs text-neutral-500 text-center">
                   No social adaptations generated yet. Select an article above and click Social, or generate a Social Post / Blog + Social Package in Create.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {socialOutputs.map((out, idx) => {
-                    const key = out.id || `${out.platform}-${idx}`;
-                    const hasConnected = socialAccounts.some((a) => a.platform.toLowerCase() === out.platform.toLowerCase());
-                    return (
-                      <div key={key} className="p-4 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-2 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold uppercase text-indigo-700">{out.platform}</span>
-                          <span className="px-2 py-0.5 rounded bg-neutral-100 text-neutral-600 text-[10px]">
-                            {out.status === "published" ? "Published" : out.publication_mode === "platform_confirmed" ? "Platform Confirmed" : "Draft"}
-                          </span>
-                        </div>
-                        <p className="whitespace-pre-wrap text-neutral-700 bg-neutral-50 p-3 rounded-lg border border-neutral-100">
-                          {out.body}
-                        </p>
-                        <div className="flex items-center justify-between gap-2 pt-1">
-                          <span className="text-[11px] text-neutral-400 truncate">{(out.hashtags ?? []).join(" ")}</span>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {out.id && (
-                              <button
-                                type="button"
-                                disabled={publishingSocialId === out.id}
-                                onClick={() => handlePublishSocialPost(out)}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                                  hasConnected
-                                    ? "bg-indigo-600 text-white hover:bg-indigo-700"
-                                    : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
-                                }`}
-                              >
-                                <Send className="w-3 h-3" />
-                                <span>{publishingSocialId === out.id ? "Posting…" : `Post to ${out.platform.toUpperCase()}`}</span>
-                              </button>
-                            )}
-                            <button
-                              onClick={() => {
-                                navigator.clipboard?.writeText(`${out.body}\n${(out.hashtags ?? []).join(" ")}`);
-                                setCopiedKey(key);
-                                setTimeout(() => setCopiedKey(null), 1500);
-                              }}
-                              className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-medium cursor-pointer"
-                            >
-                              {copiedKey === key ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                              <span>{copiedKey === key ? "Copied" : "Copy"}</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {visibleSocialOutputs.map((out,idx)=><SocialDraftReviewCard key={out.id||out.platform+"-"+idx}
+                    draft={out} accounts={visibleSocialAccounts} busy={publishingSocialId===out.id}
+                    onSave={async body=>{await handleSocialReview(out,"edit",{body});}}
+                    onApprove={async account=>{await handleSocialReview(out,"approve",{accountId:account.id,platform:account.platform,accountHandle:account.accountHandle,profileUrl:account.profileUrl});}}
+                    onPrepare={account=>handleSocialReview(out,"prepare-manual",{accountId:account.id})}
+                  />)}
                 </div>
               )}
             </div>

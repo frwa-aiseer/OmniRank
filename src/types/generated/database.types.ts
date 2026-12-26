@@ -3259,6 +3259,13 @@ export interface Database {
           external_url: string | null;
           published_at: string | null;
           published_by: string | null;
+          review_revision: number;
+          approved_revision: number | null;
+          approved_account_id: string | null;
+          approved_account_handle: string | null;
+          approved_account_profile_url: string | null;
+          approved_by: string | null;
+          approved_at: string | null;
           created_by: string | null;
           created_at: string;
           updated_at: string;
@@ -3277,6 +3284,13 @@ export interface Database {
           external_url?: string | null;
           published_at?: string | null;
           published_by?: string | null;
+          review_revision?: number;
+          approved_revision?: number | null;
+          approved_account_id?: string | null;
+          approved_account_handle?: string | null;
+          approved_account_profile_url?: string | null;
+          approved_by?: string | null;
+          approved_at?: string | null;
           created_by?: string | null;
           created_at?: string;
           updated_at?: string;
@@ -3295,6 +3309,13 @@ export interface Database {
           external_url?: string | null;
           published_at?: string | null;
           published_by?: string | null;
+          review_revision?: number;
+          approved_revision?: number | null;
+          approved_account_id?: string | null;
+          approved_account_handle?: string | null;
+          approved_account_profile_url?: string | null;
+          approved_by?: string | null;
+          approved_at?: string | null;
           created_by?: string | null;
           created_at?: string;
           updated_at?: string;
@@ -3600,6 +3621,11 @@ export interface Database {
       [_ in never]: never;
     };
     Functions: {
+      prepare_social_manual: { Args: { p_brand_id: string; p_output_id: string; p_account_id: string; p_expected_revision: number }; Returns: Json };
+      approve_social_draft: {
+        Args: { p_brand_id: string; p_output_id: string; p_account_id: string; p_expected_revision: number; p_expected_platform: string; p_expected_handle: string; p_expected_profile_url: string };
+        Returns: Json;
+      };
       approve_article_version: {
         Args: {
           p_article_id?: string | null;

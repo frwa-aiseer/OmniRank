@@ -62,6 +62,7 @@ import { getOmniRouter } from "../omnirouter/router.ts";
 import { isOpenRouterConfigured } from "../omnirouter/openrouter-adapter.ts";
 import { getArticleRepository } from "../article/repository.ts";
 import { validateWordPressEndpointUrl } from "../publishing/endpoint-security.ts";
+import { readApprovedManualDraft, safeSocialProfileUrl, SocialReviewError, type SocialReviewRow } from "../publishing/social-review-safety.ts";
 import { r2Storage, validateTenantStorageKey } from "../storage/r2.ts";
 
 export const workflowV3Router = Router();
@@ -1917,17 +1918,19 @@ workflowV3Router.post("/social/:brandId/generate", async (req: Request, res: Res
     };
     if (!title?.trim()) return void res.status(400).json({ error: "title is required" });
 
+    const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
+    const brand = db ? await db.from("brands").select("name").eq("id", brandId).eq("organization_id", access.organizationId).single() : null;
+    if (db && (brand?.error || !brand?.data?.name)) return void res.status(404).json({ error: "Brand context unavailable" });
     const drafts = buildSocialAdaptations({
       title: title.trim(),
       summary,
       keyTakeaways,
-      brandName: "OmniRank",
+      brandName: brand?.data?.name ?? "Demo brand",
       targetUrl,
       platforms,
     });
-    if (access.isDemo) return void res.status(201).json({ outputs: drafts });
+    if (!db) return void res.status(201).json({ outputs: drafts.map(d=>({...d,brand_id:brandId})), mode:"demo_drafts" });
 
-    const db = createScopedUserSupabaseClient(access.token);
     const { data, error } = await db
       .from("social_content_outputs")
       .insert(
@@ -1955,39 +1958,59 @@ workflowV3Router.post("/social/:brandId/generate", async (req: Request, res: Res
 workflowV3Router.patch("/social/:brandId/:outputId", async (req: Request, res: Response) => {
   try {
     const { brandId, outputId } = req.params;
-    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer", "reviewer"]);
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist","writer","reviewer"]);
     if (!access.allowed) return void res.status(access.status).json({ error: access.error });
-    const { body, status, externalUrl } = req.body as {
-      body?: string;
-      status?: "draft" | "approved" | "manually_published" | "archived";
-      externalUrl?: string;
-    };
-    if (access.isDemo) return void res.json({ updated: true });
-
+    const { body, expectedRevision } = req.body ?? {};
+    if (Object.keys(req.body ?? {}).some(k=>!["body","expectedRevision"].includes(k)) ||
+        typeof body !== "string" || !body.trim() || body.length>24000 || !Number.isInteger(expectedRevision) || expectedRevision<1)
+      return void res.status(400).json({ error:"Only draft-body edits with an exact expectedRevision are supported; approval uses the review action." });
+    if (access.isDemo) return void res.status(409).json({error:"Demo drafts are not persisted."});
     const db = createScopedUserSupabaseClient(access.token);
-    const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
-    if (typeof body === "string") updates.body = body;
-    if (typeof externalUrl === "string") updates.external_url = externalUrl;
-    if (status) {
-      updates.status = status;
-      if (status === "manually_published") {
-        updates.publication_mode = "manual";
-        updates.published_at = new Date().toISOString();
-        updates.published_by = access.userId;
-      }
-    }
-    const { data, error } = await db
-      .from("social_content_outputs")
-      .update(updates)
-      .eq("id", outputId)
-      .eq("brand_id", brandId)
-      .select()
-      .single();
-    if (error) return void res.status(400).json({ error: error.message });
-    res.json({ output: data });
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
+    const {data,error}=await db.from("social_content_outputs").update({body})
+      .eq("id",outputId).eq("brand_id",brandId).eq("organization_id",access.organizationId)
+      .eq("review_revision",expectedRevision).in("status",["draft","approved"]).select().maybeSingle();
+    if(error||!data)return void res.status(409).json({error:"Draft changed or could not be saved; refresh before editing."});
+    res.json({output:data});
+  } catch(err:unknown){res.status(500).json({error:(err as Error).message});}
+});
+
+workflowV3Router.post("/social/:brandId/:outputId/approve", async (req:Request,res:Response)=>{
+  try {
+    const {brandId,outputId}=req.params;
+    const access=await resolveBrandRouteAuth(req,brandId,["strategist","reviewer"]);
+    if(!access.allowed)return void res.status(access.status).json({error:access.error});
+    const {accountId,expectedRevision,platform,accountHandle,profileUrl}=req.body??{};
+    if(typeof accountId!=="string"||!accountId||!Number.isInteger(expectedRevision)||expectedRevision<1||
+        !ALLOWED_SOCIAL_PLATFORMS.has(platform)||typeof accountHandle!=="string"||!accountHandle.trim()||typeof profileUrl!=="string")
+      return void res.status(400).json({error:"Choose one exact account, platform and draft revision."});
+    if(access.isDemo)return void res.status(409).json({error:"Demo approvals are not persisted."});
+    const db=createScopedUserSupabaseClient(access.token);
+    const {data,error}=await db.rpc("approve_social_draft",{
+      p_brand_id:brandId,p_output_id:outputId,p_account_id:accountId,p_expected_revision:expectedRevision,
+      p_expected_platform:platform,p_expected_handle:accountHandle,p_expected_profile_url:profileUrl,
+    });
+    if(error||!data)return void res.status(error?.message.includes("Forbidden")?403:409).json({error:error?.message??"Approval could not be saved"});
+    res.json({output:data,published:false});
+  }catch(err:unknown){res.status(500).json({error:(err as Error).message});}
+});
+
+// Exact approval is read at preparation time. This endpoint has no external side effects.
+workflowV3Router.post("/social/:brandId/:outputId/prepare-manual",async(req:Request,res:Response)=>{
+  try {
+    const {brandId,outputId}=req.params;
+    const access=await resolveBrandRouteAuth(req,brandId,["strategist","reviewer"]);
+    if(!access.allowed)return void res.status(access.status).json({error:access.error});
+    if(access.isDemo)return void res.status(409).json({error:"Demo drafts cannot be approved or published."});
+    const {accountId,expectedRevision}=req.body??{};
+    if(typeof accountId!=="string"||!accountId||!Number.isInteger(expectedRevision)||expectedRevision<1)
+      return void res.status(400).json({error:"Exact approved account and revision are required."});
+    const db=createScopedUserSupabaseClient(access.token);
+    const {data,error}=await db.rpc("prepare_social_manual",{
+      p_brand_id:brandId,p_output_id:outputId,p_account_id:accountId,p_expected_revision:expectedRevision,
+    });
+    if(error||!data?.post||!data?.account)return void res.status(error?.message.includes("Forbidden")?403:409).json({error:error?.message??"Approved draft or account not found."});
+    res.json(readApprovedManualDraft(data.post as SocialReviewRow,data.account,expectedRevision));
+  }catch(err:unknown){res.status(err instanceof SocialReviewError?err.status:500).json({error:(err as Error).message});}
 });
 
 // ============================================================================
@@ -2008,20 +2031,21 @@ workflowV3Router.get("/social-accounts/:brandId", async (req: Request, res: Resp
       .from("integrations")
       .select("id, brand_id, name, status, config, created_at, updated_at")
       .eq("brand_id", brandId)
+      .eq("organization_id",access.organizationId)
       .eq("type", "custom_webhook")
       .order("created_at", { ascending: false });
     if (error) return void res.status(500).json({ error: error.message });
 
     const accounts = (data ?? [])
-      .filter((row: any) => row.config && typeof row.config === "object" && row.config.category === "social_account")
+      .filter((row: any) => row.config && typeof row.config === "object" && row.config.category === "social_account" && ALLOWED_SOCIAL_PLATFORMS.has(row.config.platform))
       .map((row: any) => ({
         id: row.id,
         brandId: row.brand_id,
         platform: String(row.config.platform || "linkedin"),
         accountHandle: String(row.config.accountHandle || row.name || ""),
         profileUrl: String(row.config.profileUrl || ""),
-        webhookUrl: String(row.config.webhookUrl || ""),
-        postingMode: row.config.webhookUrl ? "webhook_auto" : "profile_linked",
+        hasWebhook: Boolean(row.config.webhookUrl),
+        postingMode: row.config.webhookUrl ? "webhook_unverified" : "profile_linked",
         status: row.status,
         createdAt: row.created_at,
       }));
@@ -2051,6 +2075,9 @@ workflowV3Router.post("/social-accounts/:brandId", async (req: Request, res: Res
       return void res.status(400).json({ error: "accountHandle is required (e.g. @pycodeai or PyCode AI Page)" });
     }
 
+    if(typeof profileUrl!=="string" || (profileUrl.trim() && !safeSocialProfileUrl(profileUrl.trim(),normPlatform)))
+      return void res.status(400).json({error:"Profile link must be HTTPS on the selected social platform."});
+    if(typeof webhookUrl!=="string")return void res.status(400).json({error:"Webhook URL must be text."});
     const cleanWebhook = webhookUrl.trim();
     if (cleanWebhook) {
       try {
@@ -2073,8 +2100,8 @@ workflowV3Router.post("/social-accounts/:brandId", async (req: Request, res: Res
         account: {
           id: crypto.randomUUID(),
           brandId,
-          ...configPayload,
-          postingMode: cleanWebhook ? "webhook_auto" : "profile_linked",
+          platform:normPlatform,accountHandle:accountHandle.trim(),profileUrl:profileUrl.trim(),hasWebhook:Boolean(cleanWebhook),
+          postingMode: cleanWebhook ? "webhook_unverified" : "profile_linked",
           status: "active",
         },
       });
@@ -2090,7 +2117,6 @@ workflowV3Router.post("/social-accounts/:brandId", async (req: Request, res: Res
         name: `${normPlatform.toUpperCase()} — ${accountHandle.trim()}`,
         status: "active",
         config: configPayload,
-        created_by: access.userId,
       })
       .select("id, brand_id, name, status, config, created_at")
       .single();
@@ -2103,8 +2129,8 @@ workflowV3Router.post("/social-accounts/:brandId", async (req: Request, res: Res
         platform: normPlatform,
         accountHandle: accountHandle.trim(),
         profileUrl: profileUrl.trim(),
-        webhookUrl: cleanWebhook,
-        postingMode: cleanWebhook ? "webhook_auto" : "profile_linked",
+        hasWebhook: Boolean(cleanWebhook),
+        postingMode: cleanWebhook ? "webhook_unverified" : "profile_linked",
         status: data.status,
         createdAt: data.created_at,
       },
@@ -2127,7 +2153,9 @@ workflowV3Router.delete("/social-accounts/:brandId/:accountId", async (req: Requ
       .delete()
       .eq("id", accountId)
       .eq("brand_id", brandId)
-      .eq("type", "custom_webhook");
+      .eq("organization_id",access.organizationId)
+      .eq("type", "custom_webhook")
+      .eq("config->>category","social_account");
     if (error) return void res.status(400).json({ error: error.message });
     res.json({ deleted: true });
   } catch (err: unknown) {
@@ -2137,126 +2165,12 @@ workflowV3Router.delete("/social-accounts/:brandId/:accountId", async (req: Requ
 
 workflowV3Router.post("/social/:brandId/:outputId/publish", async (req: Request, res: Response) => {
   try {
-    const { brandId, outputId } = req.params;
-    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "reviewer"]);
-    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
-
-    const { accountId } = (req.body || {}) as { accountId?: string };
-    if (access.isDemo) {
-      return void res.json({ published: true, mode: "demo", message: "Social post published in demo mode." });
-    }
-
-    const db = createScopedUserSupabaseClient(access.token);
-    const { data: post, error: postErr } = await db
-      .from("social_content_outputs")
-      .select("*")
-      .eq("id", outputId)
-      .eq("brand_id", brandId)
-      .single();
-    if (postErr || !post) return void res.status(404).json({ error: "Social post not found" });
-
-    // Find matching connected social account for this platform
-    let query = db
-      .from("integrations")
-      .select("id, name, status, config")
-      .eq("brand_id", brandId)
-      .eq("type", "custom_webhook")
-      .eq("status", "active");
-    if (accountId) query = query.eq("id", accountId);
-    const { data: integrations, error: intErr } = await query;
-    if (intErr) return void res.status(500).json({ error: intErr.message });
-
-    const account = (integrations ?? []).find(
-      (r: any) =>
-        r.config?.category === "social_account" &&
-        (accountId ? r.id === accountId : String(r.config?.platform).toLowerCase() === String(post.platform).toLowerCase())
-    );
-
-    if (!account) {
-      return void res.status(400).json({
-        error: `No connected ${String(post.platform).toUpperCase()} account found. Connect your ${String(post.platform).toUpperCase()} account in Integrations or Publish first.`,
-      });
-    }
-
-    const webhookUrl = String((account.config as any)?.webhookUrl || "").trim();
-    const profileUrl = String((account.config as any)?.profileUrl || "").trim();
-    const accountHandle = String((account.config as any)?.accountHandle || account.name);
-
-    if (webhookUrl) {
-      try {
-        await validateWordPressEndpointUrl(webhookUrl);
-      } catch (urlErr: unknown) {
-        return void res.status(400).json({ error: `Social webhook URL blocked: ${(urlErr as Error).message}` });
-      }
-      const dispatchRes = await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": "OmniRank-SocialPublisher/1.0" },
-        body: JSON.stringify({
-          event: "social.post.publish",
-          brandId,
-          outputId: post.id,
-          articleId: post.article_id,
-          platform: post.platform,
-          accountHandle,
-          title: post.title,
-          body: post.body,
-          hashtags: post.hashtags ?? [],
-          publishedAt: new Date().toISOString(),
-        }),
-        signal: AbortSignal.timeout(12_000),
-      });
-
-      if (!dispatchRes.ok) {
-        const text = await dispatchRes.text().catch(() => "");
-        return void res.status(502).json({
-          error: `Social webhook returned HTTP ${dispatchRes.status}: ${text.slice(0, 200)}`,
-        });
-      }
-
-      let remoteUrl = profileUrl || null;
-      try {
-        const respJson = (await dispatchRes.json()) as { url?: string; postUrl?: string };
-        if (respJson.postUrl || respJson.url) remoteUrl = String(respJson.postUrl || respJson.url);
-      } catch {
-        // non-JSON 200 webhook response is valid
-      }
-
-      const { data: updated, error: updErr } = await db
-        .from("social_content_outputs")
-        .update({
-          status: "published",
-          publication_mode: "api_auto",
-          external_url: remoteUrl,
-          published_at: new Date().toISOString(),
-          published_by: access.userId,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", outputId)
-        .eq("brand_id", brandId)
-        .select()
-        .single();
-      if (updErr) return void res.status(500).json({ error: updErr.message });
-
-      return void res.json({
-        published: true,
-        mode: "webhook_auto",
-        accountHandle,
-        output: updated,
-      });
-    }
-
-    // Profile is linked without an automated webhook: never fake an external API post;
-    // return honest manual_ready payload with profileUrl so the user can post directly.
-    res.json({
-      published: false,
-      mode: "profile_linked",
-      accountHandle,
-      profileUrl,
-      message: `Connected ${String(post.platform).toUpperCase()} (${accountHandle}) does not have an automated posting webhook URL yet. Copy the post and open your profile link, or add a Make/Zapier/n8n webhook URL in Social Accounts for 1-click auto-posting.`,
-    });
-  } catch (err: unknown) {
-    res.status(500).json({ error: (err as Error).message });
-  }
+  const access = await resolveBrandRouteAuth(req, req.params.brandId, ["strategist", "reviewer"]);
+  if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+  // Never call a generic webhook or treat transport success as publication.
+  // A verified provider adapter, atomic dispatch ledger and authoritative receipt are not commissioned.
+  return void res.status(409).json({published:false,mode:"draft_only",error:"Automatic social publishing is disabled pending verified provider and receipt support. Approve and prepare the exact account-bound draft for manual use."});
+  }catch(err:unknown){res.status(500).json({error:(err as Error).message,published:false});}
 });
 
 // ============================================================================
