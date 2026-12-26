@@ -20,6 +20,7 @@ import {
 import { useApp } from "../../context/AppContext.tsx";
 import { OrgRole, BrandRole } from "../../types/index.ts";
 import { supabase } from "../../lib/supabase/client.ts";
+import { DailyContentPromptPanel } from "./DailyContentPromptPanel.tsx";
 
 interface ServerStatus {
   supabaseConfigured: boolean;
@@ -1270,6 +1271,7 @@ export function SettingsView({
               </div>
             )}
           </div>
+          {currentBrand?.id && <DailyContentPromptPanel key={currentBrand.id} runs={automationData.runs} brandId={currentBrand.id} />}
         </div>
       )}
 

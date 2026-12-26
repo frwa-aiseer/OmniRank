@@ -24,6 +24,7 @@ import {
   isLiveSupabaseConfigured,
 } from "./v3-auth-helper.ts";
 import { runAutomatedFeedDiscovery } from "../discovery/idea-agent.ts";
+import { buildDailyPromptBatch, dailyPromptsEnabled, dailyPromptWindow, type DailyPromptAccount } from "../automation/daily-content-prompts.ts";
 import { PublishingService } from "../publishing/service.ts";
 import { syncBrandGoogleAnalytics } from "./growth.ts";
 import { fetchWebsitePageSnapshot, parseSitemapUrls } from "../brand-brain/website-knowledge.ts";
@@ -138,6 +139,7 @@ export async function executeWorkflowWorkerBatch(
           feedUrls,
           dailyLimit,
           existingFingerprints: fps,
+          ...(dailyPromptsEnabled(run.brand_id) ? { freshness: { maxAgeDays: 30, asOf: stepStart } } : {}),
           brandContext: {
             brandName: brandRes.data.name,
             industry: brandRes.data.industry || undefined,
@@ -153,7 +155,7 @@ export async function executeWorkflowWorkerBatch(
 
         let persistedCount = 0;
         for (const c of disc.candidates) {
-          const { error: upErr } = await adminDb.from("opportunities").upsert(
+          const { data: inserted, error: upErr } = await adminDb.from("opportunities").upsert(
             {
               organization_id: run.organization_id,
               brand_id: run.brand_id,
@@ -172,14 +174,58 @@ export async function executeWorkflowWorkerBatch(
                 acquisitionMode: c.acquisitionMode,
                 sourceUrls: c.sourceUrls,
                 scoreExplanation: c.scoreExplanation,
+                ...(c.publishedAt ? { publishedAt: c.publishedAt } : {}),
               },
             },
-            { onConflict: "brand_id,fingerprint" }
-          );
+            { onConflict: "brand_id,fingerprint", ignoreDuplicates: true }
+          ).select("id");
           if (upErr) throw new Error(`Failed to persist discovered opportunity: ${upErr.message}`);
-          persistedCount += 1;
+          persistedCount += inserted?.length ?? 0;
         }
-        summary = { discovered: disc.candidates.length, persisted: persistedCount, feedErrors: disc.errors.length };
+        summary = { discovered: disc.candidates.length, persisted: persistedCount, feedErrors: disc.errors.length,
+          feedsChecked: disc.feedsChecked, freshnessExcluded: disc.freshnessExcluded,
+          retrievalStatus: !feedUrls.length ? "no_feeds_configured" : disc.errors.length ? (disc.feedsChecked ? "partial_error" : "retrieval_failed") : (disc.candidates.length ? "candidates_found" : "no_new_candidates") };
+        // Opt-in extension of the existing scheduler. Native workflow result summaries
+        // provide durable, lease-fenced prompt snapshots; this is not social dispatch.
+        // Re-read today's inserted opportunities so a worker retry after discovery
+        // persistence doesn't lose the leads. A discovery title is not evidence.
+        if (dailyPromptsEnabled(run.brand_id)) {
+          const window = dailyPromptWindow(run.created_at || stepStart, process.env.OMNIRANK_DAILY_PROMPTS_TIME_ZONE || "UTC");
+          const day = window.day;
+          const scope = { organizationId: String(run.organization_id), brandId: String(run.brand_id) };
+          const [trustedBrand, profile, voices, policies, recent, accounts] = await Promise.all([
+            adminDb.from("brands").select("name,industry").eq("id", scope.brandId).eq("organization_id", scope.organizationId).single(),
+            adminDb.from("brand_profiles").select("mission,positioning_statement,tone_keywords").eq("brand_id", scope.brandId).maybeSingle(),
+            adminDb.from("brand_voice_profiles").select("primary_tone_traits,style_guidelines").eq("brand_id", scope.brandId).maybeSingle(),
+            adminDb.from("brand_policies").select("title,description,category,severity,enforcement_action").eq("brand_id", scope.brandId).eq("status","active").order("created_at").limit(10),
+            adminDb.from("opportunities").select("organization_id,brand_id,fingerprint,title,target_url,source_signals")
+              .eq("organization_id", scope.organizationId).eq("brand_id", scope.brandId)
+              .eq("type", "new_content").in("status", ["new", "accepted", "in_progress"])
+              .gte("created_at", window.start).lt("created_at", window.end).order("priority_score", {ascending:false}).limit(25),
+            adminDb.from("integrations").select("id,organization_id,brand_id,status,config")
+              .eq("organization_id", scope.organizationId).eq("brand_id", scope.brandId)
+              .eq("type","custom_webhook").eq("status","active").order("id").limit(20),
+          ]);
+          const err = trustedBrand.error || profile.error || voices.error || policies.error || recent.error || accounts.error || prodRes.error || audRes.error;
+          if (err || !trustedBrand.data) throw new Error("Daily prompt context load failed: " + (err?.message || "brand scope not found"));
+          const batch = buildDailyPromptBatch({
+            ...scope, brandName:trustedBrand.data.name, industry:trustedBrand.data.industry || "",
+            mission:profile.data?.mission || "", positioning:profile.data?.positioning_statement || "",
+            tone:[...(profile.data?.tone_keywords || []), ...(voices.data?.primary_tone_traits || [])],
+            styleGuidelines:voices.data?.style_guidelines || "",
+            products:(prodRes.data ?? []).map(p=>p.name), audiences:(audRes.data ?? []).map(a=>a.name),
+            policies:(policies.data ?? []).map(p=>[p.severity,p.category,p.title,p.description,p.enforcement_action].filter(Boolean).join(" | ")),
+          }, day, (recent.data ?? []).map(r=>({
+            organizationId:r.organization_id, brandId:r.brand_id, fingerprint:r.fingerprint,
+            title:r.title, url:r.target_url || "", publishedAt:String((r.source_signals as Record<string,unknown> | null)?.publishedAt || ""),
+          })), (accounts.data ?? []).flatMap(a=>{
+            const c = a.config as Record<string,unknown> | null;
+            if (c?.category !== "social_account" || typeof c.platform !== "string" || typeof c.accountHandle !== "string") return [];
+            return [{ organizationId:a.organization_id, brandId:a.brand_id, id:a.id,
+              platform:c.platform as DailyPromptAccount["platform"], handle:c.accountHandle, active:a.status==="active" }];
+          }), dailyLimit, stepStart);
+          summary.dailyContentPromptBatch = batch;
+        }
       } else if (run.workflow_type === "scheduled_publish_dispatch") {
         // Query due scheduled jobs and dispatch via narrowly scoped trusted worker publishing operation!
         const targetJobId =

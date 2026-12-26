@@ -21,6 +21,7 @@ export interface DiscoveredIdeaCandidate {
   rationale: string;
   targetKeyword: string | null;
   sourceUrls: string[];
+  publishedAt?: string;
   acquisitionMode: "manual_url" | "manual_multi_source" | "first_party_original" | "automated_feed";
   priorityScore: number;
   confidenceScore: number;
@@ -219,7 +220,7 @@ export function parseRssOrAtomFeed(xml: string, maxItems = 15): ParsedFeedItem[]
       const hrefMatch = block.match(/<link[^>]+href=["']([^"']+)["']/i);
       const link = hrefMatch?.[1]?.trim() || extractTag(block, "link");
       const summary = extractTag(block, "summary") || extractTag(block, "content");
-      const publishedAt = extractTag(block, "updated") || extractTag(block, "published") || undefined;
+      const publishedAt = extractTag(block, "published") || undefined;
       if (title && link) items.push({ title, link, summary, publishedAt });
     }
   }
@@ -237,10 +238,15 @@ export async function runAutomatedFeedDiscovery(params: {
   dailyLimit: number;
   existingFingerprints: ReadonlySet<string>;
   brandContext: BrandDiscoveryContext;
-}): Promise<{ candidates: DiscoveredIdeaCandidate[]; errors: Array<{ feedUrl: string; error: string }> }> {
+  freshness?: { maxAgeDays: number; asOf: string };
+}): Promise<{ candidates: DiscoveredIdeaCandidate[]; errors: Array<{ feedUrl: string; error: string }>; freshnessExcluded: number; feedsChecked: number }> {
   const candidates: DiscoveredIdeaCandidate[] = [];
   const errors: Array<{ feedUrl: string; error: string }> = [];
   const seen = new Set<string>(params.existingFingerprints);
+  let freshnessExcluded = 0;
+  let feedsChecked = 0;
+  const asOf = params.freshness ? Date.parse(params.freshness.asOf) : 0;
+  if (params.freshness && (!Number.isFinite(asOf) || !Number.isInteger(params.freshness.maxAgeDays) || params.freshness.maxAgeDays < 1)) throw new Error("Invalid freshness policy");
 
   for (const rawFeedUrl of params.feedUrls.slice(0, 10)) {
     try {
@@ -256,7 +262,13 @@ export async function runAutomatedFeedDiscovery(params: {
       }
       const xml = await res.text();
       const feedItems = parseRssOrAtomFeed(xml, 10);
+      feedsChecked += 1;
       for (const item of feedItems) {
+        const published = item.publishedAt ? Date.parse(item.publishedAt) : NaN;
+        if (params.freshness && (!Number.isFinite(published) || published > asOf || published < asOf - params.freshness.maxAgeDays * 86_400_000)) {
+          freshnessExcluded += 1;
+          continue;
+        }
         const fp = buildIdeaFingerprint(params.brandId, item.link || item.title);
         if (seen.has(fp)) continue;
         seen.add(fp);
@@ -269,6 +281,7 @@ export async function runAutomatedFeedDiscovery(params: {
           rationale: `Automated discovery from ${normalizedFeedUrl}. Brand fit ${scored.explanation.brandFit}/45, feedback ${scored.explanation.feedbackAdjustment >= 0 ? "+" : ""}${scored.explanation.feedbackAdjustment}.`,
           targetKeyword: null,
           sourceUrls: [item.link],
+          ...(Number.isFinite(published) ? { publishedAt: new Date(published).toISOString() } : {}),
           acquisitionMode: "automated_feed",
           priorityScore: scored.priorityScore,
           confidenceScore: scored.confidenceScore,
@@ -284,5 +297,5 @@ export async function runAutomatedFeedDiscovery(params: {
     .sort((a, b) => b.priorityScore - a.priorityScore)
     .slice(0, Math.max(1, Math.min(10, params.dailyLimit)));
 
-  return { candidates: ranked, errors };
+  return { candidates: ranked, errors, freshnessExcluded, feedsChecked };
 }
