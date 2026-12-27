@@ -604,33 +604,40 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
     const dbErr = plansRes.error || subRes.error || ledgerRes.error || budgetRes.error;
     if (dbErr) return void res.status(500).json({ error: `Failed to load billing summary: ${dbErr.message}` });
 
-    // Normalize sustainable SaaS plan limits & catchy package names
-    const PLAN_OVERRIDES: Record<string, { name: string; price_usd_cents: number; monthly_article_runs_limit: number; max_brands: number; max_websites: number }> = {
-      alpha_free: { name: "Spark Free", price_usd_cents: 0, monthly_article_runs_limit: 2, max_brands: 1, max_websites: 1 },
-      starter_sandbox: { name: "Launchpad", price_usd_cents: 1900, monthly_article_runs_limit: 12, max_brands: 2, max_websites: 2 },
-      growth_sandbox: { name: "Velocity Pro", price_usd_cents: 4900, monthly_article_runs_limit: 40, max_brands: 5, max_websites: 5 },
-      scale_sandbox: { name: "Empire Scale", price_usd_cents: 12900, monthly_article_runs_limit: 150, max_brands: 15, max_websites: 15 },
+    // Normalize sustainable SaaS plan limits & catchy package names (deduplicating legacy *_sandbox vs *_monthly rows)
+    const PLAN_OVERRIDES: Record<string, { tierOrder: number; name: string; price_usd_cents: number; monthly_article_runs_limit: number; max_brands: number; max_websites: number }> = {
+      alpha_free: { tierOrder: 0, name: "Spark Free", price_usd_cents: 0, monthly_article_runs_limit: 2, max_brands: 1, max_websites: 1 },
+      starter_monthly: { tierOrder: 1, name: "Launchpad", price_usd_cents: 1900, monthly_article_runs_limit: 12, max_brands: 2, max_websites: 2 },
+      starter_sandbox: { tierOrder: 1, name: "Launchpad", price_usd_cents: 1900, monthly_article_runs_limit: 12, max_brands: 2, max_websites: 2 },
+      growth_monthly: { tierOrder: 2, name: "Velocity Pro", price_usd_cents: 4900, monthly_article_runs_limit: 40, max_brands: 5, max_websites: 5 },
+      growth_sandbox: { tierOrder: 2, name: "Velocity Pro", price_usd_cents: 4900, monthly_article_runs_limit: 40, max_brands: 5, max_websites: 5 },
+      scale_monthly: { tierOrder: 3, name: "Empire Scale", price_usd_cents: 12900, monthly_article_runs_limit: 150, max_brands: 15, max_websites: 15 },
+      scale_sandbox: { tierOrder: 3, name: "Empire Scale", price_usd_cents: 12900, monthly_article_runs_limit: 150, max_brands: 15, max_websites: 15 },
     };
     const rawPlans = plansRes.data ?? [];
-    const seenCodes = new Set(rawPlans.map((p) => String(p.code)));
-    const mergedPlans = [...rawPlans];
-    for (const [code, ov] of Object.entries(PLAN_OVERRIDES)) {
-      if (!seenCodes.has(code)) {
-        mergedPlans.push({
+    const hasMonthlyCodes = rawPlans.some((p) => String(p.code).endsWith("_monthly"));
+    const canonicalCodes = hasMonthlyCodes
+      ? ["alpha_free", "starter_monthly", "growth_monthly", "scale_monthly"]
+      : ["alpha_free", "starter_sandbox", "growth_sandbox", "scale_sandbox"];
+
+    const plans = canonicalCodes.map((code) => {
+      const existing = rawPlans.find((p) => String(p.code) === code);
+      const ov = PLAN_OVERRIDES[code];
+      return {
+        ...(existing ?? {
           code,
-          name: ov.name,
-          price_usd_cents: ov.price_usd_cents,
           billing_interval: "mo",
-          monthly_article_runs_limit: ov.monthly_article_runs_limit,
-          max_brands: ov.max_brands,
           monthly_ai_budget_usd: code === "alpha_free" ? 1.0 : 25.0,
           active: true,
-        });
-      }
-    }
-    const plans = mergedPlans.map((p) => {
-      const ov = PLAN_OVERRIDES[String(p.code)];
-      return ov ? { ...p, ...ov } : p;
+        }),
+        name: ov.name,
+        price_usd_cents: ov.price_usd_cents,
+        billing_interval: "mo",
+        monthly_article_runs_limit: ov.monthly_article_runs_limit,
+        max_brands: ov.max_brands,
+        max_websites: ov.max_websites,
+        is_test_pricing: false,
+      };
     });
     const activePlanCode =
       subRes.data?.entitlement_state === "free_fallback" || subRes.data?.status === "canceled"

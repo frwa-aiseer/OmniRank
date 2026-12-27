@@ -86,6 +86,7 @@ export function BrandBrainView() {
   const [autoFillFacebook, setAutoFillFacebook] = useState("");
   const [autoFillDocFile, setAutoFillDocFile] = useState<File | null>(null);
   const [autoFillingBrain, setAutoFillingBrain] = useState(false);
+  const [autoFillSuccess, setAutoFillSuccess] = useState<string | null>(null);
   const [autoFillError, setAutoFillError] = useState<string | null>(null);
 
   const brandId =
@@ -288,9 +289,9 @@ export function BrandBrainView() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Unable to auto-fill Brand Brain");
-      showNotification(
-        `Brand Brain auto-filled from ${data.sourcesScanned} source(s) (${data.productsAdded} offerings & ${data.audiencesAdded} audiences added · Direct AI Cost: $${Number(data.directCostUsd ?? 0).toFixed(4)}).`
-      );
+      const msg = `Brand Brain auto-filled from ${data.sourcesScanned} source(s) (${data.productsAdded} offerings & ${data.audiencesAdded} audiences added · Direct AI Cost: $${Number(data.directCostUsd ?? 0).toFixed(4)}).`;
+      setAutoFillSuccess(msg);
+      showNotification(msg);
       setAutoFillDocFile(null);
       await loadKnowledge();
       await loadWebsitePages();
@@ -534,6 +535,12 @@ export function BrandBrainView() {
                   </label>
                 </div>
 
+                {autoFillSuccess && (
+                  <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg flex items-center gap-2">
+                    <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{autoFillSuccess}</span>
+                  </div>
+                )}
                 {autoFillError && (
                   <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 px-3 py-2 rounded-lg">
                     {autoFillError}

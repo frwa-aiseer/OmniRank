@@ -112,6 +112,15 @@ button[class*="bg-slate-900"]:active:not(:disabled) {
   animation: omniTopProgress 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* Ensure BlockNote editor always spans full available column width without narrow single-word wrapping */
+.bn-container,
+.bn-editor {
+  width: 100% !important;
+  min-width: 0;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
 /* Subtle clean scrollbars */
 ::-webkit-scrollbar {
   width: 7px;

@@ -25,8 +25,11 @@ const fallbackInvitationsStore = new Map<string, StoredInvitation>();
 
 const PLAN_BRAND_WEBSITE_LIMITS: Record<string, { name: string; maxBrands: number; maxWebsites: number }> = {
   alpha_free: { name: "Spark Free", maxBrands: 1, maxWebsites: 1 },
+  starter_monthly: { name: "Launchpad", maxBrands: 2, maxWebsites: 2 },
   starter_sandbox: { name: "Launchpad", maxBrands: 2, maxWebsites: 2 },
+  growth_monthly: { name: "Velocity Pro", maxBrands: 5, maxWebsites: 5 },
   growth_sandbox: { name: "Velocity Pro", maxBrands: 5, maxWebsites: 5 },
+  scale_monthly: { name: "Empire Scale", maxBrands: 15, maxWebsites: 15 },
   scale_sandbox: { name: "Empire Scale", maxBrands: 15, maxWebsites: 15 },
 };
 

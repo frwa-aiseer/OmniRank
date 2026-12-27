@@ -1589,8 +1589,10 @@ export function ArticleEditorView({
         </div>
 
         {/* BlockNote editor */}
-        <div ref={editorScrollRef} className="flex-1 overflow-y-auto p-4 bg-white">
-          <BlockNoteView editor={editor} theme="light" />
+        <div ref={editorScrollRef} className="flex-1 overflow-y-auto p-4 bg-white w-full min-w-0">
+          <div className="w-full max-w-4xl mx-auto">
+            <BlockNoteView editor={editor} theme="light" />
+          </div>
         </div>
       </main>
 

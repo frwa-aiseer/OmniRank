@@ -1184,9 +1184,10 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
   }
 
   // ============================================================
-  // EDITOR MODE (Inline, Full-Screen, or Floating Over Other Tabs)
+  // EDITOR OVERLAY / VIEW HELPER (Inline, Full-Screen, or Floating Over Any Tab!)
   // ============================================================
-  if (editingArticle) {
+  const renderEditorSurface = () => {
+    if (!editingArticle) return null;
     const isFullscreen = editorDisplayMode === "fullscreen";
     const isFloating = editorDisplayMode === "floating";
 
@@ -1253,7 +1254,16 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
             </button>
             <button
               type="button"
-              onClick={() => setEditorDisplayMode(isFloating ? "inline" : "floating")}
+              onClick={() => {
+                if (isFloating) {
+                  setEditorDisplayMode("inline");
+                  if (isBackgroundView) {
+                    navigate({ view: "content", section: activeTab, articleId: editingArticle.id });
+                  }
+                } else {
+                  setEditorDisplayMode("floating");
+                }
+              }}
               title={isFloating ? "Dock editor back into Content Studio" : "Float draggable & resizable editor on top of other tabs"}
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
                 isFloating
@@ -1280,10 +1290,13 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
             {isFloating && (
               <button
                 type="button"
+                aria-label="Close floating editor"
                 onClick={() => {
                   setEditorDisplayMode("inline");
                   setEditingArticle(null);
-                  navigate({ view: "content", section: activeTab, articleId: undefined });
+                  if (!isBackgroundView) {
+                    navigate({ view: "content", section: activeTab, articleId: undefined });
+                  }
                   loadArticles();
                 }}
                 title="Close floating editor"
@@ -1312,7 +1325,12 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
               onSaveVersion={handleSaveVersion}
               onRestoreVersion={apiRestoreVersion}
               displayMode={editorDisplayMode}
-              onChangeDisplayMode={setEditorDisplayMode}
+              onChangeDisplayMode={(nextMode) => {
+                setEditorDisplayMode(nextMode);
+                if (nextMode === "inline" && isBackgroundView) {
+                  navigate({ view: "content", section: activeTab, articleId: editingArticle.id });
+                }
+              }}
               onOpenCostBreakdown={() => openCostModal(editingArticle.id, editingArticle.title)}
             />
           </div>
@@ -1347,6 +1365,16 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
         )}
       </div>
     );
+  };
+
+  if (isBackgroundView) {
+    return editingArticle && (editorDisplayMode === "floating" || editorDisplayMode === "fullscreen")
+      ? renderEditorSurface()
+      : null;
+  }
+
+  if (editingArticle && editorDisplayMode !== "floating") {
+    return renderEditorSurface();
   }
 
   // ============================================================
@@ -1361,6 +1389,9 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
 
   return (
     <div id="content-view" className="h-full flex flex-col">
+      {/* Keep Floating Editor rendered right on top of Content Studio tabs when floating! */}
+      {editingArticle && editorDisplayMode === "floating" && renderEditorSurface()}
+
       {/* Studio Sub-Navigation Bar */}
       <div className="bg-white border-b border-neutral-200 px-6 py-3 flex flex-wrap items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-2">

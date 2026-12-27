@@ -84,11 +84,14 @@ export function Shell() {
           key={`shimmer-${currentView}-${navState.section || ""}`}
           className="h-0.5 w-full bg-gradient-to-r from-indigo-500 via-emerald-500 to-sky-500 omni-top-shimmer shrink-0 pointer-events-none"
         />
-        <main className="flex-1 overflow-y-auto bg-[#fafaf9]">
-          <div key={isContentView ? `content-${navState.section || "pipeline"}` : currentView} className="h-full omni-page-enter">
-            <ContentView isBackgroundView={!isContentView} />
-            {!isContentView && renderNonContentView()}
-          </div>
+        <main className="flex-1 overflow-y-auto bg-[#fafaf9] relative">
+          {/* Keep ContentView permanently mounted without a changing key so Floating Editor persists across ALL tabs! */}
+          <ContentView isBackgroundView={!isContentView} />
+          {!isContentView && (
+            <div key={currentView} className="h-full omni-page-enter">
+              {renderNonContentView()}
+            </div>
+          )}
         </main>
       </div>
 

@@ -100,8 +100,13 @@ export function CostBreakdownModal({
   useEffect(() => {
     if (isOpen) {
       loadBreakdown();
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape") onClose();
+      };
+      window.addEventListener("keydown", onKey);
+      return () => window.removeEventListener("keydown", onKey);
     }
-  }, [isOpen, loadBreakdown]);
+  }, [isOpen, loadBreakdown, onClose]);
 
   if (!isOpen) return null;
 
@@ -141,6 +146,7 @@ export function CostBreakdownModal({
             </button>
             <button
               type="button"
+              aria-label="Close cost breakdown drawer"
               onClick={onClose}
               className="p-1.5 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-stone-100 cursor-pointer"
             >

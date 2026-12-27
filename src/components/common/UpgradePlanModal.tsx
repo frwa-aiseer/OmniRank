@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Sparkles, Lock, CheckCircle2, X, ArrowRight } from "lucide-react";
 
 export interface UpgradeLimitInfo {
@@ -41,6 +42,15 @@ const UPGRADE_TIERS = [
 ];
 
 export function UpgradePlanModal({ info, onClose, onGoToBilling }: UpgradePlanModalProps) {
+  useEffect(() => {
+    if (!info) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [info, onClose]);
+
   if (!info) return null;
 
   const noun =
@@ -78,6 +88,7 @@ export function UpgradePlanModal({ info, onClose, onGoToBilling }: UpgradePlanMo
           </div>
           <button
             type="button"
+            aria-label="Close upgrade modal"
             onClick={onClose}
             className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 cursor-pointer"
           >
