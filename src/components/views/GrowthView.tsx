@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 import { supabase } from "../../lib/supabase/client.ts";
+import { PageTutorial } from "../common/PageTutorial.tsx";
 import { createOmniRankApiClient } from "../../lib/api-client.ts";
 
 interface GrowthSummaryResponse {
@@ -250,6 +251,26 @@ export function GrowthView() {
 
   return (
     <div id="growth-view" className="p-8 max-w-6xl mx-auto space-y-6">
+      <PageTutorial
+        pageKey="growth"
+        title="Growth Brain: Measure Rankings, Traffic & Next Content Wins"
+        subtitle="Close the growth loop by turning real search & engagement metrics into new content ideas."
+        steps={[
+          {
+            title: "Connect Google Account",
+            description: "Click 'Connect GSC & GA4' to authorize Search Console and Google Analytics 4 for this brand.",
+          },
+          {
+            title: "Select Brand Properties & Sync",
+            description: "Pick your verified website property and click 'Sync Now' to pull clicks, impressions, and sessions.",
+          },
+          {
+            title: "Send Wins to Pipeline",
+            description: "Convert data-backed refresh or expansion recommendations into Pipeline cards in 1 click.",
+          },
+        ]}
+      />
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">

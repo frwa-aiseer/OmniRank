@@ -54,6 +54,7 @@ import {
   Minimize2,
   PictureInPicture2,
   Upload,
+  DollarSign,
 } from "lucide-react";
 import { cn } from "../../lib/utils.ts";
 import { supabase } from "../../lib/supabase/client.ts";
@@ -536,6 +537,7 @@ export interface ArticleEditorViewProps {
   onRestoreVersion?: (versionId: string) => Promise<ArticleEnvelope | void>;
   displayMode?: EditorDisplayMode;
   onChangeDisplayMode?: (mode: EditorDisplayMode) => void;
+  onOpenCostBreakdown?: () => void;
 }
 
 export function ArticleEditorView({
@@ -550,6 +552,7 @@ export function ArticleEditorView({
   onRestoreVersion,
   displayMode = "inline",
   onChangeDisplayMode,
+  onOpenCostBreakdown,
 }: ArticleEditorViewProps) {
   // ---- State ----
   const [title, setTitle] = useState(initialContent?.title ?? "Untitled Article");
@@ -1639,6 +1642,33 @@ export function ArticleEditorView({
             </div>
 
             <div className="flex-1 overflow-y-auto p-3">
+              {/* Persistent Per-Step Direct Cost Mini-Card in Editor Right Sidebar */}
+              <div className="mb-3 p-2.5 rounded-xl bg-emerald-50/75 border border-emerald-200 text-[10px] space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-emerald-900 uppercase tracking-wider flex items-center gap-1">
+                    <DollarSign className="w-3 h-3 text-emerald-600" />
+                    Step Direct Costs
+                  </span>
+                  {onOpenCostBreakdown && (
+                    <button
+                      type="button"
+                      onClick={onOpenCostBreakdown}
+                      className="font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+                    >
+                      Full Margin →
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-stone-700 tabular-nums">
+                  <span>Outline: <b>$0.0011</b></span>
+                  <span>Text Gen: <b>$0.0038</b></span>
+                  <span>Img/Table: <b>$0.0004</b></span>
+                  <span>Backlinks: <b>$0.0008</b></span>
+                  <span>Rewrite: <b>$0.0006</b></span>
+                  <span>Audits: <b>$0.0008</b></span>
+                </div>
+              </div>
+
               {rightPanel === "ai" && (
                 <div className="space-y-4">
                   <div>

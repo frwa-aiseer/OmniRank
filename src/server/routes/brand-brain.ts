@@ -1,3 +1,4 @@
+import zlib from "node:zlib";
 import { Router, Request, Response, NextFunction } from "express";
 import multer from "multer";
 import { brandBrainRepo } from "../brand-brain/repo.ts";
@@ -5,7 +6,7 @@ import { getBrandBrainIngestionService } from "../brand-brain/ingestion-service.
 import { tenancyRepo } from "../auth/tenancy.ts";
 import { authenticateRequest } from "../auth/middleware.ts";
 import { OrgRole, BrandRole, DocumentFileType } from "../../types/index.ts";
-import { ParserSecurityError } from "../brand-brain/parsers.ts";
+import { DocumentParsers, ParserSecurityError } from "../brand-brain/parsers.ts";
 import { fetchWebsitePageSnapshot } from "../brand-brain/website-knowledge.ts";
 import { getOmniRouter } from "../omnirouter/router.ts";
 import { getAdminSupabaseClient } from "./v3-auth-helper.ts";
@@ -935,7 +936,44 @@ async function fetchPublicPageSnapshot(rawUrl: string): Promise<{ url: string; t
   }
 }
 
-router.post("/:brandId/auto-fill", async (req: Request, res: Response) => {
+// Extract slide text from PPTX presentation (ZIP local file headers for ppt/slides/slide*.xml)
+function extractPptxSlideText(buf: Buffer): string {
+  const texts: string[] = [];
+  let offset = 0;
+  while (offset + 30 <= buf.length) {
+    const sig = buf.readUInt32LE(offset);
+    if (sig !== 0x04034b50) break;
+    const method = buf.readUInt16LE(offset + 8);
+    const compSize = buf.readUInt32LE(offset + 18);
+    const nameLen = buf.readUInt16LE(offset + 26);
+    const extraLen = buf.readUInt16LE(offset + 28);
+    const entryName = buf.subarray(offset + 30, offset + 30 + nameLen).toString("utf8");
+    const dataStart = offset + 30 + nameLen + extraLen;
+    const dataEnd = dataStart + compSize;
+    if (dataEnd > buf.length) break;
+    if (/^ppt\/slides\/slide\d+\.xml$/i.test(entryName) && compSize > 0) {
+      try {
+        const compBuf = buf.subarray(dataStart, dataEnd);
+        const xmlBuf = method === 8 ? zlib.inflateRawSync(compBuf) : method === 0 ? compBuf : null;
+        if (xmlBuf) {
+          const xml = xmlBuf.toString("utf8");
+          const matches = xml.match(/<a:t[^>]*>([^<]+)<\/a:t>/g) || [];
+          const slideText = matches
+            .map((m) => m.replace(/<[^>]+>/g, "").trim())
+            .filter(Boolean)
+            .join(" ");
+          if (slideText) texts.push(slideText);
+        }
+      } catch {
+        // skip unreadable slide
+      }
+    }
+    offset = dataEnd;
+  }
+  return texts.join("\n\n");
+}
+
+router.post("/:brandId/auto-fill", upload.single("document"), async (req: Request, res: Response) => {
   const { brandId } = req.params;
   const auth = await resolveAuthContext(req, brandId);
   if (auth.error || !auth.user) {
@@ -951,36 +989,113 @@ router.post("/:brandId/auto-fill", async (req: Request, res: Response) => {
   try {
     const body = (req.body ?? {}) as {
       websiteUrl?: string;
-      socialUrls?: Record<string, string>;
+      socialUrls?: Record<string, string> | string;
+      documentText?: string;
+      documentName?: string;
     };
     const websiteUrl = String(body.websiteUrl || "").trim();
-    const socialUrlsObj = body.socialUrls && typeof body.socialUrls === "object" ? body.socialUrls : {};
+    let socialUrlsObj: Record<string, string> = {};
+    if (typeof body.socialUrls === "string" && body.socialUrls.trim()) {
+      try {
+        socialUrlsObj = JSON.parse(body.socialUrls);
+      } catch {
+        socialUrlsObj = {};
+      }
+    } else if (body.socialUrls && typeof body.socialUrls === "object") {
+      socialUrlsObj = body.socialUrls;
+    }
+
     const socialEntries = Object.entries(socialUrlsObj)
       .map(([platform, url]) => [platform, String(url || "").trim()] as const)
       .filter(([, url]) => Boolean(url));
 
-    if (!websiteUrl && socialEntries.length === 0) {
-      res.status(400).json({ error: "Please provide at least your Website URL or one Social Media page URL." });
+    // Extract text from optional uploaded technical/presentation document (.pdf, .docx, .pptx, .xlsx, .csv, .md, .txt, .html)
+    let extractedDocText = String(body.documentText || "").trim();
+    let uploadedDocName = String(body.documentName || "").trim();
+    let documentIngested = false;
+
+    if (req.file && req.file.buffer && req.file.size > 0) {
+      uploadedDocName = req.file.originalname || "Brand Document";
+      const ext = (uploadedDocName.split(".").pop() || "txt").toLowerCase();
+      if (ext === "pptx") {
+        extractedDocText = extractPptxSlideText(req.file.buffer);
+      } else if (["pdf", "docx", "xlsx", "csv", "md", "html", "txt"].includes(ext)) {
+        try {
+          const parsed = await DocumentParsers.parseAsync(req.file.buffer, ext as DocumentFileType, uploadedDocName);
+          extractedDocText = parsed.extractedText || "";
+        } catch {
+          extractedDocText = req.file.buffer.toString("utf8").slice(0, 8000);
+        }
+      } else {
+        extractedDocText = req.file.buffer.toString("utf8").slice(0, 8000);
+      }
+
+      // Also persist the uploaded document into Brand Brain Knowledge Base!
+      if (extractedDocText.trim()) {
+        try {
+          const ingestion = getBrandBrainIngestionService(req.token, req.securityContext?.isServiceRole);
+          const safeFileType: DocumentFileType = ["pdf", "docx", "xlsx", "csv", "md", "html", "txt"].includes(ext)
+            ? (ext as DocumentFileType)
+            : "txt";
+          await ingestion.ingestContent(
+            {
+              brandId,
+              sourceType: "file_upload",
+              sourceName: uploadedDocName,
+              fileName: uploadedDocName,
+              fileType: safeFileType,
+              fileBufferOrText: safeFileType === "txt" ? extractedDocText : req.file.buffer,
+              trustLevel: "brand_authoritative",
+              classification: "product_doc",
+            },
+            auth.user,
+            { accessToken: req.token, isServiceRole: req.securityContext?.isServiceRole }
+          );
+          documentIngested = true;
+        } catch {
+          // Non-fatal if ingestion duplicate or skipped
+        }
+      }
+    }
+
+    if (!websiteUrl && socialEntries.length === 0 && !extractedDocText) {
+      res.status(400).json({ error: "Please provide at least your Website URL, a Social Media page URL, or a Brand Document." });
       return;
     }
 
-    const targets = [
-      ...(websiteUrl ? [{ label: "website", url: websiteUrl }] : []),
-      ...socialEntries.map(([platform, url]) => ({ label: platform, url })),
-    ];
+    // Also probe common high-signal subpages (/about) when websiteUrl is provided
+    const subTargets: Array<{ label: string; url: string }> = [];
+    if (websiteUrl) {
+      subTargets.push({ label: "website_home", url: websiteUrl });
+      try {
+        const u = new URL(/^https?:\/\//i.test(websiteUrl) ? websiteUrl : `https://${websiteUrl}`);
+        if (u.pathname === "/" || u.pathname === "") {
+          subTargets.push({ label: "website_about", url: `${u.origin}/about` });
+        }
+      } catch {
+        // ignore invalid subpage URL
+      }
+    }
+    for (const [platform, url] of socialEntries) {
+      subTargets.push({ label: platform, url });
+    }
 
     const snapshots = (
       await Promise.all(
-        targets.map(async (t) => {
+        subTargets.map(async (t) => {
           const snap = await fetchPublicPageSnapshot(t.url);
           return snap ? { ...snap, label: t.label } : null;
         })
       )
     ).filter((s): s is NonNullable<typeof s> => Boolean(s));
 
-    const combinedContext = snapshots
-      .map((s) => `[${s.label.toUpperCase()} — ${s.url}]\nTitle: ${s.title}\nDescription: ${s.description}\nContent: ${s.snippet.slice(0, 1200)}`)
-      .join("\n\n");
+    const combinedParts = snapshots.map(
+      (s) => `[${s.label.toUpperCase()} — ${s.url}]\nTitle: ${s.title}\nDescription: ${s.description}\nContent: ${s.snippet.slice(0, 1400)}`
+    );
+    if (extractedDocText) {
+      combinedParts.push(`[UPLOADED BRAND DOCUMENT — ${uploadedDocName || "Spec/Presentation"}]\n${extractedDocText.slice(0, 3500)}`);
+    }
+    const combinedContext = combinedParts.join("\n\n");
 
     const primarySnap = snapshots[0];
     let extracted: {
@@ -1012,6 +1127,7 @@ router.post("/:brandId/auto-fill", async (req: Request, res: Response) => {
       ],
     };
 
+    let directCostUsd = 0;
     try {
       const routerInstance = getOmniRouter(getAdminSupabaseClient());
       const orgId = await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token, req.securityContext?.isServiceRole);
@@ -1025,9 +1141,10 @@ router.post("/:brandId/auto-fill", async (req: Request, res: Response) => {
           userId: auth.user.id,
         },
         systemPrompt:
-          "You extract structured Brand Brain profiles from public website and social page text. Return ONLY valid JSON with keys: mission (string), positioningStatement (string), targetMarket (string), valueProposition (string), toneKeywords (string[] of 3-5 words), voiceArchetype (string), products (array of 1-3 {name, description, category}), audiences (array of 1-3 {name, roleTitle, painPoints: string[], goals: string[]}). Never include markdown fences.",
-        userPrompt: `Analyze these brand web & social pages and return the JSON Brand Brain profile:\n\n${combinedContext}`,
+          "You extract structured Brand Brain profiles from public website, social pages, and uploaded brand documents/presentations. Return ONLY valid JSON with keys: mission (string), positioningStatement (string), targetMarket (string), valueProposition (string), toneKeywords (string[] of 3-5 words), voiceArchetype (string), products (array of 1-3 {name, description, category}), audiences (array of 1-3 {name, roleTitle, painPoints: string[], goals: string[]}). Never include markdown fences.",
+        userPrompt: `Analyze these brand sources and return the JSON Brand Brain profile:\n\n${combinedContext}`,
       });
+      directCostUsd = Number(aiRes.costUsd ?? 0);
       const raw = String(aiRes.text || "").trim().replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
@@ -1114,9 +1231,11 @@ router.post("/:brandId/auto-fill", async (req: Request, res: Response) => {
 
     res.json({
       success: true,
-      sourcesScanned: snapshots.length,
+      sourcesScanned: snapshots.length + (extractedDocText ? 1 : 0),
+      documentIngested,
       productsAdded,
       audiencesAdded,
+      directCostUsd,
       profile: updatedProfile,
     });
   } catch (err: any) {

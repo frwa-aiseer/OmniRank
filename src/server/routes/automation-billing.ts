@@ -582,7 +582,13 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
         paddleWebhookConfigured,
         paddleClientToken,
         periodKey,
-        plan: { code: "alpha_free", name: "Free Starter", monthlyArticleRunsLimit: 2, monthlyAiBudgetUsd: 1.0 },
+        plan: { code: "alpha_free", name: "Spark Free", monthlyArticleRunsLimit: 2, maxBrands: 1, maxWebsites: 1, monthlyAiBudgetUsd: 1.0 },
+        plans: [
+          { code: "alpha_free", name: "Spark Free", price_usd_cents: 0, billing_interval: "mo", monthly_article_runs_limit: 2, max_brands: 1, max_websites: 1 },
+          { code: "starter_sandbox", name: "Launchpad", price_usd_cents: 1900, billing_interval: "mo", monthly_article_runs_limit: 12, max_brands: 2, max_websites: 2 },
+          { code: "growth_sandbox", name: "Velocity Pro", price_usd_cents: 4900, billing_interval: "mo", monthly_article_runs_limit: 40, max_brands: 5, max_websites: 5 },
+          { code: "scale_sandbox", name: "Empire Scale", price_usd_cents: 12900, billing_interval: "mo", monthly_article_runs_limit: 150, max_brands: 15, max_websites: 15 },
+        ],
         usage: { articleRunsUsed: 0, aiSpendUsd: 0, alphaBudgetCapUsd: Number(process.env.OPENROUTER_ALPHA_BUDGET_USD ?? 5) },
       });
     }
@@ -598,14 +604,31 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
     const dbErr = plansRes.error || subRes.error || ledgerRes.error || budgetRes.error;
     if (dbErr) return void res.status(500).json({ error: `Failed to load billing summary: ${dbErr.message}` });
 
-    // Normalize sustainable SaaS plan limits & naming
-    const PLAN_OVERRIDES: Record<string, { name: string; price_usd_cents: number; monthly_article_runs_limit: number; max_brands: number }> = {
-      alpha_free: { name: "Free Starter", price_usd_cents: 0, monthly_article_runs_limit: 2, max_brands: 1 },
-      starter_sandbox: { name: "Creator", price_usd_cents: 1900, monthly_article_runs_limit: 10, max_brands: 2 },
-      growth_sandbox: { name: "Growth", price_usd_cents: 4900, monthly_article_runs_limit: 35, max_brands: 5 },
-      scale_sandbox: { name: "Agency Scale", price_usd_cents: 12900, monthly_article_runs_limit: 120, max_brands: 15 },
+    // Normalize sustainable SaaS plan limits & catchy package names
+    const PLAN_OVERRIDES: Record<string, { name: string; price_usd_cents: number; monthly_article_runs_limit: number; max_brands: number; max_websites: number }> = {
+      alpha_free: { name: "Spark Free", price_usd_cents: 0, monthly_article_runs_limit: 2, max_brands: 1, max_websites: 1 },
+      starter_sandbox: { name: "Launchpad", price_usd_cents: 1900, monthly_article_runs_limit: 12, max_brands: 2, max_websites: 2 },
+      growth_sandbox: { name: "Velocity Pro", price_usd_cents: 4900, monthly_article_runs_limit: 40, max_brands: 5, max_websites: 5 },
+      scale_sandbox: { name: "Empire Scale", price_usd_cents: 12900, monthly_article_runs_limit: 150, max_brands: 15, max_websites: 15 },
     };
-    const plans = (plansRes.data ?? []).map((p) => {
+    const rawPlans = plansRes.data ?? [];
+    const seenCodes = new Set(rawPlans.map((p) => String(p.code)));
+    const mergedPlans = [...rawPlans];
+    for (const [code, ov] of Object.entries(PLAN_OVERRIDES)) {
+      if (!seenCodes.has(code)) {
+        mergedPlans.push({
+          code,
+          name: ov.name,
+          price_usd_cents: ov.price_usd_cents,
+          billing_interval: "mo",
+          monthly_article_runs_limit: ov.monthly_article_runs_limit,
+          max_brands: ov.max_brands,
+          monthly_ai_budget_usd: code === "alpha_free" ? 1.0 : 25.0,
+          active: true,
+        });
+      }
+    }
+    const plans = mergedPlans.map((p) => {
       const ov = PLAN_OVERRIDES[String(p.code)];
       return ov ? { ...p, ...ov } : p;
     });
@@ -615,8 +638,10 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
         : subRes.data?.plan_code || "alpha_free";
     const activePlan = plans.find((p) => p.code === activePlanCode) || {
       code: "alpha_free",
-      name: "Free Starter",
+      name: "Spark Free",
       monthly_article_runs_limit: 2,
+      max_brands: 1,
+      max_websites: 1,
       monthly_ai_budget_usd: 1.0,
     };
 
@@ -643,6 +668,8 @@ automationBillingRouter.get("/billing/:orgId/summary", authenticateRequest, asyn
         code: activePlan.code,
         name: activePlan.name,
         monthlyArticleRunsLimit: activePlan.monthly_article_runs_limit,
+        maxBrands: (activePlan as Record<string, unknown>).max_brands ?? 1,
+        maxWebsites: (activePlan as Record<string, unknown>).max_websites ?? (activePlan as Record<string, unknown>).max_brands ?? 1,
         monthlyAiBudgetUsd: Number(activePlan.monthly_ai_budget_usd),
       },
       usage: {
@@ -1119,6 +1146,211 @@ automationBillingRouter.post("/billing/paddle/webhook", async (req: Request, res
     }
 
     res.json({ received: true, deduplicated: false, status: finalEventStatus });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// Direct API Cost & Subscription Net Profit Margin Breakdown Endpoint
+automationBillingRouter.get("/cost-breakdown/:orgId", authenticateRequest, async (req: Request, res: Response) => {
+  try {
+    const { orgId } = req.params;
+    const access = await resolveOrgRouteAuth(req, orgId, ["owner", "admin", "member"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const brandId = typeof req.query.brandId === "string" && req.query.brandId ? req.query.brandId : null;
+    const articleId = typeof req.query.articleId === "string" && req.query.articleId ? req.query.articleId : null;
+
+    const STEP_DEFS: Array<{
+      stepKey: string;
+      label: string;
+      taskCodes: string[];
+      estimatedTypicalCostUsd: number;
+    }> = [
+      {
+        stepKey: "signal_detection",
+        label: "1. AI Signal Detection & Opportunity Scan",
+        taskCodes: ["classification"],
+        estimatedTypicalCostUsd: 0.0002,
+      },
+      {
+        stepKey: "brand_brain",
+        label: "2. Brand Brain Auto-Fill & Knowledge Indexing",
+        taskCodes: ["brand_extraction", "embedding"],
+        estimatedTypicalCostUsd: 0.0006,
+      },
+      {
+        stepKey: "keywords_research",
+        label: "3. Keyword Intelligence & Competitor Gap Research",
+        taskCodes: ["keyword_clustering", "research_synthesis"],
+        estimatedTypicalCostUsd: 0.0012,
+      },
+      {
+        stepKey: "outline_planning",
+        label: "4. SEO / GEO Outline Planning",
+        taskCodes: ["content_brief", "content_brief_assist"],
+        estimatedTypicalCostUsd: 0.0011,
+      },
+      {
+        stepKey: "article_generation",
+        label: "5. Full Article Text Generation",
+        taskCodes: ["article_draft"],
+        estimatedTypicalCostUsd: 0.0038,
+      },
+      {
+        stepKey: "visuals_tables",
+        label: "6. Visual SVG Diagrams & Comparison Tables",
+        taskCodes: ["visual_generation"],
+        estimatedTypicalCostUsd: 0.0004,
+      },
+      {
+        stepKey: "backlinking_audits",
+        label: "7. Internal Backlinking & SEO/GEO/Brand Audits",
+        taskCodes: ["seo_audit", "geo_audit", "brand_audit", "evidence_check", "fact_check"],
+        estimatedTypicalCostUsd: 0.0008,
+      },
+      {
+        stepKey: "block_rewrites",
+        label: "8. Smart Block Rewrites & Auto-Optimization",
+        taskCodes: ["block_rewrite"],
+        estimatedTypicalCostUsd: 0.0006,
+      },
+      {
+        stepKey: "publishing_social",
+        label: "9. Website & Social Adaptation Publishing",
+        taskCodes: ["social_adaptation"],
+        estimatedTypicalCostUsd: 0.0003,
+      },
+    ];
+
+    let usageRows: Array<{
+      task_code: string;
+      model_name?: string | null;
+      article_id?: string | null;
+      input_tokens?: number | null;
+      output_tokens?: number | null;
+      cost_usd?: number | string | null;
+    }> = [];
+
+    if (!access.isDemo) {
+      const adminDb = getAdminSupabaseClient();
+      let q = adminDb
+        .from("ai_usage_events")
+        .select("task_code, model_name, article_id, input_tokens, output_tokens, cost_usd")
+        .eq("organization_id", orgId)
+        .limit(1000);
+      if (brandId) q = q.eq("brand_id", brandId);
+      const { data } = await q;
+      usageRows = data ?? [];
+    }
+
+    const filteredRows = articleId ? usageRows.filter((r) => r.article_id === articleId) : usageRows;
+
+    const steps = STEP_DEFS.map((def) => {
+      const matching = filteredRows.filter((r) =>
+        def.taskCodes.includes(String(r.task_code || "").toLowerCase())
+      );
+      const calls = matching.length;
+      const inputTokens = matching.reduce((acc, r) => acc + Number(r.input_tokens ?? 0), 0);
+      const outputTokens = matching.reduce((acc, r) => acc + Number(r.output_tokens ?? 0), 0);
+      const actualCostUsd = matching.reduce((acc, r) => acc + Number(r.cost_usd ?? 0), 0);
+      const models = Array.from(
+        new Set(matching.map((r) => String(r.model_name || "")).filter(Boolean))
+      ).slice(0, 3);
+      return {
+        stepKey: def.stepKey,
+        label: def.label,
+        calls,
+        inputTokens,
+        outputTokens,
+        actualCostUsd: Number(actualCostUsd.toFixed(6)),
+        estimatedTypicalCostUsd: def.estimatedTypicalCostUsd,
+        models,
+      };
+    });
+
+    const totalActualSpendUsd = usageRows.reduce((acc, r) => acc + Number(r.cost_usd ?? 0), 0);
+    const articleActualSpendUsd = articleId
+      ? usageRows
+          .filter((r) => r.article_id === articleId)
+          .reduce((acc, r) => acc + Number(r.cost_usd ?? 0), 0)
+      : 0;
+
+    const scenarios = [
+      {
+        scenario: "Standard SEO/GEO Blog Article (~1,200 words)",
+        description: "Keyword extraction → Outline → Draft → SEO/GEO Audit → WordPress Publish",
+        freeFirstUsd: 0.0,
+        balancedUsd: 0.0068,
+        deepQualityUsd: 0.0245,
+      },
+      {
+        scenario: "Full Authority Blog + Tables + Visual Diagram + Backlinks",
+        description: "Research + Competitor Gaps + SVG Diagram + Comparison Table + Internal Backlinking + Auto-Boost",
+        freeFirstUsd: 0.0004,
+        balancedUsd: 0.0092,
+        deepQualityUsd: 0.0325,
+      },
+      {
+        scenario: "Full Blog + 4-Channel Social Distribution Package",
+        description: "Complete authority article plus LinkedIn, X, Facebook, and Instagram adaptations",
+        freeFirstUsd: 0.0005,
+        balancedUsd: 0.0105,
+        deepQualityUsd: 0.036,
+      },
+    ];
+
+    const avgCostTypicalPerArticle = 0.0092; // Balanced smart routing
+    const avgCostMaxPerArticle = 0.0325; // Deep quality routing across all steps
+
+    const planConfigs = [
+      { code: "alpha_free", name: "Spark Free", monthlyPriceUsd: 0, monthlyArticlesLimit: 2, maxBrands: 1 },
+      { code: "starter_sandbox", name: "Launchpad", monthlyPriceUsd: 19, monthlyArticlesLimit: 12, maxBrands: 2 },
+      { code: "growth_sandbox", name: "Velocity Pro", monthlyPriceUsd: 49, monthlyArticlesLimit: 40, maxBrands: 5 },
+      { code: "scale_sandbox", name: "Empire Scale", monthlyPriceUsd: 129, monthlyArticlesLimit: 150, maxBrands: 15 },
+    ];
+
+    const planMargins = planConfigs.map((p) => {
+      const paymentProcessingFeeUsd = p.monthlyPriceUsd > 0 ? Number((p.monthlyPriceUsd * 0.05 + 0.5).toFixed(2)) : 0;
+      const typicalArticles = p.monthlyPriceUsd === 0 ? p.monthlyArticlesLimit : Math.ceil(p.monthlyArticlesLimit * 0.6);
+      const directAiCostTypicalUsd = Number((typicalArticles * avgCostTypicalPerArticle).toFixed(4));
+      const directAiCostMaxQuotaUsd = Number((p.monthlyArticlesLimit * avgCostMaxPerArticle).toFixed(4));
+
+      const netProfitTypicalUsd = Number(
+        (p.monthlyPriceUsd - paymentProcessingFeeUsd - directAiCostTypicalUsd).toFixed(2)
+      );
+      const netProfitMaxQuotaUsd = Number(
+        (p.monthlyPriceUsd - paymentProcessingFeeUsd - directAiCostMaxQuotaUsd).toFixed(2)
+      );
+
+      const netMarginTypicalPct =
+        p.monthlyPriceUsd > 0 ? Number(((netProfitTypicalUsd / p.monthlyPriceUsd) * 100).toFixed(1)) : 0;
+      const netMarginMaxQuotaPct =
+        p.monthlyPriceUsd > 0 ? Number(((netProfitMaxQuotaUsd / p.monthlyPriceUsd) * 100).toFixed(1)) : 0;
+
+      return {
+        ...p,
+        paymentProcessingFeeUsd,
+        directAiCostTypicalUsd,
+        directAiCostMaxQuotaUsd,
+        netProfitTypicalUsd,
+        netMarginTypicalPct,
+        netProfitMaxQuotaUsd,
+        netMarginMaxQuotaPct,
+      };
+    });
+
+    res.json({
+      organizationId: orgId,
+      brandId,
+      articleId,
+      totalActualSpendUsd: Number(totalActualSpendUsd.toFixed(6)),
+      articleActualSpendUsd: Number(articleActualSpendUsd.toFixed(6)),
+      totalApiCalls: usageRows.length,
+      steps,
+      scenarios,
+      planMargins,
+    });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }

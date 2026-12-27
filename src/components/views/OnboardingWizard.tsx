@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { supabase } from "../../lib/supabase/client.ts";
-import { Globe, Sparkles, Search, BarChart3, ArrowRight, CheckCircle2 } from "lucide-react";
+import { Globe, Sparkles, Search, BarChart3, ArrowRight, CheckCircle2, Upload } from "lucide-react";
 
 interface OnboardingWizardProps {
   onComplete: () => void;
@@ -10,6 +10,10 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
   const [step, setStep] = useState<"workspace" | "integrations">("workspace");
   const [brandName, setBrandName] = useState("");
   const [websiteUrl, setWebsiteUrl] = useState("");
+  const [linkedinUrl, setLinkedinUrl] = useState("");
+  const [xUrl, setXUrl] = useState("");
+  const [instagramUrl, setInstagramUrl] = useState("");
+  const [brandDocFile, setBrandDocFile] = useState<File | null>(null);
   const [industry, setIndustry] = useState("");
   const [audience, setAudience] = useState("");
   const [contentObjective, setContentObjective] = useState("");
@@ -66,6 +70,34 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
       });
       const payload = await res.json();
       if (!res.ok) throw new Error(payload.error || "Failed to initialize workspace.");
+
+      // Automatically run AI Brand Brain Agent on provided Website, Social Pages, and uploaded Document
+      if (
+        payload.brandId &&
+        (websiteUrl.trim() || linkedinUrl.trim() || xUrl.trim() || instagramUrl.trim() || brandDocFile)
+      ) {
+        try {
+          const formData = new FormData();
+          formData.append("websiteUrl", websiteUrl.trim());
+          formData.append(
+            "socialUrls",
+            JSON.stringify({
+              linkedin: linkedinUrl.trim(),
+              x: xUrl.trim(),
+              instagram: instagramUrl.trim(),
+            })
+          );
+          if (brandDocFile) formData.append("document", brandDocFile);
+          await fetch(`/api/brand-brain/${payload.brandId}/auto-fill`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+            body: formData,
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+
       setStep("integrations");
     } catch (err: unknown) {
       setError((err as Error).message);
@@ -149,14 +181,53 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
               />
             </div>
             <div>
-              <label className="block font-medium text-neutral-700 mb-1">Website URL (Optional)</label>
-              <input
-                type="text"
-                value={websiteUrl}
-                onChange={(e) => setWebsiteUrl(e.target.value)}
-                placeholder="https://yourdomain.com (leave blank if you don't have a website yet)"
-                className="w-full px-3 py-2 rounded-lg border border-neutral-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+              <label className="block font-medium text-neutral-700 mb-1">
+                Website URL &amp; Social Media Pages (AI Agent auto-fills your Brand Brain!)
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={websiteUrl}
+                  onChange={(e) => setWebsiteUrl(e.target.value)}
+                  placeholder="Website URL (e.g. https://yourdomain.com)"
+                  className="w-full px-3 py-2 rounded-lg border border-neutral-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <input
+                  type="url"
+                  value={linkedinUrl}
+                  onChange={(e) => setLinkedinUrl(e.target.value)}
+                  placeholder="LinkedIn Page URL (optional)"
+                  className="w-full px-3 py-2 rounded-lg border border-neutral-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <input
+                  type="url"
+                  value={xUrl}
+                  onChange={(e) => setXUrl(e.target.value)}
+                  placeholder="X / Twitter URL (optional)"
+                  className="w-full px-3 py-2 rounded-lg border border-neutral-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <input
+                  type="url"
+                  value={instagramUrl}
+                  onChange={(e) => setInstagramUrl(e.target.value)}
+                  placeholder="Instagram URL (optional)"
+                  className="w-full px-3 py-2 rounded-lg border border-neutral-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <label className="mt-2.5 px-3 py-2 border border-dashed border-indigo-300 bg-indigo-50/40 hover:bg-indigo-50 rounded-lg flex items-center gap-2 cursor-pointer text-indigo-800 font-medium">
+                <Upload className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span className="truncate">
+                  {brandDocFile
+                    ? `Attached: ${brandDocFile.name}`
+                    : "Or upload Brand Presentation / Technical Doc (.pdf, .pptx, .docx, .md — optional)"}
+                </span>
+                <input
+                  type="file"
+                  accept=".pdf,.docx,.pptx,.xlsx,.csv,.md,.txt,.html"
+                  onChange={(e) => setBrandDocFile(e.target.files?.[0] || null)}
+                  className="hidden"
+                />
+              </label>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 import { supabase } from "../../lib/supabase/client.ts";
+import { PageTutorial } from "../common/PageTutorial.tsx";
 import type { OverviewSummary } from "../../server/routes/overview.ts";
 
 const EMPTY_ID = "00000000-0000-0000-0000-000000000000";
@@ -95,6 +96,28 @@ export function HomeView() {
 
   return (
     <div id="home-view" className="p-8 max-w-6xl mx-auto space-y-8">
+      <PageTutorial
+        pageKey="overview"
+        title="Overview: Your Daily Command Center"
+        subtitle="See what's moving across Ideation, In-Progress, Approval, and Published at a glance."
+        steps={[
+          {
+            title: "Check Pipeline Health",
+            description: "Click any stage tile below to jump directly to active ideas, drafts, or scheduled posts.",
+          },
+          {
+            title: "Review Top Signal",
+            description: "Promote your highest-priority content opportunity straight into Content Studio.",
+            actionLabel: "Open Pipeline",
+            onAction: () => navigate({ view: "content", section: "pipeline" }),
+          },
+          {
+            title: "Track Direct Cost & Margin",
+            description: "Use 'Costing & Margin' in the top header anytime to inspect per-step AI costs.",
+          },
+        ]}
+      />
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">

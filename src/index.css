@@ -76,6 +76,42 @@ button[class*="bg-slate-900"]:active:not(:disabled) {
   box-shadow: 0 1px 0 #0c0a09;
 }
 
+/* Smooth Engaging Page & Tab Transitions */
+@keyframes omniPageEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.996);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes omniTopProgress {
+  0% {
+    transform: scaleX(0.15);
+    opacity: 0.95;
+  }
+  60% {
+    transform: scaleX(0.85);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+.omni-page-enter {
+  animation: omniPageEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.omni-top-shimmer {
+  transform-origin: left center;
+  animation: omniTopProgress 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 /* Subtle clean scrollbars */
 ::-webkit-scrollbar {
   width: 7px;

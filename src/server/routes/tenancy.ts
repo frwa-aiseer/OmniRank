@@ -1,10 +1,62 @@
+import crypto from "node:crypto";
 import { Router, Request, Response } from "express";
 import { tenancyRepo, TenancyAuthorizationError } from "../auth/tenancy.ts";
 import { authenticateRequest } from "../auth/middleware.ts";
 import { getServerEnv } from "../env.ts";
-import { isLiveSupabaseConfigured } from "../supabase/client.ts";
+import { isLiveSupabaseConfigured, createScopedUserSupabaseClient, getAdminSupabaseClient } from "../supabase/client.ts";
 
 export const tenancyRouter = Router();
+
+// In-memory fallback store for invitations when running in Demo Mode or before hosted migration 00027 is applied
+interface StoredInvitation {
+  id: string;
+  organizationId: string;
+  brandId: string | null;
+  email: string;
+  orgRole: string;
+  brandRole: string | null;
+  inviteToken: string;
+  status: "pending" | "accepted" | "revoked";
+  invitedBy: string;
+  createdAt: string;
+  expiresAt: string;
+}
+const fallbackInvitationsStore = new Map<string, StoredInvitation>();
+
+const PLAN_BRAND_WEBSITE_LIMITS: Record<string, { name: string; maxBrands: number; maxWebsites: number }> = {
+  alpha_free: { name: "Spark Free", maxBrands: 1, maxWebsites: 1 },
+  starter_sandbox: { name: "Launchpad", maxBrands: 2, maxWebsites: 2 },
+  growth_sandbox: { name: "Velocity Pro", maxBrands: 5, maxWebsites: 5 },
+  scale_sandbox: { name: "Empire Scale", maxBrands: 15, maxWebsites: 15 },
+};
+
+async function resolveOrgSubscriptionPlanLimits(orgId: string): Promise<{ planCode: string; planName: string; maxBrands: number; maxWebsites: number }> {
+  if (!isLiveSupabaseConfigured()) {
+    return { planCode: "alpha_free", planName: "Spark Free", maxBrands: 1, maxWebsites: 1 };
+  }
+  try {
+    const adminDb = getAdminSupabaseClient();
+    const { data: sub } = await adminDb
+      .from("org_subscriptions")
+      .select("plan_code, status, entitlement_state")
+      .eq("organization_id", orgId)
+      .maybeSingle();
+
+    const code =
+      !sub || sub.status === "canceled" || sub.entitlement_state === "free_fallback"
+        ? "alpha_free"
+        : String(sub.plan_code || "alpha_free");
+    const mapped = PLAN_BRAND_WEBSITE_LIMITS[code] || PLAN_BRAND_WEBSITE_LIMITS.alpha_free;
+    return {
+      planCode: code,
+      planName: mapped.name,
+      maxBrands: mapped.maxBrands,
+      maxWebsites: mapped.maxWebsites,
+    };
+  } catch {
+    return { planCode: "alpha_free", planName: "Spark Free", maxBrands: 1, maxWebsites: 1 };
+  }
+}
 
 // Apply Supabase authentication middleware to all tenancy routes
 tenancyRouter.use(authenticateRequest);
@@ -94,7 +146,7 @@ tenancyRouter.get("/organizations/:orgId/brands", async (req: Request, res: Resp
   }
 });
 
-// 6. Create brand under an organization
+// 6. Create brand under an organization (enforces active subscription plan maxBrands limit)
 tenancyRouter.post("/organizations/:orgId/brands", async (req: Request, res: Response) => {
   try {
     const ctx = req.securityContext!;
@@ -102,6 +154,23 @@ tenancyRouter.post("/organizations/:orgId/brands", async (req: Request, res: Res
     if (!name || !slug || !primaryDomain) {
       return res.status(400).json({ error: "Name, slug, and primary domain are required" });
     }
+
+    const existingBrands = await tenancyRepo.getBrandsAsync(ctx, req.params.orgId, req.token);
+    const limits = await resolveOrgSubscriptionPlanLimits(req.params.orgId);
+    if (!ctx.isServiceRole && existingBrands.length >= limits.maxBrands) {
+      return res.status(402).json({
+        error: `Your ${limits.planName} plan includes up to ${limits.maxBrands} brand${limits.maxBrands === 1 ? "" : "s"} (${existingBrands.length}/${limits.maxBrands} used). Upgrade to Launchpad or Velocity Pro to add more brands.`,
+        code: "PLAN_LIMIT_REACHED",
+        limitType: "brand",
+        currentCount: existingBrands.length,
+        maxAllowed: limits.maxBrands,
+        currentPlanCode: limits.planCode,
+        currentPlanName: limits.planName,
+        suggestedPlanCode: "starter_sandbox",
+        suggestedPlanName: "Launchpad",
+      });
+    }
+
     const brand = await tenancyRepo.createBrandAsync(ctx, req.params.orgId, name, slug, primaryDomain, industry, req.token);
     res.status(201).json({ brand });
   } catch (err: any) {
@@ -165,7 +234,7 @@ tenancyRouter.get("/brands/:brandId/websites", async (req: Request, res: Respons
   }
 });
 
-// 8. Register website for a brand
+// 8. Register website for a brand (enforces active subscription plan maxWebsites limit)
 tenancyRouter.post("/brands/:brandId/websites", async (req: Request, res: Response) => {
   try {
     const ctx = req.securityContext!;
@@ -173,6 +242,31 @@ tenancyRouter.post("/brands/:brandId/websites", async (req: Request, res: Respon
     if (!domain) {
       return res.status(400).json({ error: "Domain is required" });
     }
+
+    const orgId = await tenancyRepo.resolveBrandOrganizationAsync(req.params.brandId, req.token, ctx.isServiceRole);
+    if (orgId && !ctx.isServiceRole) {
+      const limits = await resolveOrgSubscriptionPlanLimits(orgId);
+      const orgBrands = await tenancyRepo.getBrandsAsync(ctx, orgId, req.token);
+      let totalOrgWebsites = 0;
+      for (const b of orgBrands) {
+        const bw = await tenancyRepo.getWebsitesAsync(ctx, b.id, req.token);
+        totalOrgWebsites += bw.length;
+      }
+      if (totalOrgWebsites >= limits.maxWebsites) {
+        return res.status(402).json({
+          error: `Your ${limits.planName} plan includes up to ${limits.maxWebsites} website${limits.maxWebsites === 1 ? "" : "s"} (${totalOrgWebsites}/${limits.maxWebsites} used). Upgrade to Launchpad or Velocity Pro to connect more websites.`,
+          code: "PLAN_LIMIT_REACHED",
+          limitType: "website",
+          currentCount: totalOrgWebsites,
+          maxAllowed: limits.maxWebsites,
+          currentPlanCode: limits.planCode,
+          currentPlanName: limits.planName,
+          suggestedPlanCode: "starter_sandbox",
+          suggestedPlanName: "Launchpad",
+        });
+      }
+    }
+
     const website = await tenancyRepo.createWebsiteAsync(ctx, req.params.brandId, domain, sitemapUrl, req.token);
     res.status(201).json({ website });
   } catch (err: any) {
@@ -632,5 +726,412 @@ tenancyRouter.post("/onboarding/step", async (req: Request, res: Response) => {
     });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ============================================================================
+// 9. Workspace Team Invitations (Organization & Brand Invites by Email)
+// ============================================================================
+
+function buildInviteUrl(req: Request, token: string): string {
+  const envUrl = getServerEnv().APP_URL;
+  const origin =
+    envUrl && !envUrl.includes("localhost")
+      ? envUrl.replace(/\/$/, "")
+      : `${req.protocol}://${req.get("host") || "localhost:3000"}`;
+  return `${origin}/?invite=${encodeURIComponent(token)}`;
+}
+
+tenancyRouter.get("/organizations/:orgId/invitations", async (req: Request, res: Response) => {
+  try {
+    const ctx = req.securityContext!;
+    if (!ctx.isAuthenticated || !ctx.userId) return void res.status(401).json({ error: "Authentication required" });
+    const { orgId } = req.params;
+    const role = await tenancyRepo.getOrgRoleAsync(orgId, ctx.userId, req.token, ctx.isServiceRole);
+    if (!role && !ctx.isServiceRole) return void res.status(403).json({ error: "Forbidden" });
+
+    if (isLiveSupabaseConfigured()) {
+      const db = createScopedUserSupabaseClient(req.token);
+      const { data, error } = await db
+        .from("workspace_invitations")
+        .select("*")
+        .eq("organization_id", orgId)
+        .is("brand_id", null)
+        .eq("status", "pending")
+        .order("created_at", { ascending: false });
+      if (!error && data) {
+        return void res.json({
+          invitations: data.map((row) => ({
+            id: row.id,
+            organizationId: row.organization_id,
+            brandId: row.brand_id,
+            email: row.email,
+            orgRole: row.org_role,
+            brandRole: row.brand_role,
+            status: row.status,
+            inviteUrl: buildInviteUrl(req, row.invite_token),
+            createdAt: row.created_at,
+            expiresAt: row.expires_at,
+          })),
+        });
+      }
+    }
+
+    const mem = Array.from(fallbackInvitationsStore.values()).filter(
+      (i) => i.organizationId === orgId && !i.brandId && i.status === "pending"
+    );
+    res.json({
+      invitations: mem.map((i) => ({ ...i, inviteUrl: buildInviteUrl(req, i.inviteToken) })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+tenancyRouter.post("/organizations/:orgId/invitations", async (req: Request, res: Response) => {
+  try {
+    const ctx = req.securityContext!;
+    if (!ctx.isAuthenticated || !ctx.userId) return void res.status(401).json({ error: "Authentication required" });
+    const { orgId } = req.params;
+    const orgRole = await tenancyRepo.getOrgRoleAsync(orgId, ctx.userId, req.token, ctx.isServiceRole);
+    if (orgRole !== "owner" && orgRole !== "admin" && !ctx.isServiceRole) {
+      return void res.status(403).json({ error: "Only Organization Owners or Admins can invite organization members." });
+    }
+
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const targetRole = (["owner", "admin", "member"].includes(req.body?.role) ? req.body.role : "member") as "owner" | "admin" | "member";
+    if (!email || !email.includes("@")) {
+      return void res.status(400).json({ error: "Valid email address is required" });
+    }
+
+    if (isLiveSupabaseConfigured()) {
+      const adminDb = getAdminSupabaseClient();
+      // 1. Check if invited user already exists in profiles -> add directly!
+      const { data: existingProfile } = await adminDb
+        .from("profiles")
+        .select("id, email, full_name, created_at, updated_at")
+        .ilike("email", email)
+        .maybeSingle();
+
+      if (existingProfile?.id) {
+        const member = await tenancyRepo.addOrganizationMemberAsync(ctx, orgId, existingProfile.id, targetRole, req.token);
+        return void res.status(201).json({
+          addedDirectly: true,
+          member,
+          message: `${email} is already registered on OmniRank and has been added to the organization as ${targetRole}.`,
+        });
+      }
+
+      // 2. Otherwise create a pending workspace invitation
+      const inviteToken = `inv_${crypto.randomBytes(18).toString("hex")}`;
+      const expiresAt = new Date(Date.now() + 14 * 86400_000).toISOString();
+      const db = createScopedUserSupabaseClient(req.token);
+      const { data: inserted, error: invErr } = await db
+        .from("workspace_invitations")
+        .insert({
+          organization_id: orgId,
+          brand_id: null,
+          email,
+          org_role: targetRole,
+          brand_role: null,
+          invite_token: inviteToken,
+          status: "pending",
+          invited_by: ctx.userId,
+          expires_at: expiresAt,
+        })
+        .select("*")
+        .single();
+
+      const inviteUrl = buildInviteUrl(req, inviteToken);
+      if (!invErr && inserted) {
+        return void res.status(201).json({
+          addedDirectly: false,
+          invitation: {
+            id: inserted.id,
+            organizationId: inserted.organization_id,
+            brandId: null,
+            email: inserted.email,
+            orgRole: inserted.org_role,
+            status: inserted.status,
+            inviteUrl,
+            createdAt: inserted.created_at,
+            expiresAt: inserted.expires_at,
+          },
+          inviteUrl,
+          message: `Invitation created for ${email}. Share the invite link below to grant instant ${targetRole} access.`,
+        });
+      }
+
+      // Resilient fallback if hosted DB does not have migration 00027 applied yet
+      const fallbackItem: StoredInvitation = {
+        id: crypto.randomUUID(),
+        organizationId: orgId,
+        brandId: null,
+        email,
+        orgRole: targetRole,
+        brandRole: null,
+        inviteToken,
+        status: "pending",
+        invitedBy: ctx.userId,
+        createdAt: new Date().toISOString(),
+        expiresAt,
+      };
+      fallbackInvitationsStore.set(fallbackItem.id, fallbackItem);
+      return void res.status(201).json({
+        addedDirectly: false,
+        invitation: { ...fallbackItem, inviteUrl },
+        inviteUrl,
+        message: `Invitation created for ${email}. Share the invite link below to grant instant ${targetRole} access.`,
+      });
+    }
+
+    // Demo mode
+    const inviteToken = `inv_${crypto.randomBytes(12).toString("hex")}`;
+    const item: StoredInvitation = {
+      id: crypto.randomUUID(),
+      organizationId: orgId,
+      brandId: null,
+      email,
+      orgRole: targetRole,
+      brandRole: null,
+      inviteToken,
+      status: "pending",
+      invitedBy: ctx.userId,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 14 * 86400_000).toISOString(),
+    };
+    fallbackInvitationsStore.set(item.id, item);
+    const inviteUrl = buildInviteUrl(req, inviteToken);
+    res.status(201).json({
+      addedDirectly: false,
+      invitation: { ...item, inviteUrl },
+      inviteUrl,
+      message: `Invitation created for ${email}.`,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || "Failed to send invitation" });
+  }
+});
+
+tenancyRouter.delete("/organizations/:orgId/invitations/:inviteId", async (req: Request, res: Response) => {
+  try {
+    const ctx = req.securityContext!;
+    if (!ctx.isAuthenticated || !ctx.userId) return void res.status(401).json({ error: "Authentication required" });
+    const { orgId, inviteId } = req.params;
+    const orgRole = await tenancyRepo.getOrgRoleAsync(orgId, ctx.userId, req.token, ctx.isServiceRole);
+    if (orgRole !== "owner" && orgRole !== "admin" && !ctx.isServiceRole) {
+      return void res.status(403).json({ error: "Forbidden" });
+    }
+    if (isLiveSupabaseConfigured()) {
+      const db = createScopedUserSupabaseClient(req.token);
+      await db.from("workspace_invitations").delete().eq("id", inviteId).eq("organization_id", orgId);
+    }
+    fallbackInvitationsStore.delete(inviteId);
+    res.json({ success: true, revokedId: inviteId });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+tenancyRouter.get("/brands/:brandId/invitations", async (req: Request, res: Response) => {
+  try {
+    const ctx = req.securityContext!;
+    if (!ctx.isAuthenticated || !ctx.userId) return void res.status(401).json({ error: "Authentication required" });
+    const { brandId } = req.params;
+    const canAccess = await tenancyRepo.canAccessBrandAsync(brandId, ctx.userId, req.token, ctx.isServiceRole);
+    if (!canAccess) return void res.status(403).json({ error: "Forbidden" });
+
+    if (isLiveSupabaseConfigured()) {
+      const db = createScopedUserSupabaseClient(req.token);
+      const { data, error } = await db
+        .from("workspace_invitations")
+        .select("*")
+        .eq("brand_id", brandId)
+        .eq("status", "pending")
+        .order("created_at", { ascending: false });
+      if (!error && data) {
+        return void res.json({
+          invitations: data.map((row) => ({
+            id: row.id,
+            organizationId: row.organization_id,
+            brandId: row.brand_id,
+            email: row.email,
+            orgRole: row.org_role,
+            brandRole: row.brand_role,
+            status: row.status,
+            inviteUrl: buildInviteUrl(req, row.invite_token),
+            createdAt: row.created_at,
+            expiresAt: row.expires_at,
+          })),
+        });
+      }
+    }
+
+    const mem = Array.from(fallbackInvitationsStore.values()).filter(
+      (i) => i.brandId === brandId && i.status === "pending"
+    );
+    res.json({
+      invitations: mem.map((i) => ({ ...i, inviteUrl: buildInviteUrl(req, i.inviteToken) })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+tenancyRouter.post("/brands/:brandId/invitations", async (req: Request, res: Response) => {
+  try {
+    const ctx = req.securityContext!;
+    if (!ctx.isAuthenticated || !ctx.userId) return void res.status(401).json({ error: "Authentication required" });
+    const { brandId } = req.params;
+    const orgId = await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token, ctx.isServiceRole);
+    if (!orgId) return void res.status(404).json({ error: "Brand not found" });
+
+    const orgRole = await tenancyRepo.getOrgRoleAsync(orgId, ctx.userId, req.token, ctx.isServiceRole);
+    const brandRole = await tenancyRepo.getBrandRoleAsync(brandId, ctx.userId, req.token, ctx.isServiceRole);
+    const canInvite = orgRole === "owner" || orgRole === "admin" || brandRole === "strategist" || ctx.isServiceRole;
+    if (!canInvite) {
+      return void res.status(403).json({ error: "Only Brand Strategists or Org Admins can invite brand members." });
+    }
+
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const targetBrandRole = (
+      ["strategist", "writer", "reviewer", "viewer"].includes(req.body?.role) ? req.body.role : "writer"
+    ) as "strategist" | "writer" | "reviewer" | "viewer";
+    if (!email || !email.includes("@")) {
+      return void res.status(400).json({ error: "Valid email address is required" });
+    }
+
+    if (isLiveSupabaseConfigured()) {
+      const adminDb = getAdminSupabaseClient();
+      const { data: existingProfile } = await adminDb
+        .from("profiles")
+        .select("id, email, full_name")
+        .ilike("email", email)
+        .maybeSingle();
+
+      if (existingProfile?.id) {
+        // Ensure org membership exists first so tenant hierarchy holds
+        try {
+          await tenancyRepo.addOrganizationMemberAsync(ctx, orgId, existingProfile.id, "member", req.token);
+        } catch {
+          // already an org member
+        }
+        const member = await tenancyRepo.addBrandMemberAsync(ctx, brandId, existingProfile.id, targetBrandRole, req.token);
+        return void res.status(201).json({
+          addedDirectly: true,
+          member,
+          message: `${email} is already registered on OmniRank and has been added to this brand as ${targetBrandRole}.`,
+        });
+      }
+
+      const inviteToken = `inv_${crypto.randomBytes(18).toString("hex")}`;
+      const expiresAt = new Date(Date.now() + 14 * 86400_000).toISOString();
+      const db = createScopedUserSupabaseClient(req.token);
+      const { data: inserted, error: invErr } = await db
+        .from("workspace_invitations")
+        .insert({
+          organization_id: orgId,
+          brand_id: brandId,
+          email,
+          org_role: "member",
+          brand_role: targetBrandRole,
+          invite_token: inviteToken,
+          status: "pending",
+          invited_by: ctx.userId,
+          expires_at: expiresAt,
+        })
+        .select("*")
+        .single();
+
+      const inviteUrl = buildInviteUrl(req, inviteToken);
+      if (!invErr && inserted) {
+        return void res.status(201).json({
+          addedDirectly: false,
+          invitation: {
+            id: inserted.id,
+            organizationId: inserted.organization_id,
+            brandId: inserted.brand_id,
+            email: inserted.email,
+            orgRole: inserted.org_role,
+            brandRole: inserted.brand_role,
+            status: inserted.status,
+            inviteUrl,
+            createdAt: inserted.created_at,
+            expiresAt: inserted.expires_at,
+          },
+          inviteUrl,
+          message: `Brand invitation created for ${email}. Share the invite link below to grant ${targetBrandRole} access.`,
+        });
+      }
+
+      const fallbackItem: StoredInvitation = {
+        id: crypto.randomUUID(),
+        organizationId: orgId,
+        brandId,
+        email,
+        orgRole: "member",
+        brandRole: targetBrandRole,
+        inviteToken,
+        status: "pending",
+        invitedBy: ctx.userId,
+        createdAt: new Date().toISOString(),
+        expiresAt,
+      };
+      fallbackInvitationsStore.set(fallbackItem.id, fallbackItem);
+      return void res.status(201).json({
+        addedDirectly: false,
+        invitation: { ...fallbackItem, inviteUrl },
+        inviteUrl,
+        message: `Brand invitation created for ${email}. Share the invite link below to grant ${targetBrandRole} access.`,
+      });
+    }
+
+    const inviteToken = `inv_${crypto.randomBytes(12).toString("hex")}`;
+    const item: StoredInvitation = {
+      id: crypto.randomUUID(),
+      organizationId: orgId,
+      brandId,
+      email,
+      orgRole: "member",
+      brandRole: targetBrandRole,
+      inviteToken,
+      status: "pending",
+      invitedBy: ctx.userId,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 14 * 86400_000).toISOString(),
+    };
+    fallbackInvitationsStore.set(item.id, item);
+    const inviteUrl = buildInviteUrl(req, inviteToken);
+    res.status(201).json({
+      addedDirectly: false,
+      invitation: { ...item, inviteUrl },
+      inviteUrl,
+      message: `Brand invitation created for ${email}.`,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || "Failed to send brand invitation" });
+  }
+});
+
+tenancyRouter.delete("/brands/:brandId/invitations/:inviteId", async (req: Request, res: Response) => {
+  try {
+    const ctx = req.securityContext!;
+    if (!ctx.isAuthenticated || !ctx.userId) return void res.status(401).json({ error: "Authentication required" });
+    const { brandId, inviteId } = req.params;
+    const orgId = await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token, ctx.isServiceRole);
+    if (!orgId) return void res.status(404).json({ error: "Brand not found" });
+    const orgRole = await tenancyRepo.getOrgRoleAsync(orgId, ctx.userId, req.token, ctx.isServiceRole);
+    const brandRole = await tenancyRepo.getBrandRoleAsync(brandId, ctx.userId, req.token, ctx.isServiceRole);
+    if (orgRole !== "owner" && orgRole !== "admin" && brandRole !== "strategist" && !ctx.isServiceRole) {
+      return void res.status(403).json({ error: "Forbidden" });
+    }
+    if (isLiveSupabaseConfigured()) {
+      const db = createScopedUserSupabaseClient(req.token);
+      await db.from("workspace_invitations").delete().eq("id", inviteId).eq("brand_id", brandId);
+    }
+    fallbackInvitationsStore.delete(inviteId);
+    res.json({ success: true, revokedId: inviteId });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
   }
 });

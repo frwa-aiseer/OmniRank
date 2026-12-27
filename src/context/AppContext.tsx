@@ -27,6 +27,22 @@ import {
 import { supabase } from "../lib/supabase/client.ts";
 import { isLiveBrowserSupabaseConfigured } from "../lib/env.ts";
 
+import { UpgradeLimitInfo } from "../components/common/UpgradePlanModal.tsx";
+
+export interface TeamInviteResult {
+  addedDirectly: boolean;
+  inviteUrl?: string;
+  message: string;
+  invitation?: {
+    id: string;
+    email: string;
+    orgRole?: string;
+    brandRole?: string | null;
+    inviteUrl?: string;
+    createdAt: string;
+  };
+}
+
 interface AppContextType {
   currentView: CanonicalAppView;
   navState: NavigationState;
@@ -51,10 +67,16 @@ interface AppContextType {
   setCurrentUserRole: (orgRole: OrgRole, brandRole: BrandRole) => void;
   orgMembers: OrganizationMember[];
   brandMembers: BrandMember[];
-  addOrgMember: (email: string, role: OrgRole) => void;
+  addOrgMember: (email: string, role: OrgRole) => Promise<TeamInviteResult>;
   removeOrgMember: (memberId: string) => Promise<void>;
-  addBrandMember: (email: string, role: BrandRole) => void;
+  addBrandMember: (email: string, role: BrandRole) => Promise<TeamInviteResult>;
   removeBrandMember: (memberId: string) => Promise<void>;
+  openCostModal: (articleId?: string, articleTitle?: string) => void;
+  closeCostModal: () => void;
+  costModalState: { isOpen: boolean; articleId?: string; articleTitle?: string };
+  upgradeModalInfo: UpgradeLimitInfo | null;
+  showUpgradeModal: (info: UpgradeLimitInfo) => void;
+  closeUpgradeModal: () => void;
   articles: ArticleDocument[];
   createArticle: (data: Omit<ArticleDocument, "id" | "brandId" | "createdAt" | "updatedAt">) => Promise<ArticleDocument>;
   updateArticle: (articleId: string, updates: Partial<ArticleDocument>) => Promise<void>;
@@ -204,6 +226,23 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const isLiveSupabase = isLiveBrowserSupabaseConfigured();
+  const [costModalState, setCostModalState] = useState<{ isOpen: boolean; articleId?: string; articleTitle?: string }>({
+    isOpen: false,
+  });
+  const [upgradeModalInfo, setUpgradeModalInfo] = useState<UpgradeLimitInfo | null>(null);
+
+  const openCostModal = useCallback((articleId?: string, articleTitle?: string) => {
+    setCostModalState({ isOpen: true, articleId, articleTitle });
+  }, []);
+  const closeCostModal = useCallback(() => {
+    setCostModalState({ isOpen: false });
+  }, []);
+  const showUpgradeModal = useCallback((info: UpgradeLimitInfo) => {
+    setUpgradeModalInfo(info);
+  }, []);
+  const closeUpgradeModal = useCallback(() => {
+    setUpgradeModalInfo(null);
+  }, []);
 
   const initialNavFromUrl =
     typeof window !== "undefined"
@@ -964,6 +1003,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
+        if (res.status === 402 || errorData.code === "PLAN_LIMIT_REACHED") {
+          showUpgradeModal({
+            limitType: "brand",
+            currentCount: Number(errorData.currentCount ?? brands.filter((b) => b.organizationId === orgId).length),
+            maxAllowed: Number(errorData.maxAllowed ?? 1),
+            currentPlanName: String(errorData.currentPlanName || "Spark Free"),
+            suggestedPlanCode: String(errorData.suggestedPlanCode || "starter_sandbox"),
+            suggestedPlanName: String(errorData.suggestedPlanName || "Launchpad"),
+            message: errorData.error,
+          });
+        }
         throw new Error(errorData.error || `Failed to create brand (${res.status})`);
       }
       const data = await res.json();
@@ -976,9 +1026,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return brand;
     }
 
+    const orgId = currentOrg?.id || placeholderEmptyOrg.id;
+    const orgBrands = brands.filter((b) => b.organizationId === orgId);
+    if (orgBrands.length >= 1) {
+      const msg = "Your Spark Free plan includes 1 brand workspace. Upgrade to Launchpad or Velocity Pro to add more brands.";
+      showUpgradeModal({
+        limitType: "brand",
+        currentCount: orgBrands.length,
+        maxAllowed: 1,
+        currentPlanName: "Spark Free",
+        suggestedPlanCode: "starter_sandbox",
+        suggestedPlanName: "Launchpad",
+        message: msg,
+      });
+      throw new Error(msg);
+    }
+
     const newBrand: Brand = {
       id: crypto.randomUUID(),
-      organizationId: currentOrg?.id || placeholderEmptyOrg.id,
+      organizationId: orgId,
       name,
       slug,
       primaryDomain,
@@ -1030,6 +1096,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
+        if (res.status === 402 || errorData.code === "PLAN_LIMIT_REACHED") {
+          showUpgradeModal({
+            limitType: "website",
+            currentCount: Number(errorData.currentCount ?? websites.filter((w) => w.organizationId === currentOrg?.id).length),
+            maxAllowed: Number(errorData.maxAllowed ?? 1),
+            currentPlanName: String(errorData.currentPlanName || "Spark Free"),
+            suggestedPlanCode: String(errorData.suggestedPlanCode || "starter_sandbox"),
+            suggestedPlanName: String(errorData.suggestedPlanName || "Launchpad"),
+            message: errorData.error,
+          });
+        }
         throw new Error(errorData.error || `Failed to register website (${res.status})`);
       }
       const data = await res.json();
@@ -1042,9 +1119,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return website;
     }
 
+    const orgId = currentOrg?.id || placeholderEmptyOrg.id;
+    const orgWebsites = websites.filter((w) => w.organizationId === orgId);
+    if (orgWebsites.length >= 1) {
+      const msg = "Your Spark Free plan includes 1 registered website. Upgrade to Launchpad or Velocity Pro to connect more websites.";
+      showUpgradeModal({
+        limitType: "website",
+        currentCount: orgWebsites.length,
+        maxAllowed: 1,
+        currentPlanName: "Spark Free",
+        suggestedPlanCode: "starter_sandbox",
+        suggestedPlanName: "Launchpad",
+        message: msg,
+      });
+      throw new Error(msg);
+    }
+
     const newWebsite: Website = {
       id: crypto.randomUUID(),
-      organizationId: currentOrg?.id || placeholderEmptyOrg.id,
+      organizationId: orgId,
       brandId: currentBrand?.id || placeholderEmptyBrand.id,
       domain,
       sitemapUrl,
@@ -1088,9 +1181,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
   };
 
-  const addOrgMember = (email: string, role: OrgRole) => {
+  const addOrgMember = async (email: string, role: OrgRole): Promise<TeamInviteResult> => {
     if (isLiveSupabase) {
-      throw new Error("Team invitations will be implemented in a later packet");
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      const res = await fetch(`/api/tenancy/organizations/${currentOrg?.id}/invitations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ email, role }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to invite member (${res.status})`);
+      }
+      if (data.addedDirectly && data.member) {
+        setOrgMembers((prev) => [...prev.filter((m) => m.id !== data.member.id), data.member]);
+      }
+      return {
+        addedDirectly: Boolean(data.addedDirectly),
+        inviteUrl: data.inviteUrl,
+        invitation: data.invitation,
+        message: data.message || `Invitation sent to ${email}.`,
+      };
     }
     const newMember: OrganizationMember = {
       id: crypto.randomUUID(),
@@ -1107,6 +1222,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       },
     };
     setOrgMembers((prev) => [...prev, newMember]);
+    return {
+      addedDirectly: true,
+      message: `${email} added to organization as ${role}.`,
+    };
   };
 
   const removeOrgMember = async (memberId: string): Promise<void> => {
@@ -1128,9 +1247,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setOrgMembers((prev) => prev.filter((m) => m.id !== memberId));
   };
 
-  const addBrandMember = (email: string, role: BrandRole) => {
+  const addBrandMember = async (email: string, role: BrandRole): Promise<TeamInviteResult> => {
     if (isLiveSupabase) {
-      throw new Error("Team invitations will be implemented in a later packet");
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      const res = await fetch(`/api/tenancy/brands/${currentBrand?.id}/invitations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ email, role }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Failed to invite brand member (${res.status})`);
+      }
+      if (data.addedDirectly && data.member) {
+        setBrandMembers((prev) => [...prev.filter((m) => m.id !== data.member.id), data.member]);
+      }
+      return {
+        addedDirectly: Boolean(data.addedDirectly),
+        inviteUrl: data.inviteUrl,
+        invitation: data.invitation,
+        message: data.message || `Brand invitation sent to ${email}.`,
+      };
     }
     const newMember: BrandMember = {
       id: crypto.randomUUID(),
@@ -1147,6 +1288,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       },
     };
     setBrandMembers((prev) => [...prev, newMember]);
+    return {
+      addedDirectly: true,
+      message: `${email} added to brand as ${role}.`,
+    };
   };
 
   const removeBrandMember = async (memberId: string): Promise<void> => {
@@ -1215,6 +1360,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         refreshRlsStatus,
         signOut,
         loadDemoWorkspace,
+        openCostModal,
+        closeCostModal,
+        costModalState,
+        upgradeModalInfo,
+        showUpgradeModal,
+        closeUpgradeModal,
       }}
     >
       {children}

@@ -12,9 +12,11 @@ import {
   Loader2,
   Ban,
   Link2,
+  Upload,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext";
 import { supabase } from "../../lib/supabase/client";
+import { PageTutorial } from "../common/PageTutorial";
 import {
   BrandBrainKnowledge,
   BrandProduct,
@@ -82,6 +84,7 @@ export function BrandBrainView() {
   const [autoFillX, setAutoFillX] = useState("");
   const [autoFillInstagram, setAutoFillInstagram] = useState("");
   const [autoFillFacebook, setAutoFillFacebook] = useState("");
+  const [autoFillDocFile, setAutoFillDocFile] = useState<File | null>(null);
   const [autoFillingBrain, setAutoFillingBrain] = useState(false);
   const [autoFillError, setAutoFillError] = useState<string | null>(null);
 
@@ -260,24 +263,35 @@ export function BrandBrainView() {
     setAutoFillingBrain(true);
     setAutoFillError(null);
     try {
+      const headers = await getHeaders();
+      const formData = new FormData();
+      formData.append("websiteUrl", autoFillWebsite.trim());
+      formData.append(
+        "socialUrls",
+        JSON.stringify({
+          linkedin: autoFillLinkedin.trim(),
+          x: autoFillX.trim(),
+          instagram: autoFillInstagram.trim(),
+          facebook: autoFillFacebook.trim(),
+        })
+      );
+      if (autoFillDocFile) {
+        formData.append("document", autoFillDocFile);
+      }
+      const authOnlyHeaders: Record<string, string> = {};
+      if (headers.Authorization) authOnlyHeaders.Authorization = headers.Authorization;
+
       const res = await fetch(`/api/brand-brain/${brandId}/auto-fill`, {
         method: "POST",
-        headers: await getHeaders(),
-        body: JSON.stringify({
-          websiteUrl: autoFillWebsite.trim(),
-          socialUrls: {
-            linkedin: autoFillLinkedin.trim(),
-            x: autoFillX.trim(),
-            instagram: autoFillInstagram.trim(),
-            facebook: autoFillFacebook.trim(),
-          },
-        }),
+        headers: authOnlyHeaders,
+        body: formData,
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Unable to auto-fill Brand Brain");
       showNotification(
-        `Brand Brain auto-filled from ${data.sourcesScanned} source(s) (${data.productsAdded} offerings & ${data.audiencesAdded} audiences added).`
+        `Brand Brain auto-filled from ${data.sourcesScanned} source(s) (${data.productsAdded} offerings & ${data.audiencesAdded} audiences added · Direct AI Cost: $${Number(data.directCostUsd ?? 0).toFixed(4)}).`
       );
+      setAutoFillDocFile(null);
       await loadKnowledge();
       await loadWebsitePages();
     } catch (err: unknown) {
@@ -354,6 +368,28 @@ export function BrandBrainView() {
 
   return (
     <div id="brand-brain-view" className="p-8 max-w-6xl mx-auto space-y-6">
+      <PageTutorial
+        pageKey="brand-brain"
+        title="Brand Brain: Zero-Effort Brand Intelligence Setup"
+        subtitle="Teach OmniRank your identity once — every signal, outline, and article adapts to it automatically."
+        steps={[
+          {
+            title: "Paste Website & Social Links",
+            description: "Enter your website URL and LinkedIn, X, Instagram, or Facebook pages in the Auto-Fill card below.",
+          },
+          {
+            title: "Upload Deck or Tech Doc",
+            description: "Optionally attach a presentation (.pptx), PDF, DOCX, or spec sheet so the agent learns your products deeply.",
+          },
+          {
+            title: "Click Auto-Fill Brand Brain",
+            description: "Our Brand Agent populates your mission, voice, products, and audiences automatically — ready for Content Studio!",
+            actionLabel: "Go to Content Pipeline",
+            onAction: () => navigate({ view: "content", section: "pipeline" }),
+          },
+        ]}
+      />
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">
@@ -432,7 +468,15 @@ export function BrandBrainView() {
                   </div>
                   <button
                     type="submit"
-                    disabled={autoFillingBrain || (!autoFillWebsite.trim() && !autoFillLinkedin.trim() && !autoFillX.trim() && !autoFillInstagram.trim() && !autoFillFacebook.trim())}
+                    disabled={
+                      autoFillingBrain ||
+                      (!autoFillWebsite.trim() &&
+                        !autoFillLinkedin.trim() &&
+                        !autoFillX.trim() &&
+                        !autoFillInstagram.trim() &&
+                        !autoFillFacebook.trim() &&
+                        !autoFillDocFile)
+                    }
                     className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 transition cursor-pointer shrink-0"
                   >
                     {autoFillingBrain ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
@@ -476,6 +520,18 @@ export function BrandBrainView() {
                     placeholder="Facebook Page URL (optional)"
                     className="px-3 py-2 border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
                   />
+                  <label className="px-3 py-2 border border-dashed border-indigo-300 bg-indigo-50/40 hover:bg-indigo-50 rounded-lg flex items-center gap-2 cursor-pointer text-indigo-800 font-medium truncate">
+                    <Upload className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span className="truncate">
+                      {autoFillDocFile ? autoFillDocFile.name : "Upload Deck / Spec (.pdf, .pptx, .docx, .md)"}
+                    </span>
+                    <input
+                      type="file"
+                      accept=".pdf,.docx,.pptx,.xlsx,.csv,.md,.txt,.html"
+                      onChange={(e) => setAutoFillDocFile(e.target.files?.[0] || null)}
+                      className="hidden"
+                    />
+                  </label>
                 </div>
 
                 {autoFillError && (

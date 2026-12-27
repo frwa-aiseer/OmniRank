@@ -8,9 +8,25 @@ import { BrandBrainView } from "../views/BrandBrainView.tsx";
 import { SettingsView } from "../views/SettingsView.tsx";
 import { AuthView } from "../views/AuthView.tsx";
 import { OnboardingWizard } from "../views/OnboardingWizard.tsx";
+import { UpgradePlanModal } from "../common/UpgradePlanModal.tsx";
+import { CostBreakdownModal } from "../common/CostBreakdownModal.tsx";
 
 export function Shell() {
-  const { currentView, navigate, loadDemoWorkspace, isLiveSupabase, isAuthenticated, organizations } = useApp();
+  const {
+    currentView,
+    navState,
+    navigate,
+    loadDemoWorkspace,
+    isLiveSupabase,
+    isAuthenticated,
+    organizations,
+    currentOrg,
+    currentBrand,
+    costModalState,
+    closeCostModal,
+    upgradeModalInfo,
+    closeUpgradeModal,
+  } = useApp();
 
   if (currentView === "auth") {
     return (
@@ -63,11 +79,36 @@ export function Shell() {
       <Sidebar />
       <div className="flex-1 flex flex-col h-full overflow-hidden">
         <Header />
+        {/* Engaging Top Shimmer Bar on every page/tab transition */}
+        <div
+          key={`shimmer-${currentView}-${navState.section || ""}`}
+          className="h-0.5 w-full bg-gradient-to-r from-indigo-500 via-emerald-500 to-sky-500 omni-top-shimmer shrink-0 pointer-events-none"
+        />
         <main className="flex-1 overflow-y-auto bg-[#fafaf9]">
-          <ContentView isBackgroundView={!isContentView} />
-          {!isContentView && renderNonContentView()}
+          <div key={isContentView ? `content-${navState.section || "pipeline"}` : currentView} className="h-full omni-page-enter">
+            <ContentView isBackgroundView={!isContentView} />
+            {!isContentView && renderNonContentView()}
+          </div>
         </main>
       </div>
+
+      {/* Global Plan Upgrade Modal (when Spark Free 1-Brand / 1-Website limit is reached) */}
+      <UpgradePlanModal
+        info={upgradeModalInfo}
+        onClose={closeUpgradeModal}
+        onGoToBilling={() => navigate({ view: "billing" })}
+      />
+
+      {/* Global Direct Cost & Net Profit Margin Breakdown Drawer */}
+      <CostBreakdownModal
+        isOpen={costModalState.isOpen}
+        onClose={closeCostModal}
+        organizationId={currentOrg?.id || ""}
+        brandId={currentBrand?.id}
+        articleId={costModalState.articleId}
+        articleTitle={costModalState.articleTitle}
+        isLiveSupabase={isLiveSupabase}
+      />
     </div>
   );
 }

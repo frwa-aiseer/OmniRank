@@ -36,10 +36,13 @@ import {
   Minimize2,
   PictureInPicture2,
   X,
+  DollarSign,
+  GripHorizontal,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 import { supabase } from "../../lib/supabase/client.ts";
 import { ArticleEditorView, EditorDisplayMode } from "./ArticleEditorView.tsx";
+import { PageTutorial } from "../common/PageTutorial.tsx";
 import { OpportunitiesView } from "./OpportunitiesView.tsx";
 import { CONTENT_TYPES, ContentTypeId } from "../../lib/opportunities/kanban.ts";
 import { ContentStudioSection } from "../../lib/navigation/router.ts";
@@ -109,7 +112,7 @@ interface SocialOutputRow {
 }
 
 export function ContentView({ isBackgroundView = false }: { isBackgroundView?: boolean } = {}) {
-  const { currentBrand, currentUser, isLiveSupabase, navState, navigate } = useApp();
+  const { currentBrand, currentUser, isLiveSupabase, navState, navigate, websites, createWebsite, deleteWebsite, openCostModal } = useApp();
 
   const rawSection = (navState.section || "pipeline") as ContentStudioSection;
   const activeTab: ContentStudioSection = ["pipeline", "create", "optimize", "publish"].includes(rawSection)
@@ -128,6 +131,93 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
   const [editingVersions, setEditingVersions] = useState<ArticleVersion[]>([]);
   const [editorLoading, setEditorLoading] = useState(false);
   const [editorDisplayMode, setEditorDisplayMode] = useState<EditorDisplayMode>("inline");
+
+  // Draggable & Resizable Floating Window coordinates
+  const [floatingPos, setFloatingPos] = useState<{ x: number; y: number }>(() => ({
+    x: typeof window !== "undefined" ? Math.max(24, window.innerWidth - 880) : 160,
+    y: typeof window !== "undefined" ? Math.max(64, window.innerHeight - 620) : 96,
+  }));
+  const [floatingSize, setFloatingSize] = useState<{ width: number; height: number }>({
+    width: 840,
+    height: 580,
+  });
+
+  // Publish Sub-Channel ("website" vs "social") so Website Management never mixes with Social Media outputs
+  const [publishChannel, setPublishChannel] = useState<"website" | "social">(() => {
+    try {
+      const saved = localStorage.getItem("omnirank_publish_channel");
+      if (saved === "social" || saved === "website") return saved;
+    } catch {
+      // ignore
+    }
+    return "website";
+  });
+  const [quickWebsiteDomain, setQuickWebsiteDomain] = useState("");
+  const [quickWebsiteBusy, setQuickWebsiteBusy] = useState(false);
+
+  useEffect(() => {
+    if (activeTab === "publish") {
+      try {
+        const requested = localStorage.getItem("omnirank_publish_channel");
+        if (requested === "social" || requested === "website") {
+          setPublishChannel(requested);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, [activeTab]);
+
+  const handleFloatingDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = floatingPos.x;
+    const origY = floatingPos.y;
+
+    const onMove = (ev: PointerEvent) => {
+      const maxX = Math.max(40, window.innerWidth - 220);
+      const maxY = Math.max(40, window.innerHeight - 80);
+      setFloatingPos({
+        x: Math.min(maxX, Math.max(8, origX + (ev.clientX - startX))),
+        y: Math.min(maxY, Math.max(8, origY + (ev.clientY - startY))),
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const handleFloatingResizeStart = (
+    e: React.PointerEvent<HTMLDivElement>,
+    dir: "se" | "e" | "s"
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origW = floatingSize.width;
+    const origH = floatingSize.height;
+
+    const onMove = (ev: PointerEvent) => {
+      const maxW = Math.max(440, window.innerWidth - 24);
+      const maxH = Math.max(340, window.innerHeight - 24);
+      setFloatingSize({
+        width: dir === "s" ? origW : Math.min(maxW, Math.max(420, origW + (ev.clientX - startX))),
+        height: dir === "e" ? origH : Math.min(maxH, Math.max(320, origH + (ev.clientY - startY))),
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
 
   // ---- Idea Discovery quick ingest state ----
   const [ideaUrl, setIdeaUrl] = useState("");
@@ -555,7 +645,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
         socialOutputs: data.socialOutputs ?? [],
       });
       setWizardStatus(
-        `Generated "${createdArt.title}" (${data.keywordCount ?? 0} keywords · ${data.outlineSections ?? 0} sections · models: ${(data.modelsUsed ?? []).join(", ") || "OpenRouter"}). Preview it below or open in Editor!`
+        `Generated "${createdArt.title}" (${data.keywordCount ?? 0} keywords · ${data.outlineSections ?? 0} sections · models: ${(data.modelsUsed ?? []).join(", ") || "Smart Routing"}). Preview it below or open in Editor!`
       );
       await loadArticles();
     } catch (err: unknown) {
@@ -825,7 +915,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
       setOutlineSections(Array.isArray(data.outline?.sections) ? data.outline.sections : []);
       setOutlineStatus("draft");
       setWizardStatus(
-        `SEO/GEO outline generated (${data.generationSource === "openrouter_ai" ? `OpenRouter AI: ${data.modelUsed}` : "local fallback"}). Edit sections and approve before full generation.`
+        `SEO/GEO outline generated (${data.generationSource === "openrouter_ai" ? `AI: ${data.modelUsed}` : "local fallback"}). Edit sections and approve before full generation.`
       );
     } catch (err: unknown) {
       setWizardError((err as Error).message);
@@ -882,7 +972,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
     }
     setWizardBusy(true);
     setWizardError(null);
-    setWizardStatus("Running OpenRouter orchestration pipeline and building canonical article blocks…");
+    setWizardStatus("Running AI orchestration pipeline and building article blocks…");
     try {
       const refNotes = [
         ...referenceNotesInput.split("\n").map((n) => n.trim()).filter(Boolean),
@@ -1103,12 +1193,27 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
     const containerClass = isFullscreen
       ? "fixed inset-0 z-50 flex flex-col bg-white shadow-2xl"
       : isFloating
-        ? "fixed bottom-4 right-4 z-50 w-[min(94vw,860px)] h-[78vh] rounded-2xl border-2 border-indigo-200 bg-white shadow-2xl flex flex-col overflow-hidden"
+        ? "fixed z-50 rounded-2xl border-2 border-indigo-300 bg-white shadow-2xl flex flex-col overflow-hidden"
         : "h-full flex flex-col";
 
+    const floatingStyle: React.CSSProperties | undefined = isFloating
+      ? {
+          left: `${floatingPos.x}px`,
+          top: `${floatingPos.y}px`,
+          width: `${Math.min(floatingSize.width, typeof window !== "undefined" ? window.innerWidth - 16 : 840)}px`,
+          height: `${Math.min(floatingSize.height, typeof window !== "undefined" ? window.innerHeight - 16 : 580)}px`,
+        }
+      : undefined;
+
     return (
-      <div className={containerClass} data-editor-mode={editorDisplayMode}>
-        <div className="flex items-center gap-2.5 px-4 py-2 border-b border-indigo-100 bg-gradient-to-r from-[#f5f3ff] via-white to-[#f0f9ff] shrink-0">
+      <div className={containerClass} style={floatingStyle} data-editor-mode={editorDisplayMode}>
+        <div
+          onPointerDown={isFloating ? handleFloatingDragStart : undefined}
+          className={`flex items-center gap-2.5 px-4 py-2 border-b border-indigo-100 bg-gradient-to-r from-[#eef2ff] via-white to-[#ecfdf5] shrink-0 ${
+            isFloating ? "cursor-move select-none" : ""
+          }`}
+          title={isFloating ? "Drag header to move floating editor anywhere on screen" : undefined}
+        >
           {!isFloating && (
             <button
               type="button"
@@ -1126,8 +1231,8 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
           )}
           {isFloating && (
             <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 border border-purple-200 shrink-0">
-              <PictureInPicture2 className="w-3 h-3" />
-              Floating Editor
+              <GripHorizontal className="w-3 h-3" />
+              Drag Floating Editor
             </span>
           )}
           <span className="text-indigo-200">|</span>
@@ -1139,8 +1244,17 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
           <div className="ml-auto flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => openCostModal(editingArticle.id, editingArticle.title)}
+              title="View step-by-step AI direct cost & profit margin breakdown"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
+            >
+              <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Costing</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setEditorDisplayMode(isFloating ? "inline" : "floating")}
-              title={isFloating ? "Dock editor back into Content Studio" : "Float editor on top of other tabs"}
+              title={isFloating ? "Dock editor back into Content Studio" : "Float draggable & resizable editor on top of other tabs"}
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
                 isFloating
                   ? "bg-purple-100 text-purple-800 border-purple-200"
@@ -1186,7 +1300,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
             Loading editor…
           </div>
         ) : (
-          <div className="flex-1 overflow-hidden">
+          <div className="flex-1 overflow-hidden relative">
             <ArticleEditorView
               articleId={editingArticle.id}
               brandId={editingArticle.brandId}
@@ -1199,8 +1313,37 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
               onRestoreVersion={apiRestoreVersion}
               displayMode={editorDisplayMode}
               onChangeDisplayMode={setEditorDisplayMode}
+              onOpenCostBreakdown={() => openCostModal(editingArticle.id, editingArticle.title)}
             />
           </div>
+        )}
+
+        {/* Interactive Resize Handles for Floating Window */}
+        {isFloating && (
+          <>
+            <div
+              onPointerDown={(e) => handleFloatingResizeStart(e, "e")}
+              className="absolute top-10 right-0 bottom-4 w-2 cursor-ew-resize"
+              title="Drag edge to resize width"
+            />
+            <div
+              onPointerDown={(e) => handleFloatingResizeStart(e, "s")}
+              className="absolute left-4 right-4 bottom-0 h-2 cursor-ns-resize"
+              title="Drag edge to resize height"
+            />
+            <div
+              data-testid="floating-editor-resize-handle"
+              onPointerDown={(e) => handleFloatingResizeStart(e, "se")}
+              title="Drag corner to resize floating editor"
+              className="absolute bottom-0 right-0 w-5 h-5 cursor-nwse-resize flex items-end justify-end p-1 bg-indigo-50/90 border-tl rounded-tl-lg border-t border-l border-indigo-200"
+            >
+              <svg className="w-2.5 h-2.5 text-indigo-500" viewBox="0 0 10 10" fill="currentColor">
+                <circle cx="8" cy="8" r="1.3" />
+                <circle cx="4" cy="8" r="1.3" />
+                <circle cx="8" cy="4" r="1.3" />
+              </svg>
+            </div>
+          </>
         )}
       </div>
     );
@@ -1263,8 +1406,31 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
       <div className="flex-1 overflow-y-auto">
         {activeTab === "pipeline" && (
           <div className="space-y-4">
-            {/* Quick Idea Discovery Bar */}
-            <div className="px-6 pt-5 max-w-7xl mx-auto">
+            <div className="px-6 pt-5 max-w-7xl mx-auto space-y-4">
+              <PageTutorial
+                pageKey="content-pipeline"
+                title="Start Here: Content Pipeline & AI Signal Discovery"
+                subtitle="Turn brand intelligence and web sources into ready-to-write content cards."
+                steps={[
+                  {
+                    title: "Set up Brand Brain first",
+                    description: "Auto-fill your Brand Brain from your website, social pages, or docs so ideas match your voice.",
+                    actionLabel: "Open Brand Brain",
+                    onAction: () => navigate({ view: "brand-brain", section: "profile" }),
+                  },
+                  {
+                    title: "Add Ideas or Detect Signals",
+                    description: "Paste a URL below to auto-fetch it into Ideation, or switch to AI Signals to scan content gaps.",
+                  },
+                  {
+                    title: "Write in Canvas or Editor",
+                    description: "Click 'Write in Canvas' on any Ideation card for 1-click AI generation, or 'Start Research & Write' on a signal.",
+                    actionLabel: "Go to Canvas",
+                    onAction: () => setActiveTab("create"),
+                  },
+                ]}
+              />
+
               <form
                 onSubmit={handleManualIdeaIngest}
                 className="p-4 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3"
@@ -1317,6 +1483,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
             <OpportunitiesView
               key={signalsRefreshKey}
               onOpenArticle={openEditor}
+              onArticlesChanged={loadArticles}
               onWriteInCanvas={(art) => {
                 const meta = (art.metadata ?? {}) as Record<string, unknown>;
                 const oppId = (art as unknown as { opportunityId?: string; opportunity_id?: string }).opportunityId
@@ -1338,11 +1505,41 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
 
         {activeTab === "create" && (
           <div className="p-6 max-w-5xl mx-auto space-y-6">
-            <div className="space-y-1">
-              <h2 className="text-lg font-bold text-neutral-900">AI-First Content Creation Wizard</h2>
-              <p className="text-xs text-neutral-500">
-                Choose content type, analyze source-backed keywords & competitor gaps, approve an SEO/GEO outline, select OpenRouter routing mode, and launch into the BlockNote editor.
-              </p>
+            <PageTutorial
+              pageKey="content-canvas"
+              title="Canvas: 1-Click or Step-by-Step Content Generation"
+              subtitle="Generate complete SEO/GEO blogs, tables, visual diagrams, and social packages."
+              steps={[
+                {
+                  title: "Pick an Idea or Enter Topic",
+                  description: "Select any card from your Pipeline dropdown or type a fresh topic.",
+                },
+                {
+                  title: "Choose Format & Length",
+                  description: "Select Blog Article, Social Post, or Blog + Social Package, and optionally open Advanced Options.",
+                },
+                {
+                  title: "Generate & Open in Editor",
+                  description: "Click Generate Complete Content — then open in the BlockNote Editor to refine, audit, and publish.",
+                },
+              ]}
+            />
+
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="text-lg font-bold text-neutral-900">AI-First Content Creation Wizard</h2>
+                <p className="text-xs text-neutral-500">
+                  Choose content type, analyze source-backed keywords &amp; competitor gaps, approve an SEO/GEO outline, select routing mode, and launch into the BlockNote editor.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openCostModal()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 cursor-pointer"
+              >
+                <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Step Cost Breakdown (~$0.0068 / blog)</span>
+              </button>
             </div>
 
             {wizardError && (
@@ -1368,9 +1565,6 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-neutral-900 text-sm">Content Blueprint</span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        Instant AI Studio
-                      </span>
                     </div>
                     <p className="text-[11px] text-neutral-500 mt-0.5">
                       Pick a Pipeline idea or enter a topic — OmniRank auto-extracts keywords, sources, competitor gaps, outline &amp; full content.
@@ -1652,12 +1846,16 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                       Auto Seeds: <b>{autoGeneratedResult.autoExtracted.seedKeywords.slice(0, 4).join(", ")}</b>
                     </span>
                     <span className="px-2 py-0.5 rounded bg-white border border-emerald-200 text-neutral-700">
-                      Models: <b>{(autoGeneratedResult.modelsUsed ?? []).join(" → ") || "OpenRouter"}</b>
+                      Models: <b>{(autoGeneratedResult.modelsUsed ?? []).join(" → ") || "Smart Routing"}</b>
                     </span>
                     {typeof autoGeneratedResult.totalCostUsd === "number" && (
-                      <span className="px-2 py-0.5 rounded bg-white border border-emerald-200 text-neutral-700">
-                        Cost: <b>${autoGeneratedResult.totalCostUsd.toFixed(4)}</b>
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openCostModal(autoGeneratedResult.article.id, autoGeneratedResult.article.title)}
+                        className="px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 hover:bg-emerald-200 cursor-pointer"
+                      >
+                        Direct AI Cost: <b>${autoGeneratedResult.totalCostUsd.toFixed(5)}</b> (View Breakdown →)
+                      </button>
                     )}
                   </div>
                 )}
@@ -1951,7 +2149,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="font-medium text-neutral-700">Dynamic OpenRouter Model ({catalogModels.length})</label>
+                  <label className="font-medium text-neutral-700">AI Model Selection ({catalogModels.length})</label>
                   <select
                     value={selectedModelId}
                     onChange={(e) => setSelectedModelId(e.target.value)}
@@ -1995,11 +2193,36 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
 
         {activeTab === "optimize" && (
           <div className="p-6 max-w-5xl mx-auto space-y-6">
-            <div className="space-y-1">
-              <h2 className="text-lg font-bold text-neutral-900">Optimize & Review</h2>
-              <p className="text-xs text-neutral-500">
-                Run trusted server-side SEO, GEO, Brand Policy, and Evidence audits, review Website Knowledge internal link suggestions, and approve exact immutable versions.
-              </p>
+            <PageTutorial
+              pageKey="content-optimize"
+              title="Optimize & Quality Gate: SEO, GEO, Brand & Internal Links"
+              subtitle="Boost search & AI-answer visibility and verify brand compliance before publishing."
+              steps={[
+                {
+                  title: "Run Auto-Optimize All",
+                  description: "Click 'Auto-Optimize All' on any draft to boost SEO metadata, GEO citations/facts, and brand compliance.",
+                },
+                {
+                  title: "Insert Internal Backlinks",
+                  description: "Click 'Suggest Internal Links' or open the Editor → Links panel to weave brand pages into sections.",
+                },
+                {
+                  title: "Save & Approve Milestone",
+                  description: "Open the Editor → Versions tab to save and approve the exact version ready for publication.",
+                },
+              ]}
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-1">
+                <h2 className="text-lg font-bold text-neutral-900">Optimize &amp; Review</h2>
+                <p className="text-xs text-neutral-500">
+                  Run trusted server-side SEO, GEO, Brand Policy, and Evidence audits, review Website Knowledge internal link suggestions, and approve exact immutable versions.
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
+                Audit &amp; Link Scan Direct Cost: ~$0.0008
+              </span>
             </div>
 
             {loadingList ? (
@@ -2103,11 +2326,106 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
 
         {activeTab === "publish" && (
           <div className="p-6 max-w-5xl mx-auto space-y-6">
-            <div className="space-y-1">
-              <h2 className="text-lg font-bold text-neutral-900">Publish, Schedule & Social Distribution</h2>
-              <p className="text-xs text-neutral-500">
-                Schedule approved articles for WordPress publishing and generate platform-specific LinkedIn, X, Facebook, and Instagram adaptations.
-              </p>
+            <PageTutorial
+              pageKey={`content-publish-${publishChannel}`}
+              title={
+                publishChannel === "website"
+                  ? "Website Management & WordPress Publishing"
+                  : "Social Media Channels & Automated Distribution"
+              }
+              subtitle={
+                publishChannel === "website"
+                  ? "Manage your brand's target websites and publish or schedule approved articles."
+                  : "Connect LinkedIn, X, Facebook & Instagram accounts and publish social adaptations."
+              }
+              steps={
+                publishChannel === "website"
+                  ? [
+                      {
+                        title: "Register Your Website",
+                        description: "Add your brand's target domain below (Spark Free includes 1 website for your 1 brand).",
+                      },
+                      {
+                        title: "Connect WordPress Credentials",
+                        description: "Open any article in Editor → Publish to save your encrypted WordPress Application Password.",
+                      },
+                      {
+                        title: "Publish Now or Schedule",
+                        description: "Select an approved article below, pick your date/timezone, and reserve a scheduled publish job.",
+                      },
+                    ]
+                  : [
+                      {
+                        title: "Connect Social Accounts",
+                        description: "Link your LinkedIn, X, Facebook, or Instagram handles (plus optional auto-post webhook).",
+                      },
+                      {
+                        title: "Generate Social Posts",
+                        description: "Select any article and click 'Generate Social Adaptations' to craft platform-native posts.",
+                      },
+                      {
+                        title: "1-Click Publish or Copy",
+                        description: "Publish directly to connected accounts or copy formatted text + hashtags.",
+                      },
+                    ]
+              }
+            />
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="text-lg font-bold text-neutral-900">
+                  {publishChannel === "website"
+                    ? "Manage Website Connections & Blog Publishing"
+                    : "Manage Social Media Channels & Social Outputs"}
+                </h2>
+                <p className="text-xs text-neutral-500">
+                  {publishChannel === "website"
+                    ? "Register target websites for this brand and publish or schedule approved blog articles to WordPress."
+                    : "Connect your social media profiles and publish platform-tailored social posts."}
+                </p>
+              </div>
+
+              {/* Explicit Separation Toggle: Website Publishing vs Social Media Channels */}
+              <div className="inline-flex items-center p-1 rounded-xl bg-stone-100 border border-stone-200 text-xs shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPublishChannel("website");
+                    try {
+                      localStorage.setItem("omnirank_publish_channel", "website");
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
+                    publishChannel === "website"
+                      ? "bg-white text-indigo-700 shadow-2xs"
+                      : "text-stone-600 hover:text-stone-900"
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>Website Publishing</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPublishChannel("social");
+                    try {
+                      localStorage.setItem("omnirank_publish_channel", "social");
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
+                    publishChannel === "social"
+                      ? "bg-white text-indigo-700 shadow-2xs"
+                      : "text-stone-600 hover:text-stone-900"
+                  }`}
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Social Media Channels</span>
+                </button>
+              </div>
             </div>
 
             {publishFeedback && (
@@ -2116,78 +2434,212 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
               </div>
             )}
 
-            {/* Article-Level Scheduling */}
-            <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
-              <div className="font-semibold text-neutral-800">WordPress Publishing & Article-Level Scheduling</div>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                <select
-                  value={selectedPubArticleId}
-                  onChange={(e) => setSelectedPubArticleId(e.target.value)}
-                  className="px-3 py-2 border border-neutral-300 rounded-lg bg-white"
-                >
-                  <option value="">Select article…</option>
-                  {articles.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.title} ({a.status})
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="datetime-local"
-                  value={scheduleDateTime}
-                  onChange={(e) => setScheduleDateTime(e.target.value)}
-                  className="px-3 py-2 border border-neutral-300 rounded-lg"
-                />
-                <input
-                  type="text"
-                  value={scheduleTimezone}
-                  onChange={(e) => setScheduleTimezone(e.target.value)}
-                  placeholder="Timezone (e.g. UTC)"
-                  className="px-3 py-2 border border-neutral-300 rounded-lg"
-                />
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleScheduleArticle}
-                    disabled={!selectedPubArticleId || !scheduleDateTime}
-                    className="flex-1 px-3 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
-                  >
-                    Schedule
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCancelSchedule}
-                    disabled={!selectedPubArticleId}
-                    className="px-2.5 py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-medium hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleGenerateSocial}
-                    disabled={generatingSocial || articles.length === 0}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-neutral-300 bg-white text-neutral-800 font-medium hover:bg-neutral-50 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>{generatingSocial ? "…" : "Social"}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
+            {publishChannel === "website" ? (
+              <div className="space-y-5">
+                {/* Registered Websites Manager */}
+                <div className="p-5 rounded-xl bg-white border border-stone-200 shadow-xs space-y-4 text-xs">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-stone-900">
+                        Registered Websites ({websites.filter((w) => w.brandId === brandId).length})
+                      </div>
+                      <p className="text-[11px] text-stone-500">
+                        Manage authorized websites for {currentBrand?.name || "this brand"}.
+                      </p>
+                    </div>
+                  </div>
 
-            {/* Connected Social Media Accounts */}
-            <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="font-semibold text-neutral-900">Connected Social Media Accounts</div>
-                  <p className="text-[11px] text-neutral-500">
-                    Connect LinkedIn, X (Twitter), Facebook, or Instagram pages. Add an optional Make/Zapier/n8n webhook URL for 1-click automated posting.
-                  </p>
+                  <div className="space-y-2">
+                    {websites.filter((w) => w.brandId === brandId).length === 0 ? (
+                      <div className="p-3 rounded-lg bg-stone-50 border border-stone-200 text-stone-500">
+                        No target website registered for this brand yet. Add your domain below.
+                      </div>
+                    ) : (
+                      websites
+                        .filter((w) => w.brandId === brandId)
+                        .map((w) => (
+                          <div
+                            key={w.id}
+                            className="p-3 rounded-lg bg-stone-50 border border-stone-200 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Globe className="w-4 h-4 text-indigo-600 shrink-0" />
+                              <span className="font-semibold text-stone-900 truncate">{w.domain}</span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                {w.status || "active"}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await deleteWebsite(w.id);
+                                  setPublishFeedback(`Removed website "${w.domain}".`);
+                                } catch (err: unknown) {
+                                  setPublishFeedback((err as Error).message);
+                                }
+                              }}
+                              className="text-rose-600 hover:text-rose-800 font-medium cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!quickWebsiteDomain.trim()) return;
+                      setQuickWebsiteBusy(true);
+                      setPublishFeedback(null);
+                      try {
+                        await createWebsite(quickWebsiteDomain.trim());
+                        setPublishFeedback(`Website "${quickWebsiteDomain.trim()}" connected.`);
+                        setQuickWebsiteDomain("");
+                      } catch (err: unknown) {
+                        setPublishFeedback((err as Error).message);
+                      } finally {
+                        setQuickWebsiteBusy(false);
+                      }
+                    }}
+                    className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-stone-100"
+                  >
+                    <input
+                      type="text"
+                      value={quickWebsiteDomain}
+                      onChange={(e) => setQuickWebsiteDomain(e.target.value)}
+                      placeholder="Add website domain (e.g. www.yourbrand.com)"
+                      className="flex-1 px-3 py-2 border border-stone-300 rounded-lg"
+                    />
+                    <button
+                      type="submit"
+                      disabled={quickWebsiteBusy || !quickWebsiteDomain.trim()}
+                      className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {quickWebsiteBusy ? "Adding..." : "+ Add Website"}
+                    </button>
+                  </form>
                 </div>
-                <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
-                  {socialAccounts.length} Connected
-                </span>
+
+                {/* Article-Level WordPress Publishing & Scheduling */}
+                <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="font-semibold text-neutral-800">WordPress Blog Publishing &amp; Article-Level Scheduling</div>
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+                      Direct Publish API Cost: $0.0000
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                    <select
+                      value={selectedPubArticleId}
+                      onChange={(e) => setSelectedPubArticleId(e.target.value)}
+                      className="px-3 py-2 border border-neutral-300 rounded-lg bg-white"
+                    >
+                      <option value="">Select article…</option>
+                      {articles.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.title} ({a.status})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="datetime-local"
+                      value={scheduleDateTime}
+                      onChange={(e) => setScheduleDateTime(e.target.value)}
+                      className="px-3 py-2 border border-neutral-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={scheduleTimezone}
+                      onChange={(e) => setScheduleTimezone(e.target.value)}
+                      placeholder="Timezone (e.g. UTC)"
+                      className="px-3 py-2 border border-neutral-300 rounded-lg"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleScheduleArticle}
+                        disabled={!selectedPubArticleId || !scheduleDateTime}
+                        className="flex-1 px-3 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        Schedule
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelSchedule}
+                        disabled={!selectedPubArticleId}
+                        className="px-2.5 py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-medium hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                  {selectedPubArticleId && (
+                    <div className="pt-2 border-t border-stone-100 flex items-center justify-between">
+                      <span className="text-stone-500">
+                        Need to publish immediately or configure WordPress Application Password?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const found = articles.find((a) => a.id === selectedPubArticleId);
+                          if (found) openEditor(found);
+                        }}
+                        className="text-indigo-700 hover:text-indigo-900 font-semibold cursor-pointer"
+                      >
+                        Open in Editor → Publish Panel →
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
+            ) : (
+              <div className="space-y-5">
+                {/* Generate Social Adaptations from Article */}
+                <div className="p-4 rounded-xl bg-white border border-stone-200 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+                    <select
+                      value={selectedPubArticleId}
+                      onChange={(e) => setSelectedPubArticleId(e.target.value)}
+                      className="flex-1 px-3 py-2 border border-stone-300 rounded-lg bg-white"
+                    >
+                      <option value="">Select article to adapt for social media…</option>
+                      {articles.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.title} ({a.status})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleGenerateSocial}
+                      disabled={generatingSocial || articles.length === 0}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>{generatingSocial ? "Generating…" : "Generate Social Posts"}</span>
+                    </button>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+                    Est. Cost: ~$0.0003
+                  </span>
+                </div>
+
+                {/* Connected Social Media Accounts */}
+                <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-neutral-900">Connected Social Media Accounts</div>
+                      <p className="text-[11px] text-neutral-500">
+                        Connect LinkedIn, X (Twitter), Facebook, or Instagram pages. Add an optional Make/Zapier/n8n webhook URL for 1-click automated posting.
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
+                      {socialAccounts.length} Connected
+                    </span>
+                  </div>
 
               <form onSubmit={handleConnectSocialAccount} className="grid grid-cols-1 md:grid-cols-4 gap-2">
                 <select
@@ -2320,6 +2772,8 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                 </div>
               )}
             </div>
+              </div>
+            )}
           </div>
         )}
       </div>

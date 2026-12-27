@@ -67,7 +67,8 @@ function reorderArticles(
 export const OpportunitiesView: React.FC<{
   onOpenArticle?: (article: Article) => void;
   onWriteInCanvas?: (article: Article) => void;
-}> = ({ onOpenArticle, onWriteInCanvas }) => {
+  onArticlesChanged?: () => void;
+}> = ({ onOpenArticle, onWriteInCanvas, onArticlesChanged }) => {
   const { currentBrand, currentUser, isLiveSupabase, setCurrentView } = useApp();
 
   // ---- View & filter state ----
@@ -103,6 +104,9 @@ export const OpportunitiesView: React.FC<{
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [loadingOpps, setLoadingOpps] = useState(false);
   const [generatingOpps, setGeneratingOpps] = useState(false);
+  const [promotingOppId, setPromotingOppId] = useState<string | null>(null);
+  const [lastSignalScanCostUsd, setLastSignalScanCostUsd] = useState<number | null>(null);
+  const [boardNotice, setBoardNotice] = useState<string | null>(null);
   const [oppsError, setOppsError] = useState<string | null>(null);
   const [signalTypeFilter, setSignalTypeFilter] = useState<OpportunityType | "all">("all");
 
@@ -457,6 +461,8 @@ export const OpportunitiesView: React.FC<{
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || `Detection failed (${res.status})`);
       }
+      const data = await res.json().catch(() => ({}));
+      setLastSignalScanCostUsd(typeof data.directCostUsd === "number" ? data.directCostUsd : 0);
       await fetchOpportunities();
     } catch (err: unknown) {
       setOppsError((err as Error).message || "Unable to detect opportunities.");
@@ -483,40 +489,57 @@ export const OpportunitiesView: React.FC<{
     }
   };
 
-  const promoteOpportunityToDraft = async (opp: Opportunity) => {
+  const promoteOpportunityToDraft = async (opp: Opportunity, targetStage: "ideation" | "in_progress" = "ideation") => {
     if (!brandId) return;
+    setPromotingOppId(opp.id);
     setOppsError(null);
     try {
       const res = await fetch(`/api/opportunities/${brandId}/${opp.id}/create-article`, {
         method: "POST",
         headers: await getAuthHeaders(),
+        body: JSON.stringify({ targetStage, openInEditor: false }),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || `Failed to create draft from signal (${res.status})`);
+        throw new Error(data.error || `Failed to move signal to pipeline (${res.status})`);
       }
       await Promise.all([fetchArticles(), fetchOpportunities()]);
+      onArticlesChanged?.();
+      setBoardNotice(
+        `Moved "${opp.title}" to ${targetStage === "ideation" ? "Ideation" : "In-Progress"} on the Pipeline Board.`
+      );
       setViewMode("board");
     } catch (err: unknown) {
-      setOppsError((err as Error).message || "Unable to promote opportunity to draft.");
+      setOppsError((err as Error).message || "Unable to move signal to pipeline.");
+    } finally {
+      setPromotingOppId(null);
     }
   };
 
   const startResearchFromOpportunity = async (opp: Opportunity) => {
     if (!brandId) return;
+    setPromotingOppId(opp.id);
     setOppsError(null);
     try {
-      const res = await fetch(`/api/research/${brandId}/handoff/${opp.id}`, {
+      const res = await fetch(`/api/opportunities/${brandId}/${opp.id}/create-article`, {
         method: "POST",
         headers: await getAuthHeaders(),
+        body: JSON.stringify({ targetStage: "in_progress", openInEditor: true }),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || `Failed to start research (${res.status})`);
+        throw new Error(data.error || `Failed to start research (${res.status})`);
       }
-      setCurrentView("research");
+      await Promise.all([fetchArticles(), fetchOpportunities()]);
+      onArticlesChanged?.();
+      setViewMode("board");
+      if (data.article && onOpenArticle) {
+        onOpenArticle(data.article as Article);
+      }
     } catch (err: unknown) {
-      setOppsError((err as Error).message || "Unable to hand off opportunity to research.");
+      setOppsError((err as Error).message || "Unable to open signal in editor.");
+    } finally {
+      setPromotingOppId(null);
     }
   };
 
@@ -614,15 +637,30 @@ export const OpportunitiesView: React.FC<{
     return true;
   };
 
+  const promotedOpportunityIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const art of articles) {
+      if (art.status === "archived") continue;
+      const oppId =
+        (art as unknown as { opportunityId?: string; opportunity_id?: string }).opportunityId ||
+        (art as unknown as { opportunity_id?: string }).opportunity_id ||
+        ((art.metadata as Record<string, unknown> | undefined)?.generatedFromOpportunity as string | undefined);
+      if (oppId) ids.add(String(oppId));
+    }
+    return ids;
+  }, [articles]);
+
   const activeSignals = useMemo(
     () =>
       opportunities.filter(
         (o) =>
           isSystemDetectedSignal(o) &&
-          (o.status === "new" || o.status === "accepted" || o.status === "in_progress") &&
+          !o.relatedArticleId &&
+          !promotedOpportunityIds.has(o.id) &&
+          (o.status === "new" || o.status === "accepted") &&
           (signalTypeFilter === "all" || o.type === signalTypeFilter)
       ),
-    [opportunities, signalTypeFilter]
+    [opportunities, signalTypeFilter, promotedOpportunityIds]
   );
 
   const totalOpenSignals = useMemo(
@@ -630,9 +668,11 @@ export const OpportunitiesView: React.FC<{
       opportunities.filter(
         (o) =>
           isSystemDetectedSignal(o) &&
-          (o.status === "new" || o.status === "accepted" || o.status === "in_progress")
+          !o.relatedArticleId &&
+          !promotedOpportunityIds.has(o.id) &&
+          (o.status === "new" || o.status === "accepted")
       ).length,
-    [opportunities]
+    [opportunities, promotedOpportunityIds]
   );
 
   const selectedArticle = useMemo(
@@ -733,15 +773,22 @@ export const OpportunitiesView: React.FC<{
                 New Draft
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={generateOpps}
-                disabled={generatingOpps}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 transition-colors cursor-pointer"
-              >
-                <RefreshCw className={cn("w-4 h-4", generatingOpps && "animate-spin")} />
-                Detect Opportunities
-              </button>
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-700">
+                  {lastSignalScanCostUsd !== null
+                    ? `Scan Cost: $${lastSignalScanCostUsd.toFixed(4)}`
+                    : "Est. Direct Cost: $0.0000"}
+                </span>
+                <button
+                  type="button"
+                  onClick={generateOpps}
+                  disabled={generatingOpps}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={cn("w-4 h-4", generatingOpps && "animate-spin")} />
+                  Detect Opportunities
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -823,6 +870,27 @@ export const OpportunitiesView: React.FC<{
       {/* Main Content Area */}
       {viewMode === "board" ? (
         <div className="flex-1 p-6 flex flex-col gap-4">
+          {/* Dismissible inline notice banner when signal moves onto board */}
+          {boardNotice && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-3 px-4 py-3 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg"
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>{boardNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBoardNotice(null)}
+                aria-label="Dismiss notice"
+                className="text-emerald-600 hover:text-emerald-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Dismissible inline error banner */}
           {boardError && (
             <div
@@ -1152,57 +1220,44 @@ export const OpportunitiesView: React.FC<{
                     )}
                   </div>
 
-                  <div className="flex flex-col gap-2 min-w-[160px] w-full md:w-auto">
-                    {opp.status === "new" && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => updateOppStatus(opp.id, "accept")}
-                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Accept
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateOppStatus(opp.id, "dismiss")}
-                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-rose-200 text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
-                        >
-                          <XCircle className="w-3.5 h-3.5" />
-                          Dismiss
-                        </button>
-                      </>
-                    )}
-                    {(opp.status === "accepted" || opp.status === "in_progress") && (
-                      <>
-                        {(opp.type === "new_content" || opp.type === "content_gap") && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => promoteOpportunityToDraft(opp)}
-                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors cursor-pointer"
-                            >
-                              <FilePlus2 className="w-3.5 h-3.5" />
-                              Promote to Board
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => startResearchFromOpportunity(opp)}
-                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-neutral-300 text-neutral-700 rounded-lg hover:bg-neutral-50 transition-colors cursor-pointer"
-                            >
-                              Start Research
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => updateOppStatus(opp.id, "complete")}
-                          className="inline-flex items-center justify-center px-3.5 py-2 text-xs font-medium bg-white border border-neutral-200 text-neutral-600 rounded-lg hover:bg-neutral-50 transition-colors cursor-pointer"
-                        >
-                          Mark Completed
-                        </button>
-                      </>
-                    )}
+                  <div className="flex flex-col gap-2 min-w-[185px] w-full md:w-auto">
+                    <button
+                      type="button"
+                      disabled={promotingOppId === opp.id}
+                      onClick={() => startResearchFromOpportunity(opp)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 transition-colors cursor-pointer"
+                      title="Create In-Progress draft and open immediately in the Editor to start writing"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{promotingOppId === opp.id ? "Opening Editor..." : "Start Research & Write"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={promotingOppId === opp.id}
+                      onClick={() => promoteOpportunityToDraft(opp, "ideation")}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-indigo-200 text-indigo-700 rounded-lg hover:bg-indigo-50 disabled:opacity-50 transition-colors cursor-pointer"
+                      title="Move this signal directly onto the Pipeline Board"
+                    >
+                      <FilePlus2 className="w-3.5 h-3.5" />
+                      <span>Promote to Board</span>
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => updateOppStatus(opp.id, "complete")}
+                        className="flex-1 inline-flex items-center justify-center px-2.5 py-1.5 text-[11px] font-medium bg-white border border-neutral-200 text-neutral-600 rounded-lg hover:bg-neutral-50 transition-colors cursor-pointer"
+                      >
+                        Mark Completed
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateOppStatus(opp.id, "dismiss")}
+                        className="inline-flex items-center justify-center px-2.5 py-1.5 text-[11px] font-medium bg-white border border-rose-200 text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                        title="Dismiss signal"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}

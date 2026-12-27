@@ -16,10 +16,48 @@ import {
   RefreshCw,
   Trash2,
   XCircle,
+  Upload,
+  Copy,
+  Check,
+  DollarSign,
+  Loader2,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 import { OrgRole, BrandRole } from "../../types/index.ts";
 import { supabase } from "../../lib/supabase/client.ts";
+import { PageTutorial } from "../common/PageTutorial.tsx";
+
+const billingSummaryCache = new Map<string, Record<string, unknown>>();
+
+const DEFAULT_BILLING_SUMMARY: Record<string, unknown> = {
+  billingProvider: "paddle",
+  paddleEnvironment: "sandbox",
+  paddleConfigured: true,
+  plan: {
+    code: "alpha_free",
+    name: "Spark Free",
+    monthlyArticleRunsLimit: 2,
+    maxBrands: 1,
+    maxWebsites: 1,
+    monthlyAiBudgetUsd: 1.0,
+  },
+  plans: [
+    { code: "alpha_free", name: "Spark Free", price_usd_cents: 0, billing_interval: "mo", monthly_article_runs_limit: 2, max_brands: 1, max_websites: 1 },
+    { code: "starter_sandbox", name: "Launchpad", price_usd_cents: 1900, billing_interval: "mo", monthly_article_runs_limit: 12, max_brands: 2, max_websites: 2 },
+    { code: "growth_sandbox", name: "Velocity Pro", price_usd_cents: 4900, billing_interval: "mo", monthly_article_runs_limit: 40, max_brands: 5, max_websites: 5 },
+    { code: "scale_sandbox", name: "Empire Scale", price_usd_cents: 12900, billing_interval: "mo", monthly_article_runs_limit: 150, max_brands: 15, max_websites: 15 },
+  ],
+  usage: { articleRunsUsed: 0, aiSpendUsd: 0, alphaBudgetCapUsd: 5 },
+};
+
+interface PendingInviteRow {
+  id: string;
+  email: string;
+  orgRole?: string;
+  brandRole?: string | null;
+  inviteUrl?: string;
+  createdAt: string;
+}
 
 interface ServerStatus {
   supabaseConfigured: boolean;
@@ -62,6 +100,7 @@ export function SettingsView({
     isLiveSupabase,
     refreshRlsStatus,
     navigate,
+    openCostModal,
   } = useApp();
 
   type SettingsTab = "tenancy" | "members" | "websites" | "integrations" | "automations" | "billing" | "rls-verify";
@@ -84,8 +123,10 @@ export function SettingsView({
     setActionSuccess(null);
   }, [activeTab]);
 
-  // Billing & Automation state
-  const [billingSummary, setBillingSummary] = useState<Record<string, unknown> | null>(null);
+  // Billing & Automation state (instant cached/default render so Billing page opens in 0ms with zero blank delay)
+  const [billingSummary, setBillingSummary] = useState<Record<string, unknown>>(
+    () => (currentOrg?.id && billingSummaryCache.get(currentOrg.id)) || DEFAULT_BILLING_SUMMARY
+  );
   const [billingActionBusy, setBillingActionBusy] = useState(false);
   const [automationData, setAutomationData] = useState<{ rules: Array<Record<string, unknown>>; runs: Array<Record<string, unknown>> }>({ rules: [], runs: [] });
   const [newRuleName, setNewRuleName] = useState("");
@@ -99,13 +140,24 @@ export function SettingsView({
   const [newBrandSlug, setNewBrandSlug] = useState("");
   const [newBrandDomain, setNewBrandDomain] = useState("");
   const [newBrandIndustry, setNewBrandIndustry] = useState("");
+  const [newBrandLinkedin, setNewBrandLinkedin] = useState("");
+  const [newBrandX, setNewBrandX] = useState("");
+  const [newBrandInstagram, setNewBrandInstagram] = useState("");
+  const [newBrandFacebook, setNewBrandFacebook] = useState("");
+  const [newBrandDocFile, setNewBrandDocFile] = useState<File | null>(null);
+  const [creatingBrandWithAgent, setCreatingBrandWithAgent] = useState(false);
 
   const [newWebsiteDomain, setNewWebsiteDomain] = useState("");
   const [newWebsiteSitemap, setNewWebsiteSitemap] = useState("");
 
-  const [newMemberEmail, setNewMemberEmail] = useState("");
+  const [newOrgMemberEmail, setNewOrgMemberEmail] = useState("");
+  const [newBrandMemberEmail, setNewBrandMemberEmail] = useState("");
   const [newMemberOrgRole, setNewMemberOrgRole] = useState<OrgRole>("member");
   const [newMemberBrandRole, setNewMemberBrandRole] = useState<BrandRole>("writer");
+  const [orgInvitations, setOrgInvitations] = useState<PendingInviteRow[]>([]);
+  const [brandInvitations, setBrandInvitations] = useState<PendingInviteRow[]>([]);
+  const [invitingScope, setInvitingScope] = useState<"org" | "brand" | null>(null);
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
 
   // Feedback and deletion states
   const [actionError, setActionError] = useState<string | null>(null);
@@ -178,17 +230,78 @@ export function SettingsView({
   const handleCreateBrand = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBrandName || !newBrandSlug || !newBrandDomain) return;
+    setCreatingBrandWithAgent(true);
     setActionError(null);
     setActionSuccess(null);
     try {
-      await createBrand(newBrandName, newBrandSlug, newBrandDomain, newBrandIndustry);
-      setActionSuccess(`Brand "${newBrandName}" created successfully.`);
+      const createdBrand = await createBrand(newBrandName, newBrandSlug, newBrandDomain, newBrandIndustry);
+
+      // Register website domain for the newly created brand automatically (best-effort)
+      try {
+        await createWebsite(newBrandDomain);
+      } catch {
+        // non-fatal if plan website limit or already registered
+      }
+
+      // Run AI Brand Setup Agent to auto-populate Brand Profile, Products, Voice, Audiences & Document Knowledge!
+      let autoFilledNote = "";
+      if (
+        createdBrand?.id &&
+        (newBrandDomain.trim() ||
+          newBrandLinkedin.trim() ||
+          newBrandX.trim() ||
+          newBrandInstagram.trim() ||
+          newBrandFacebook.trim() ||
+          newBrandDocFile)
+      ) {
+        try {
+          const { data: sessionData } = await supabase.auth.getSession();
+          const token = sessionData.session?.access_token || "demo-token";
+          const formData = new FormData();
+          formData.append(
+            "websiteUrl",
+            /^https?:\/\//i.test(newBrandDomain.trim()) ? newBrandDomain.trim() : `https://${newBrandDomain.trim()}`
+          );
+          formData.append(
+            "socialUrls",
+            JSON.stringify({
+              linkedin: newBrandLinkedin.trim(),
+              x: newBrandX.trim(),
+              instagram: newBrandInstagram.trim(),
+              facebook: newBrandFacebook.trim(),
+            })
+          );
+          if (newBrandDocFile) {
+            formData.append("document", newBrandDocFile);
+          }
+          const afRes = await fetch(`/api/brand-brain/${createdBrand.id}/auto-fill`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+            body: formData,
+          });
+          if (afRes.ok) {
+            const afData = await afRes.json();
+            autoFilledNote = ` AI Brand Agent auto-populated Brand Brain from ${afData.sourcesScanned ?? 1} source(s)!`;
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+
+      setActionSuccess(`Brand "${newBrandName}" created successfully.${autoFilledNote}`);
       setNewBrandName("");
       setNewBrandSlug("");
       setNewBrandDomain("");
       setNewBrandIndustry("");
+      setNewBrandLinkedin("");
+      setNewBrandX("");
+      setNewBrandInstagram("");
+      setNewBrandFacebook("");
+      setNewBrandDocFile(null);
     } catch (err: any) {
       setActionError(err.message || "Failed to create brand");
+    } finally {
+      setCreatingBrandWithAgent(false);
     }
   };
 
@@ -241,17 +354,63 @@ export function SettingsView({
     }
   };
 
-  const handleAddOrgMember = (e: React.FormEvent) => {
+  const loadTeamInvitations = async () => {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token || "demo-token";
+      if (currentOrg?.id && currentOrg.id !== "00000000-0000-0000-0000-000000000000") {
+        const orgRes = await fetch(`/api/tenancy/organizations/${currentOrg.id}/invitations`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (orgRes.ok) {
+          const d = await orgRes.json();
+          setOrgInvitations(Array.isArray(d.invitations) ? d.invitations : []);
+        }
+      }
+      if (currentBrand?.id && currentBrand.id !== "00000000-0000-0000-0000-000000000000") {
+        const brRes = await fetch(`/api/tenancy/brands/${currentBrand.id}/invitations`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (brRes.ok) {
+          const d = await brRes.json();
+          setBrandInvitations(Array.isArray(d.invitations) ? d.invitations : []);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleAddOrgMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newMemberEmail) return;
+    if (!newOrgMemberEmail.trim()) return;
+    setInvitingScope("org");
     setActionError(null);
     setActionSuccess(null);
     try {
-      addOrgMember(newMemberEmail, newMemberOrgRole);
-      setActionSuccess(`Member ${newMemberEmail} added to organization.`);
-      setNewMemberEmail("");
+      const result = await addOrgMember(newOrgMemberEmail.trim(), newMemberOrgRole);
+      setActionSuccess(result.message);
+      setNewOrgMemberEmail("");
+      await loadTeamInvitations();
     } catch (err: any) {
-      setActionError(err.message || "Failed to add member");
+      setActionError(err.message || "Failed to invite organization member");
+    } finally {
+      setInvitingScope(null);
+    }
+  };
+
+  const handleRevokeOrgInvitation = async (inviteId: string) => {
+    if (!currentOrg?.id) return;
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token || "demo-token";
+      await fetch(`/api/tenancy/organizations/${currentOrg.id}/invitations/${inviteId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setOrgInvitations((prev) => prev.filter((i) => i.id !== inviteId));
+    } catch {
+      // ignore
     }
   };
 
@@ -272,17 +431,36 @@ export function SettingsView({
     }
   };
 
-  const handleAddBrandMember = (e: React.FormEvent) => {
+  const handleAddBrandMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newMemberEmail) return;
+    if (!newBrandMemberEmail.trim()) return;
+    setInvitingScope("brand");
     setActionError(null);
     setActionSuccess(null);
     try {
-      addBrandMember(newMemberEmail, newMemberBrandRole);
-      setActionSuccess(`Member ${newMemberEmail} added to brand.`);
-      setNewMemberEmail("");
+      const result = await addBrandMember(newBrandMemberEmail.trim(), newMemberBrandRole);
+      setActionSuccess(result.message);
+      setNewBrandMemberEmail("");
+      await loadTeamInvitations();
     } catch (err: any) {
-      setActionError(err.message || "Failed to add brand member");
+      setActionError(err.message || "Failed to invite brand member");
+    } finally {
+      setInvitingScope(null);
+    }
+  };
+
+  const handleRevokeBrandInvitation = async (inviteId: string) => {
+    if (!currentBrand?.id) return;
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token || "demo-token";
+      await fetch(`/api/tenancy/brands/${currentBrand.id}/invitations/${inviteId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setBrandInvitations((prev) => prev.filter((i) => i.id !== inviteId));
+    } catch {
+      // ignore
     }
   };
 
@@ -343,16 +521,29 @@ export function SettingsView({
     }
   };
 
+  // Prefetch Billing Summary immediately on workspace load so Billing & Usage opens with 0ms delay
   useEffect(() => {
-    if (activeTab === "billing" && currentOrg?.id && currentOrg.id !== "00000000-0000-0000-0000-000000000000") {
+    if (currentOrg?.id && currentOrg.id !== "00000000-0000-0000-0000-000000000000") {
+      const cached = billingSummaryCache.get(currentOrg.id);
+      if (cached) setBillingSummary(cached);
       (async () => {
         const { data: sessionData } = await supabase.auth.getSession();
         const token = sessionData.session?.access_token || "demo-token";
         const res = await fetch(`/api/ops/billing/${currentOrg.id}/summary`, {
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (res.ok) setBillingSummary(await res.json());
+        if (res.ok) {
+          const summary = await res.json();
+          billingSummaryCache.set(currentOrg.id, summary);
+          setBillingSummary(summary);
+        }
       })();
+    }
+  }, [currentOrg?.id]);
+
+  useEffect(() => {
+    if (activeTab === "members") {
+      loadTeamInvitations();
     }
     if (activeTab === "automations" && currentBrand?.id && currentBrand.id !== "00000000-0000-0000-0000-000000000000") {
       (async () => {
@@ -364,6 +555,7 @@ export function SettingsView({
         if (res.ok) setAutomationData(await res.json());
       })();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, currentOrg?.id, currentBrand?.id]);
 
   const handleCreateAutomationRule = async (e: React.FormEvent) => {
@@ -424,6 +616,75 @@ export function SettingsView({
 
   return (
     <div id="settings-view" className="p-8 max-w-5xl mx-auto space-y-6">
+      <PageTutorial
+        pageKey={`admin-${initialAdminTab}`}
+        title={`${pageMeta.title}: Quick Guide`}
+        subtitle={pageMeta.subtitle}
+        steps={
+          initialAdminTab === "integrations"
+            ? [
+                {
+                  title: "Connect Website",
+                  description: "Click 'Manage Website Connection' to register your domain and configure WordPress publishing.",
+                },
+                {
+                  title: "Connect Social Media",
+                  description: "Click 'Connect Social Channels' to link LinkedIn, X, Facebook, and Instagram profiles.",
+                },
+                {
+                  title: "Connect Analytics",
+                  description: "Click 'Configure Analytics Sync' to link Google Search Console & GA4.",
+                },
+              ]
+            : initialAdminTab === "team"
+              ? [
+                  {
+                    title: "Invite Organization Teammates",
+                    description: "Enter an email and select Owner, Admin, or Member to add or generate an instant invite link.",
+                  },
+                  {
+                    title: "Assign Brand Roles",
+                    description: "Grant Strategist, Writer, Reviewer, or Viewer permissions per brand.",
+                  },
+                  {
+                    title: "Share or Revoke Links",
+                    description: "Existing users join immediately; new teammates receive a 1-click invite link.",
+                  },
+                ]
+              : initialAdminTab === "billing"
+                ? [
+                    {
+                      title: "Spark Free Includes 1 Brand",
+                      description: "Start free with 1 brand, 1 website, and 2 AI articles per month.",
+                    },
+                    {
+                      title: "Scale with Launchpad or Velocity Pro",
+                      description: "Upgrade anytime to unlock 2 to 15 brands and up to 150 monthly AI articles.",
+                    },
+                    {
+                      title: "Inspect Unit Economics",
+                      description: "Click 'Cost & Profit Margin Breakdown' to review direct AI cost at every step.",
+                      actionLabel: "Open Cost Breakdown",
+                      onAction: () => openCostModal(),
+                    },
+                  ]
+                : [
+                    {
+                      title: "Add Brand with AI Setup Agent",
+                      description: "Enter your website, social links, and optional PDF/PPTX/DOCX deck — our agent auto-populates Brand Brain!",
+                    },
+                    {
+                      title: "Manage Websites",
+                      description: "Register and verify target domains under the Websites tab.",
+                    },
+                    {
+                      title: "Schedule Automations",
+                      description: "Configure recurring daily discovery and website knowledge syncs.",
+                    },
+                  ]
+        }
+      />
+
       <div>
         <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-600">
           <Settings className="w-4 h-4" />
@@ -677,41 +938,108 @@ export function SettingsView({
               ))}
             </div>
 
-            {/* Create Brand Sub-form */}
-            <form onSubmit={handleCreateBrand} className="pt-4 border-t border-neutral-100 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
-              <input
-                type="text"
-                value={newBrandName}
-                onChange={(e) => {
-                  setNewBrandName(e.target.value);
-                  setNewBrandSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]/g, "-"));
-                }}
-                placeholder="Brand Name"
-                className="px-3 py-2 border border-neutral-300 rounded-lg"
-                required
-              />
-              <input
-                type="text"
-                value={newBrandSlug}
-                onChange={(e) => setNewBrandSlug(e.target.value)}
-                placeholder="Slug"
-                className="px-3 py-2 border border-neutral-300 rounded-lg font-mono"
-                required
-              />
-              <input
-                type="text"
-                value={newBrandDomain}
-                onChange={(e) => setNewBrandDomain(e.target.value)}
-                placeholder="Primary Domain (e.g. brand.com)"
-                className="px-3 py-2 border border-neutral-300 rounded-lg"
-                required
-              />
-              <button
-                type="submit"
-                className="py-2 bg-neutral-900 hover:bg-neutral-800 text-white rounded-lg font-medium transition"
-              >
-                + Add Brand
-              </button>
+            {/* Create Brand + AI Brand Setup Agent Form */}
+            <form onSubmit={handleCreateBrand} className="pt-5 border-t border-stone-200 space-y-3 text-xs">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <div className="font-bold text-stone-900 flex items-center gap-1.5 text-sm">
+                    <Sparkles className="w-4 h-4 text-indigo-600" />
+                    <span>Add New Brand with AI Brand Setup Agent</span>
+                  </div>
+                  <p className="text-[11px] text-stone-500 mt-0.5">
+                    Add your website, social media pages, and optional deck/spec document — our agent automatically extracts your brand profile, voice, products, and audiences!
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold">
+                  {currentOrgBrands.length} / {String((billingSummary?.plan as Record<string, unknown>)?.maxBrands ?? 1)} Plan Brands Used
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  value={newBrandName}
+                  onChange={(e) => {
+                    setNewBrandName(e.target.value);
+                    setNewBrandSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]/g, "-"));
+                  }}
+                  placeholder="Brand Name *"
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                  required
+                />
+                <input
+                  type="text"
+                  value={newBrandSlug}
+                  onChange={(e) => setNewBrandSlug(e.target.value)}
+                  placeholder="Brand Slug *"
+                  className="px-3 py-2 border border-stone-300 rounded-lg font-mono"
+                  required
+                />
+                <input
+                  type="text"
+                  value={newBrandDomain}
+                  onChange={(e) => setNewBrandDomain(e.target.value)}
+                  placeholder="Website URL or Domain (e.g. brand.com) *"
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="url"
+                  value={newBrandLinkedin}
+                  onChange={(e) => setNewBrandLinkedin(e.target.value)}
+                  placeholder="LinkedIn Page URL (optional)"
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                />
+                <input
+                  type="url"
+                  value={newBrandX}
+                  onChange={(e) => setNewBrandX(e.target.value)}
+                  placeholder="X / Twitter Profile URL (optional)"
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                />
+                <input
+                  type="url"
+                  value={newBrandInstagram}
+                  onChange={(e) => setNewBrandInstagram(e.target.value)}
+                  placeholder="Instagram Page URL (optional)"
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                />
+                <input
+                  type="url"
+                  value={newBrandFacebook}
+                  onChange={(e) => setNewBrandFacebook(e.target.value)}
+                  placeholder="Facebook Page URL (optional)"
+                  className="px-3 py-2 border border-stone-300 rounded-lg"
+                />
+                <label className="sm:col-span-2 px-3 py-2 border border-dashed border-indigo-300 bg-indigo-50/40 hover:bg-indigo-50 rounded-lg flex items-center gap-2 cursor-pointer text-indigo-800 font-medium truncate">
+                  <Upload className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span className="truncate">
+                    {newBrandDocFile
+                      ? `Attached: ${newBrandDocFile.name}`
+                      : "Upload Brand Deck / Technical Spec (.pdf, .pptx, .docx, .md, .txt — optional)"}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".pdf,.docx,.pptx,.xlsx,.csv,.md,.txt,.html"
+                    onChange={(e) => setNewBrandDocFile(e.target.files?.[0] || null)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={creatingBrandWithAgent}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl font-semibold transition cursor-pointer"
+                >
+                  {creatingBrandWithAgent ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  <span>{creatingBrandWithAgent ? "Setting up Brand & Auto-Filling Brain..." : "+ Create Brand & Auto-Fill Brand Brain"}</span>
+                </button>
+              </div>
             </form>
           </div>
         </div>
@@ -803,41 +1131,77 @@ export function SettingsView({
                 ))}
               </div>
 
-              {/* Invite Org Member */}
-              {isLiveSupabase ? (
-                <div className="pt-3 border-t border-neutral-100 flex items-center gap-2 p-3 bg-neutral-50 rounded-lg text-xs text-neutral-600 border border-neutral-200">
-                  <Lock className="w-4 h-4 text-neutral-400 shrink-0" />
-                  <span>Team invitations will be implemented in a later packet.</span>
-                </div>
-              ) : (
-                <form onSubmit={handleAddOrgMember} className="pt-3 border-t border-neutral-100 space-y-2 text-xs">
-                  <div className="flex gap-2">
-                    <input
-                      type="email"
-                      value={newMemberEmail}
-                      onChange={(e) => setNewMemberEmail(e.target.value)}
-                      placeholder="teammate@company.com"
-                      className="grow px-3 py-1.5 border border-neutral-300 rounded-lg"
-                      required
-                    />
-                    <select
-                      value={newMemberOrgRole}
-                      onChange={(e) => setNewMemberOrgRole(e.target.value as OrgRole)}
-                      className="px-2 py-1.5 border border-neutral-300 rounded-lg capitalize"
-                    >
-                      <option value="owner">Owner</option>
-                      <option value="admin">Admin</option>
-                      <option value="member">Member</option>
-                    </select>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={currentUser.orgRole === "member"}
-                    className="w-full py-1.5 bg-neutral-900 disabled:opacity-40 hover:bg-neutral-800 text-white rounded-lg font-medium transition cursor-pointer"
+              {/* Invite Org Member (Live & Demo Supported!) */}
+              <form onSubmit={handleAddOrgMember} className="pt-3 border-t border-neutral-100 space-y-2 text-xs">
+                <div className="flex gap-2">
+                  <input
+                    type="email"
+                    value={newOrgMemberEmail}
+                    onChange={(e) => setNewOrgMemberEmail(e.target.value)}
+                    placeholder="teammate@company.com"
+                    className="grow px-3 py-1.5 border border-neutral-300 rounded-lg"
+                    required
+                  />
+                  <select
+                    value={newMemberOrgRole}
+                    onChange={(e) => setNewMemberOrgRole(e.target.value as OrgRole)}
+                    className="px-2 py-1.5 border border-neutral-300 rounded-lg capitalize bg-white"
                   >
-                    {currentUser.orgRole === "member" ? "Only Org Admin/Owner Can Invite" : "+ Add Organization Member"}
-                  </button>
-                </form>
+                    <option value="owner">Owner</option>
+                    <option value="admin">Admin</option>
+                    <option value="member">Member</option>
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={currentUser.orgRole === "member" || invitingScope === "org"}
+                  className="w-full py-2 bg-indigo-600 disabled:opacity-40 hover:bg-indigo-700 text-white rounded-lg font-semibold transition cursor-pointer"
+                >
+                  {currentUser.orgRole === "member"
+                    ? "Only Org Admin/Owner Can Invite"
+                    : invitingScope === "org"
+                      ? "Sending Invitation..."
+                      : "+ Invite Organization Member"}
+                </button>
+              </form>
+
+              {orgInvitations.length > 0 && (
+                <div className="pt-3 border-t border-stone-100 space-y-2 text-xs">
+                  <div className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider">
+                    Pending Organization Invites ({orgInvitations.length})
+                  </div>
+                  {orgInvitations.map((inv) => (
+                    <div key={inv.id} className="p-2.5 rounded-lg bg-stone-50 border border-stone-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-stone-800 truncate">{inv.email}</div>
+                        <div className="text-[10px] text-stone-500 capitalize">Role: {inv.orgRole || "member"}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {inv.inviteUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(inv.inviteUrl!);
+                              setCopiedInviteId(inv.id);
+                              setTimeout(() => setCopiedInviteId(null), 1600);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-stone-200 text-indigo-700 hover:bg-indigo-50 font-medium cursor-pointer"
+                          >
+                            {copiedInviteId === inv.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedInviteId === inv.id ? "Copied" : "Copy Link"}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeOrgInvitation(inv.id)}
+                          className="px-2 py-1 rounded text-rose-600 hover:bg-rose-50 font-medium cursor-pointer"
+                        >
+                          Revoke
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 
@@ -882,44 +1246,78 @@ export function SettingsView({
                 ))}
               </div>
 
-              {/* Add Brand Member */}
-              {isLiveSupabase ? (
-                <div className="pt-3 border-t border-neutral-100 flex items-center gap-2 p-3 bg-neutral-50 rounded-lg text-xs text-neutral-600 border border-neutral-200">
-                  <Lock className="w-4 h-4 text-neutral-400 shrink-0" />
-                  <span>Team invitations will be implemented in a later packet.</span>
-                </div>
-              ) : (
-                <form onSubmit={handleAddBrandMember} className="pt-3 border-t border-neutral-100 space-y-2 text-xs">
-                  <div className="flex gap-2">
-                    <input
-                      type="email"
-                      value={newMemberEmail}
-                      onChange={(e) => setNewMemberEmail(e.target.value)}
-                      placeholder="creator@brand.com"
-                      className="grow px-3 py-1.5 border border-neutral-300 rounded-lg"
-                      required
-                    />
-                    <select
-                      value={newMemberBrandRole}
-                      onChange={(e) => setNewMemberBrandRole(e.target.value as BrandRole)}
-                      className="px-2 py-1.5 border border-neutral-300 rounded-lg capitalize"
-                    >
-                      <option value="strategist">Strategist</option>
-                      <option value="writer">Writer</option>
-                      <option value="reviewer">Reviewer</option>
-                      <option value="viewer">Viewer</option>
-                    </select>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={currentUser.brandRole !== "strategist" && currentUser.orgRole === "member"}
-                    className="w-full py-1.5 bg-neutral-900 disabled:opacity-40 hover:bg-neutral-800 text-white rounded-lg font-medium transition cursor-pointer"
+              {/* Invite Brand Member (Live & Demo Supported!) */}
+              <form onSubmit={handleAddBrandMember} className="pt-3 border-t border-neutral-100 space-y-2 text-xs">
+                <div className="flex gap-2">
+                  <input
+                    type="email"
+                    value={newBrandMemberEmail}
+                    onChange={(e) => setNewBrandMemberEmail(e.target.value)}
+                    placeholder="creator@brand.com"
+                    className="grow px-3 py-1.5 border border-neutral-300 rounded-lg"
+                    required
+                  />
+                  <select
+                    value={newMemberBrandRole}
+                    onChange={(e) => setNewMemberBrandRole(e.target.value as BrandRole)}
+                    className="px-2 py-1.5 border border-neutral-300 rounded-lg capitalize bg-white"
                   >
-                    {currentUser.brandRole !== "strategist" && currentUser.orgRole === "member"
-                      ? "Only Strategists / Admins Can Assign"
-                      : "+ Add Brand Member"}
-                  </button>
-                </form>
+                    <option value="strategist">Strategist</option>
+                    <option value="writer">Writer</option>
+                    <option value="reviewer">Reviewer</option>
+                    <option value="viewer">Viewer</option>
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={(currentUser.brandRole !== "strategist" && currentUser.orgRole === "member") || invitingScope === "brand"}
+                  className="w-full py-2 bg-indigo-600 disabled:opacity-40 hover:bg-indigo-700 text-white rounded-lg font-semibold transition cursor-pointer"
+                >
+                  {currentUser.brandRole !== "strategist" && currentUser.orgRole === "member"
+                    ? "Only Strategists / Admins Can Invite"
+                    : invitingScope === "brand"
+                      ? "Sending Brand Invite..."
+                      : "+ Invite Brand Member"}
+                </button>
+              </form>
+
+              {brandInvitations.length > 0 && (
+                <div className="pt-3 border-t border-stone-100 space-y-2 text-xs">
+                  <div className="text-[11px] font-semibold text-stone-500 uppercase tracking-wider">
+                    Pending Brand Invites ({brandInvitations.length})
+                  </div>
+                  {brandInvitations.map((inv) => (
+                    <div key={inv.id} className="p-2.5 rounded-lg bg-stone-50 border border-stone-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-stone-800 truncate">{inv.email}</div>
+                        <div className="text-[10px] text-stone-500 capitalize">Role: {inv.brandRole || "writer"}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {inv.inviteUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(inv.inviteUrl!);
+                              setCopiedInviteId(inv.id);
+                              setTimeout(() => setCopiedInviteId(null), 1600);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-stone-200 text-indigo-700 hover:bg-indigo-50 font-medium cursor-pointer"
+                          >
+                            {copiedInviteId === inv.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedInviteId === inv.id ? "Copied" : "Copy Link"}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeBrandInvitation(inv.id)}
+                          className="px-2 py-1 rounded text-rose-600 hover:bg-rose-50 font-medium cursor-pointer"
+                        >
+                          Revoke
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </div>
@@ -1142,7 +1540,14 @@ export function SettingsView({
             </div>
             <button
               type="button"
-              onClick={() => navigate({ view: "content", section: "publish" })}
+              onClick={() => {
+                try {
+                  localStorage.setItem("omnirank_publish_channel", "website");
+                } catch {
+                  // ignore
+                }
+                navigate({ view: "content", section: "publish" });
+              }}
               className="w-full py-2 px-3 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition cursor-pointer"
             >
               Manage Website Connection →
@@ -1163,10 +1568,17 @@ export function SettingsView({
             </div>
             <button
               type="button"
-              onClick={() => navigate({ view: "content", section: "publish" })}
+              onClick={() => {
+                try {
+                  localStorage.setItem("omnirank_publish_channel", "social");
+                } catch {
+                  // ignore
+                }
+                navigate({ view: "content", section: "publish" });
+              }}
               className="w-full py-2 px-3 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition cursor-pointer"
             >
-              Connect Social Channels →
+              Manage Social Media Channels →
             </button>
           </div>
 
@@ -1280,9 +1692,17 @@ export function SettingsView({
             <div>
               <h3 className="text-sm font-semibold text-stone-900">Plans &amp; Monthly Usage</h3>
               <p className="text-stone-500 mt-0.5">
-                Start free with 1 brand and 2 AI articles per month, then upgrade anytime as your content grows.
+                Start on <b>Spark Free</b> (1 brand, 1 website, 2 AI articles/mo), then scale up with <b>Launchpad</b>, <b>Velocity Pro</b>, or <b>Empire Scale</b>.
               </p>
             </div>
+            <button
+              type="button"
+              onClick={() => openCostModal()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold hover:bg-emerald-100 cursor-pointer"
+            >
+              <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Cost &amp; Profit Margin Breakdown</span>
+            </button>
           </div>
           {billingSummary ? (
             <>
