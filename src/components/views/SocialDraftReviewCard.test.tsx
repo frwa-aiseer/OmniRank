@@ -19,4 +19,15 @@ describe("account-bound social draft card",()=>{
   const foreign=renderToStaticMarkup(<SocialDraftReviewCard draft={draft} accounts={[{...target,brandId:"other"}]} busy={false} onApprove={vi.fn()} onSave={vi.fn()} onPrepare={vi.fn()}/>);
   expect(foreign).toContain("No active account for this platform.");
  });
+ it.each(["claimed","delivery_unknown"] as const)("locks manual review when delivery is %s",dispatch_state=>{
+  const pending={...draft,dispatch_state};
+  expect(approvalMatches(pending,target)).toBe(false);
+  const html=renderToStaticMarkup(<SocialDraftReviewCard draft={pending} accounts={[target]} busy={false} onApprove={vi.fn()} onSave={vi.fn()} onPrepare={vi.fn()}/>);
+  expect(html).toContain("Delivery pending reconciliation");
+  expect(html).toContain("Do not repost");expect(html).not.toContain("Prepare manual draft");
+ });
+ it("displays only authoritative platform confirmation",()=>{
+  const html=renderToStaticMarkup(<SocialDraftReviewCard draft={{...draft,status:"platform_published",dispatch_state:"confirmed"}} accounts={[target]} busy={false} onApprove={vi.fn()} onSave={vi.fn()} onPrepare={vi.fn()}/>);
+  expect(html).toContain("Platform-confirmed");expect(html).toContain("verified provider receipt");expect(html).not.toContain("Prepare manual draft");
+ });
 });

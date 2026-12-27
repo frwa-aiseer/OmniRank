@@ -2037,7 +2037,7 @@ workflowV3Router.get("/social-accounts/:brandId", async (req: Request, res: Resp
     if (error) return void res.status(500).json({ error: error.message });
 
     const accounts = (data ?? [])
-      .filter((row: any) => row.config && typeof row.config === "object" && row.config.category === "social_account" && ALLOWED_SOCIAL_PLATFORMS.has(row.config.platform))
+      .filter((row: any) => row.config && typeof row.config === "object" && row.config.category === "social_account" && row.status !== "disabled" && ALLOWED_SOCIAL_PLATFORMS.has(row.config.platform))
       .map((row: any) => ({
         id: row.id,
         brandId: row.brand_id,
@@ -2148,15 +2148,16 @@ workflowV3Router.delete("/social-accounts/:brandId/:accountId", async (req: Requ
     if (access.isDemo) return void res.json({ deleted: true });
 
     const db = createScopedUserSupabaseClient(access.token);
-    const { error } = await db
+    const { data, error } = await db
       .from("integrations")
-      .delete()
+      .update({status:"disabled",updated_at:new Date().toISOString()})
       .eq("id", accountId)
       .eq("brand_id", brandId)
       .eq("organization_id",access.organizationId)
       .eq("type", "custom_webhook")
-      .eq("config->>category","social_account");
+      .eq("config->>category","social_account").select("id").maybeSingle();
     if (error) return void res.status(400).json({ error: error.message });
+    if (!data) return void res.status(404).json({error:"Account not found in exact scope"});
     res.json({ deleted: true });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -2168,7 +2169,7 @@ workflowV3Router.post("/social/:brandId/:outputId/publish", async (req: Request,
   const access = await resolveBrandRouteAuth(req, req.params.brandId, ["strategist", "reviewer"]);
   if (!access.allowed) return void res.status(access.status).json({ error: access.error });
   // Never call a generic webhook or treat transport success as publication.
-  // A verified provider adapter, atomic dispatch ledger and authoritative receipt are not commissioned.
+  // A verified live provider adapter has not been commissioned; ledger is internal only.
   return void res.status(409).json({published:false,mode:"draft_only",error:"Automatic social publishing is disabled pending verified provider and receipt support. Approve and prepare the exact account-bound draft for manual use."});
   }catch(err:unknown){res.status(500).json({error:(err as Error).message,published:false});}
 });

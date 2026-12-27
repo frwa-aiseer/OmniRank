@@ -22,4 +22,6 @@ PY
 "${psql[@]}" -q -f "$tmp/base.sql"
 "${psql[@]}" -q -f supabase/migrations/20261227000027_social_draft_review_guard.sql
 "${psql[@]}" -q -f scripts/tests/social-draft-review-assertions.sql
-echo "PASS: isolated PostgreSQL draft review acceptance."
+"${psql[@]}" -q -f supabase/migrations/20261227004814_social_dispatch_ledger.sql
+"${psql[@]}" -q -f scripts/tests/social-dispatch-ledger-assertions.sql
+echo "PASS: isolated PostgreSQL draft review and dispatch ledger acceptance."
