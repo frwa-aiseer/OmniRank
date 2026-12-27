@@ -2040,6 +2040,7 @@ export interface Database {
           enabled: boolean;
           daily_limit: number;
           feed_urls: Json;
+          routing_config: Json | null;
           topic_filters: Json;
           excluded_topics: Json;
           last_run_at: string | null;
@@ -2053,6 +2054,7 @@ export interface Database {
           enabled?: boolean;
           daily_limit?: number;
           feed_urls?: Json;
+          routing_config?: Json | null;
           topic_filters?: Json;
           excluded_topics?: Json;
           last_run_at?: string | null;
@@ -2066,6 +2068,7 @@ export interface Database {
           enabled?: boolean;
           daily_limit?: number;
           feed_urls?: Json;
+          routing_config?: Json | null;
           topic_filters?: Json;
           excluded_topics?: Json;
           last_run_at?: string | null;

@@ -23,7 +23,8 @@ import {
   getAdminSupabaseClient,
   isLiveSupabaseConfigured,
 } from "./v3-auth-helper.ts";
-import { runAutomatedFeedDiscovery } from "../discovery/idea-agent.ts";
+import { discoverForBrand } from "../discovery/configured-discovery.ts";
+import { parseDiscoveryRouting,parseDiscoverySettings } from "../../shared/discovery-routing.ts";
 import { buildDailyPromptBatch, dailyPromptsEnabled, dailyPromptWindow, type DailyPromptAccount } from "../automation/daily-content-prompts.ts";
 import { PublishingService } from "../publishing/service.ts";
 import { syncBrandGoogleAnalytics } from "./growth.ts";
@@ -110,17 +111,16 @@ export async function executeWorkflowWorkerBatch(
       if (run.workflow_type === "daily_idea_discovery") {
         // Load real Brand Brain context + human feedback + discovery config
         const [cfgRes, brandRes, profRes, prodRes, audRes, fbRes, oppRes] = await Promise.all([
-          adminDb.from("idea_discovery_configs").select("*").eq("brand_id", run.brand_id).maybeSingle(),
-          adminDb.from("brands").select("name, industry").eq("id", run.brand_id).single(),
+          adminDb.from("idea_discovery_configs").select("*").eq("brand_id", run.brand_id).eq("organization_id",run.organization_id).maybeSingle(),
+          adminDb.from("brands").select("name, industry").eq("id", run.brand_id).eq("organization_id",run.organization_id).single(),
           adminDb.from("brand_profiles").select("mission").eq("brand_id", run.brand_id).maybeSingle(),
           adminDb.from("brand_products").select("name").eq("brand_id", run.brand_id).eq("status", "active"),
           adminDb.from("brand_audiences").select("name").eq("brand_id", run.brand_id).eq("status", "active"),
           adminDb.from("idea_feedback").select("decision, topic_tags").eq("brand_id", run.brand_id).order("created_at", { ascending: false }).limit(50),
-          adminDb.from("opportunities").select("fingerprint").eq("brand_id", run.brand_id),
+          adminDb.from("opportunities").select("fingerprint,target_url").eq("brand_id", run.brand_id).eq("organization_id",run.organization_id),
         ]);
-        if (brandRes.error || oppRes.error) {
-          throw new Error(`Discovery context load failed: ${brandRes.error?.message || oppRes.error?.message}`);
-        }
+        const contextErr=cfgRes.error||brandRes.error||profRes.error||prodRes.error||audRes.error||fbRes.error||oppRes.error;
+        if(contextErr||!brandRes.data)throw new Error("Discovery context load failed: "+(contextErr?.message||"Brand scope not found"));
 
         const payloadFeeds = Array.isArray((run.payload as Record<string, unknown>)?.feedUrls)
           ? ((run.payload as Record<string, unknown>).feedUrls as string[])
@@ -134,12 +134,16 @@ export async function executeWorkflowWorkerBatch(
         const dailyLimit = Number(cfgRes.data?.daily_limit ?? 2);
         const fps = new Set<string>((oppRes.data ?? []).map((e) => e.fingerprint));
 
-        const disc = await runAutomatedFeedDiscovery({
-          brandId: run.brand_id,
-          feedUrls,
-          dailyLimit,
-          existingFingerprints: fps,
-          ...(dailyPromptsEnabled(run.brand_id) ? { freshness: { maxAgeDays: 30, asOf: stepStart } } : {}),
+        const configured=cfgRes.data?.routing_config;
+        const routingPaused=configured!=null&&cfgRes.data?.enabled===false;
+        const disc = routingPaused?{
+          candidates:[],errors:[],feedsChecked:0,freshnessExcluded:0,routingExcluded:0,configuredFeeds:0,
+          routingMode:"configured_families" as const,fallbackAttempted:false,niche:undefined,routingRevision:undefined,primaryFeedsChecked:0,fallbackFeedsChecked:0,
+        }:await discoverForBrand({
+          brandId: run.brand_id,config:configured,legacyFeeds:feedUrls,
+          dailyLimit,existingFingerprints:fps,
+          existingUrls:(oppRes.data??[]).map(r=>r.target_url).filter(Boolean),
+          asOf:stepStart,legacyFreshness:dailyPromptsEnabled(run.brand_id),
           brandContext: {
             brandName: brandRes.data.name,
             industry: brandRes.data.industry || undefined,
@@ -175,6 +179,7 @@ export async function executeWorkflowWorkerBatch(
                 sourceUrls: c.sourceUrls,
                 scoreExplanation: c.scoreExplanation,
                 ...(c.publishedAt ? { publishedAt: c.publishedAt } : {}),
+                ...(c.sourceFamily ? { sourceFamily:c.sourceFamily,discoveryRoutingRevision:disc.routingRevision } : {}),
               },
             },
             { onConflict: "brand_id,fingerprint", ignoreDuplicates: true }
@@ -184,24 +189,27 @@ export async function executeWorkflowWorkerBatch(
         }
         summary = { discovered: disc.candidates.length, persisted: persistedCount, feedErrors: disc.errors.length,
           feedsChecked: disc.feedsChecked, freshnessExcluded: disc.freshnessExcluded,
-          retrievalStatus: !feedUrls.length ? "no_feeds_configured" : disc.errors.length ? (disc.feedsChecked ? "partial_error" : "retrieval_failed") : (disc.candidates.length ? "candidates_found" : "no_new_candidates") };
+          routingMode:disc.routingMode,niche:disc.niche??null,routingRevision:disc.routingRevision??null,fallbackAttempted:disc.fallbackAttempted,
+          primaryFeedsChecked:disc.primaryFeedsChecked??null,fallbackFeedsChecked:disc.fallbackFeedsChecked??null,routingExcluded:disc.routingExcluded,
+          retrievalStatus:routingPaused?"paused":!disc.configuredFeeds?"no_feeds_configured":disc.errors.length?(disc.feedsChecked?"partial_error":"retrieval_failed"):(disc.candidates.length?"candidates_found":"no_new_candidates") };
         // Opt-in extension of the existing scheduler. Native workflow result summaries
         // provide durable, lease-fenced prompt snapshots; this is not social dispatch.
         // Re-read today's inserted opportunities so a worker retry after discovery
         // persistence doesn't lose the leads. A discovery title is not evidence.
-        if (dailyPromptsEnabled(run.brand_id)) {
+        if (dailyPromptsEnabled(run.brand_id)&&!routingPaused) {
           const window = dailyPromptWindow(run.created_at || stepStart, process.env.OMNIRANK_DAILY_PROMPTS_TIME_ZONE || "UTC");
           const day = window.day;
           const scope = { organizationId: String(run.organization_id), brandId: String(run.brand_id) };
+          let recentQuery=adminDb.from("opportunities").select("organization_id,brand_id,fingerprint,title,target_url,source_signals")
+            .eq("organization_id",scope.organizationId).eq("brand_id",scope.brandId)
+            .eq("type","new_content").in("status",["new","accepted","in_progress"]).gte("created_at",window.start).lt("created_at",window.end);
+          if(disc.routingRevision)recentQuery=recentQuery.eq("source_signals->>discoveryRoutingRevision",disc.routingRevision);
           const [trustedBrand, profile, voices, policies, recent, accounts] = await Promise.all([
             adminDb.from("brands").select("name,industry").eq("id", scope.brandId).eq("organization_id", scope.organizationId).single(),
             adminDb.from("brand_profiles").select("mission,positioning_statement,tone_keywords").eq("brand_id", scope.brandId).maybeSingle(),
             adminDb.from("brand_voice_profiles").select("primary_tone_traits,style_guidelines").eq("brand_id", scope.brandId).maybeSingle(),
             adminDb.from("brand_policies").select("title,description,category,severity,enforcement_action").eq("brand_id", scope.brandId).eq("status","active").order("created_at").limit(10),
-            adminDb.from("opportunities").select("organization_id,brand_id,fingerprint,title,target_url,source_signals")
-              .eq("organization_id", scope.organizationId).eq("brand_id", scope.brandId)
-              .eq("type", "new_content").in("status", ["new", "accepted", "in_progress"])
-              .gte("created_at", window.start).lt("created_at", window.end).order("priority_score", {ascending:false}).limit(25),
+            recentQuery.order("priority_score",{ascending:false}).limit(25),
             adminDb.from("integrations").select("id,organization_id,brand_id,status,config")
               .eq("organization_id", scope.organizationId).eq("brand_id", scope.brandId)
               .eq("type","custom_webhook").eq("status","active").order("id").limit(20),
@@ -209,13 +217,13 @@ export async function executeWorkflowWorkerBatch(
           const err = trustedBrand.error || profile.error || voices.error || policies.error || recent.error || accounts.error || prodRes.error || audRes.error;
           if (err || !trustedBrand.data) throw new Error("Daily prompt context load failed: " + (err?.message || "brand scope not found"));
           const batch = buildDailyPromptBatch({
-            ...scope, brandName:trustedBrand.data.name, industry:trustedBrand.data.industry || "",
+            ...scope, brandName:trustedBrand.data.name, industry:trustedBrand.data.industry || "", niche:disc.niche,
             mission:profile.data?.mission || "", positioning:profile.data?.positioning_statement || "",
             tone:[...(profile.data?.tone_keywords || []), ...(voices.data?.primary_tone_traits || [])],
             styleGuidelines:voices.data?.style_guidelines || "",
             products:(prodRes.data ?? []).map(p=>p.name), audiences:(audRes.data ?? []).map(a=>a.name),
             policies:(policies.data ?? []).map(p=>[p.severity,p.category,p.title,p.description,p.enforcement_action].filter(Boolean).join(" | ")),
-          }, day, (recent.data ?? []).map(r=>({
+          }, day, (recent.data ?? []).filter(r=>!disc.routingRevision||(r.source_signals as Record<string,unknown>|null)?.discoveryRoutingRevision===disc.routingRevision).map(r=>({
             organizationId:r.organization_id, brandId:r.brand_id, fingerprint:r.fingerprint,
             title:r.title, url:r.target_url || "", publishedAt:String((r.source_signals as Record<string,unknown> | null)?.publishedAt || ""),
           })), (accounts.data ?? []).flatMap(a=>{
@@ -470,6 +478,42 @@ automationBillingRouter.get("/automations/:brandId", authenticateRequest, async 
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
+});
+
+// The existing unique per-brand configuration drives the existing scheduler.
+// Loading or saving configuration does not create a rule, run, provider or post.
+automationBillingRouter.get("/automations/:brandId/discovery-config", authenticateRequest, async(req:Request,res:Response)=>{
+  try{
+    const {brandId}=req.params;
+    const access=await resolveBrandRouteAuth(req,brandId,["strategist"]);
+    if(!access.allowed)return void res.status(access.status).json({error:access.error});
+    if(access.isDemo)return void res.json({brandId,enabled:false,dailyLimit:2,routing:null,legacyFeedCount:0,demo:true});
+    const db=createScopedUserSupabaseClient(access.token);
+    const {data,error}=await db.from("idea_discovery_configs").select("enabled,daily_limit,routing_config,feed_urls")
+      .eq("brand_id",brandId).eq("organization_id",access.organizationId).maybeSingle();
+    if(error)return void res.status(500).json({error:"Discovery configuration unavailable"});
+    res.json({brandId,enabled:data?.enabled??false,dailyLimit:data?.daily_limit??2,
+      routing:data?.routing_config==null?null:parseDiscoveryRouting(data.routing_config),
+      legacyFeedCount:Array.isArray(data?.feed_urls)?data.feed_urls.length:0,demo:false});
+  }catch{res.status(500).json({error:"Discovery configuration unavailable or invalid"});}
+});
+automationBillingRouter.put("/automations/:brandId/discovery-config", authenticateRequest, async(req:Request,res:Response)=>{
+  try{
+    const {brandId}=req.params;
+    const access=await resolveBrandRouteAuth(req,brandId,["strategist"]);
+    if(!access.allowed)return void res.status(access.status).json({error:access.error});
+    if(access.isDemo)return void res.status(409).json({error:"Demo configuration cannot be saved"});
+    let settings;
+    try{settings=parseDiscoverySettings(req.body);}catch(err){return void res.status(400).json({error:(err as Error).message});}
+    const db=createScopedUserSupabaseClient(access.token);
+    const {data,error}=await db.from("idea_discovery_configs").upsert({
+      brand_id:brandId,organization_id:access.organizationId,enabled:settings.enabled,daily_limit:settings.dailyLimit,
+      routing_config:settings.routing,updated_at:new Date().toISOString(),
+    },{onConflict:"brand_id"}).select("brand_id,organization_id,enabled,daily_limit,routing_config,feed_urls").single();
+    if(error||!data||data.brand_id!==brandId||data.organization_id!==access.organizationId)return void res.status(409).json({error:"Discovery configuration could not be saved in this brand"});
+    res.json({brandId,enabled:data.enabled,dailyLimit:data.daily_limit,routing:parseDiscoveryRouting(data.routing_config),
+      legacyFeedCount:Array.isArray(data.feed_urls)?data.feed_urls.length:0,demo:false});
+  }catch{res.status(500).json({error:"Discovery configuration unavailable"});}
 });
 
 automationBillingRouter.post("/automations/:brandId/rules", authenticateRequest, async (req: Request, res: Response) => {

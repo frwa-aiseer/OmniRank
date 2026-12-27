@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { DailyContentPrompt } from "../../server/automation/daily-content-prompts.ts";
 
 type Run = Record<string, unknown>;
-type BatchView = { day: string; prompts: DailyContentPrompt[]; retrievalStatus: string; feedsChecked:number; feedErrors:number; freshnessExcluded:number };
+type BatchView = { day: string; prompts: DailyContentPrompt[]; retrievalStatus: string; feedsChecked:number; feedErrors:number; freshnessExcluded:number; routingMode:string; fallbackAttempted:boolean; routingExcluded:number; niche:string };
 /** API returns server-owned workflow summaries; ignore stale cross-brand responses. */
 export function selectDailyPromptBatches(runs: Run[], brandId: string): BatchView[] {
   const seen = new Set<string>();
@@ -28,6 +28,8 @@ export function selectDailyPromptBatches(runs: Run[], brandId: string): BatchVie
       feedsChecked:Number(summary?.feedsChecked || 0),
       feedErrors:Number(summary?.feedErrors || 0),
       freshnessExcluded:Number(summary?.freshnessExcluded || 0),
+      routingMode:String(summary?.routingMode||"legacy"),fallbackAttempted:summary?.fallbackAttempted===true,
+      routingExcluded:Number(summary?.routingExcluded||0),niche:String(summary?.niche||""),
     });
   }
   return batches.slice(0,10);
@@ -55,6 +57,7 @@ export function DailyContentPromptPanel({runs,brandId}:{runs:Run[];brandId:strin
       batches.map((batch,index)=><details key={batch.day+"-"+index} open={index===0} className="border border-neutral-200 rounded-lg p-3">
         <summary className="cursor-pointer text-neutral-800 font-semibold">{batch.day} · {batch.prompts.length} prompt sets · {statusLabel[batch.retrievalStatus] || "Retrieval status not recorded"}</summary>
         <div className="text-neutral-500 pt-2">Feeds checked: {batch.feedsChecked} · Errors: {batch.feedErrors} · Stale/undated leads excluded: {batch.freshnessExcluded}</div>
+        {batch.routingMode==="configured_families"&&<div className="text-neutral-500">Niche: {batch.niche} · Topic/unsafe leads excluded: {batch.routingExcluded} · {batch.fallbackAttempted?"Fallback attempted (same eligibility filters)":"Primary sources only"}</div>}
         {!batch.prompts.length && <p className="text-neutral-500 mt-2">No retained prompt sets. No artificial quota filler or publication occurred.</p>}
         {batch.prompts.map(p=><article key={p.key} className="mt-3 rounded border border-neutral-200 p-3 space-y-2">
           <div className="font-semibold text-neutral-900">{p.sourceTitle}</div>

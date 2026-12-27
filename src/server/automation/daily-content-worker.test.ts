@@ -14,7 +14,7 @@ vi.mock("../publishing/endpoint-security.ts", async importOriginal => ({
 
 type Row = Record<string, any>;
 const fields:Record<string,string[]> = {
-  idea_discovery_configs:["brand_id","feed_urls","daily_limit"],
+  idea_discovery_configs:["organization_id","brand_id","feed_urls","daily_limit","routing_config","enabled"],
   brands:["id","organization_id","name","industry"],
   brand_profiles:["brand_id","mission","positioning_statement","tone_keywords"],
   brand_products:["brand_id","name","status"],
@@ -32,7 +32,7 @@ const assertColumn = (table:string, column:string) => {
 const eligibleRun = (id:string) => ({id,brand_id:"b1",organization_id:"o1",workflow_type:"daily_idea_discovery",created_at:new Date().toISOString(),lease_token:"lease"+id,attempts:1,max_attempts:3,payload:{}});
 function fixture() {
   const tables:Record<string,Row[]> = {
-    idea_discovery_configs:[{brand_id:"b1",feed_urls:["https://example.test/feed"],daily_limit:2}],
+    idea_discovery_configs:[{organization_id:"o1",brand_id:"b1",feed_urls:["https://example.test/feed"],daily_limit:2}],
     brands:[{id:"b1",organization_id:"o1",name:"Power Lab",industry:"Power"}],
     brand_profiles:[{brand_id:"b1",mission:"Explain evidence",positioning_statement:"Practical",tone_keywords:["clear"]}],
     brand_products:[{brand_id:"b1",name:"Engineering design",status:"active"}],
@@ -59,7 +59,7 @@ function fixture() {
     let columns:string[]|null=null, write:Row|null=null, op="select", one=false, limit=Infinity, order:string|null=null, ascending=true, ignored=false;
     const b = {
       select(cols:string) { if(cols!=="*"){ columns=cols.split(",").map(x=>x.trim()); columns.forEach(x=>assertColumn(table,x)); } return b; },
-      eq(c:string,v:any){assertColumn(table,c);criteria.push(r=>r[c]===v);return b;},
+      eq(c:string,v:any){const [col,key]=c.split("->>");assertColumn(table,col);criteria.push(r=>key?r[col]?.[key]===v:r[col]===v);return b;},
       in(c:string,v:any[]){assertColumn(table,c);criteria.push(r=>v.includes(r[c]));return b;},
       gte(c:string,v:string){assertColumn(table,c);criteria.push(r=>r[c]>=v);return b;},
       lt(c:string,v:string){assertColumn(table,c);criteria.push(r=>r[c]<v);return b;},
@@ -145,5 +145,46 @@ describe("Daily discovery worker prompt-review integration (isolated schema fixt
     enable();const f=fixture();f.leaseFail("STALE_WORKER_LEASE");f.runs.push(eligibleRun("5"));
     const result=await executeWorkflowWorkerBatch("fixture",1);
     expect(result.succeeded).toBe(0);expect(f.receipts).toHaveLength(0);expect(f.failed).toHaveLength(0);
+  });
+  it("uses configured niche, strict fallback and current account; queued payload cannot bypass config",async()=>{
+    enable();const f=fixture();
+    Object.assign(f.tables.idea_discovery_configs[0],{enabled:true,routing_config:{version:1,niche:"Grid safety",topicFilters:["power"],excludedTopics:["promotion"],sourceFamilies:[
+      {label:"Primary literature",stage:"primary",feedUrls:["https://example.test/primary"]},
+      {label:"Fallback standards",stage:"fallback",feedUrls:["https://example.test/fallback"]}]}});
+    const date=new Date(Date.now()-86400000).toUTCString();
+    const read=vi.fn(async(url:string)=>new Response(url.includes("primary")?`<rss><item><title>Irrelevant gardening</title><link>https://example.test/garden</link><pubDate>${date}</pubDate></item></rss>`:
+      `<rss><item><title>Power engineering evidence</title><link>https://example.test/new?utm_source=feed</link><pubDate>${date}</pubDate></item></rss>`));
+    vi.stubGlobal("fetch",read);f.runs.push({...eligibleRun("family"),payload:{feedUrls:["https://unconfigured.test/feed"]}});
+    const r=await executeWorkflowWorkerBatch("fixture",1);
+    expect(r.succeeded).toBe(1);expect(read.mock.calls.map(x=>x[0])).toEqual(["https://example.test/primary","https://example.test/fallback"]);
+    expect(f.tables.opportunities).toHaveLength(1);expect(f.tables.opportunities[0].target_url).toBe("https://example.test/new");
+    expect(f.tables.opportunities[0].source_signals.sourceFamily).toEqual({label:"Fallback standards",stage:"fallback"});
+    const sum=f.receipts[0].p_summary;
+    expect(sum).toMatchObject({routingMode:"configured_families",fallbackAttempted:true,routingExcluded:1,niche:"Grid safety"});
+    expect(sum.dailyContentPromptBatch.prompts[0].copyPrompt).toContain("Grid safety");
+    expect(sum.dailyContentPromptBatch.prompts.map((p:Row)=>p.accountId)).toEqual(["a1"]);
+  });
+  it("paused configured worker and foreign-org claims never fetch",async()=>{
+    enable();const f=fixture();Object.assign(f.tables.idea_discovery_configs[0],{enabled:false,routing_config:{version:1}});
+    f.runs.push(eligibleRun("paused"),{...eligibleRun("foreign"),organization_id:"foreign"});
+    let r=await executeWorkflowWorkerBatch("fixture",1);expect(r.succeeded).toBe(1);
+    expect(f.receipts[0].p_summary.retrievalStatus).toBe("paused");
+    r=await executeWorkflowWorkerBatch("fixture",1);expect(r.failed).toBe(1);expect(fetch).not.toHaveBeenCalled();
+  });
+  it("invalid stored routing or failed config read rejects before feed calls",async()=>{
+    enable();const f=fixture();Object.assign(f.tables.idea_discovery_configs[0],{enabled:true,routing_config:{version:2}});
+    f.runs.push(eligibleRun("bad"));expect((await executeWorkflowWorkerBatch("fixture",1)).failed).toBe(1);
+    f.fail("idea_discovery_configs");f.runs.push(eligibleRun("read"));expect((await executeWorkflowWorkerBatch("fixture",1)).failed).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("configured prompt batch excludes a same-day legacy or previous-niche opportunity",async()=>{
+    enable();const f=fixture();Object.assign(f.tables.idea_discovery_configs[0],{enabled:true,routing_config:{version:1,niche:"Power controls",topicFilters:["power"],excludedTopics:[],sourceFamilies:[{label:"Primary",stage:"primary",feedUrls:["https://example.test/feed"]}]}});
+    f.tables.opportunities.push({id:"legacy",organization_id:"o1",brand_id:"b1",fingerprint:"legacy",title:"Different niche",target_url:"https://example.test/legacy",type:"new_content",status:"new",priority_score:100,created_at:new Date().toISOString(),source_signals:{publishedAt:new Date(Date.now()-3600000).toISOString(),discoveryRoutingRevision:"old"}});
+    f.runs.push(eligibleRun("new-niche"));
+    expect((await executeWorkflowWorkerBatch("fixture",1)).succeeded).toBe(1);
+    const sum=f.receipts[0].p_summary;
+    expect(sum.dailyContentPromptBatch.prompts).toHaveLength(1);
+    expect(sum.dailyContentPromptBatch.prompts[0].sourceUrl).toBe("https://example.test/guide");
+    expect(f.tables.opportunities[1].source_signals.discoveryRoutingRevision).toBe(sum.routingRevision);
   });
 });

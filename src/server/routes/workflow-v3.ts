@@ -35,9 +35,9 @@ import {
 } from "../brand-brain/website-knowledge.ts";
 import {
   ingestManualIdea,
-  runAutomatedFeedDiscovery,
   BrandDiscoveryContext,
 } from "../discovery/idea-agent.ts";
+import {discoverForBrand} from "../discovery/configured-discovery.ts";
 import {
   analyzeCompetitorUrls,
   buildKeywordIntelligenceSet,
@@ -393,7 +393,8 @@ async function loadBrandDiscoveryContext(
     db.from("brand_audiences").select("name").eq("brand_id", brandId).eq("status", "active"),
     db.from("idea_feedback").select("decision, topic_tags").eq("brand_id", brandId).order("created_at", { ascending: false }).limit(50),
   ]);
-  if (brandRes.error) throw new Error(`Failed to load brand context: ${brandRes.error.message}`);
+  const contextError=brandRes.error||profileRes.error||productsRes.error||audiencesRes.error||fbRes.error;
+  if(contextError||!brandRes.data)throw new Error("Failed to load scoped brand context");
 
   return {
     brandName: brandRes.data?.name || "Brand",
@@ -523,19 +524,22 @@ workflowV3Router.post("/discovery/:brandId/run", async (req: Request, res: Respo
     const brandContext = await loadBrandDiscoveryContext(access.token, brandId, access.isDemo);
 
     const existingFingerprints = new Set<string>();
+    const existingUrls:string[]=[];let config:Record<string,any>|null=null;
     const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
     if (db) {
-      const { data: existing, error: exErr } = await db.from("opportunities").select("fingerprint").eq("brand_id", brandId);
-      if (exErr) return void res.status(500).json({ error: exErr.message });
-      for (const row of existing ?? []) existingFingerprints.add(row.fingerprint);
+      const [existing,settings]=await Promise.all([
+        db.from("opportunities").select("fingerprint,target_url").eq("brand_id",brandId).eq("organization_id",access.organizationId),
+        db.from("idea_discovery_configs").select("*").eq("brand_id",brandId).eq("organization_id",access.organizationId).maybeSingle(),
+      ]);
+      if(existing.error||settings.error)return void res.status(500).json({error:"Discovery configuration could not be loaded"});
+      config=settings.data;
+      for(const row of existing.data??[]){existingFingerprints.add(row.fingerprint);if(row.target_url)existingUrls.push(row.target_url);}
     }
 
-    const result = await runAutomatedFeedDiscovery({
-      brandId,
-      feedUrls,
-      dailyLimit,
-      existingFingerprints,
-      brandContext,
+    const result = await discoverForBrand({
+      brandId,config:config?.routing_config,legacyFeeds:feedUrls.length?feedUrls:(Array.isArray(config?.feed_urls)?config.feed_urls:[]),
+      dailyLimit:config?.routing_config?Number(config.daily_limit):dailyLimit,existingFingerprints,existingUrls,
+      brandContext,asOf:new Date().toISOString(),
     });
 
     const persisted: unknown[] = [];
@@ -562,13 +566,16 @@ workflowV3Router.post("/discovery/:brandId/run", async (req: Request, res: Respo
                 acquisitionMode: c.acquisitionMode,
                 sourceUrls: c.sourceUrls,
                 scoreExplanation: c.scoreExplanation,
+                ...(c.publishedAt?{publishedAt:c.publishedAt}:{}),
+                ...(c.sourceFamily?{sourceFamily:c.sourceFamily,discoveryRoutingRevision:result.routingRevision}:{}),
               },
             },
-            { onConflict: "brand_id,fingerprint" }
+            { onConflict: "brand_id,fingerprint",ignoreDuplicates:true }
           )
           .select()
-          .single();
-        if (!error && data) persisted.push(data);
+          .maybeSingle();
+        if(error)throw new Error("Discovery opportunity could not be persisted");
+        if(data)persisted.push(data);
       }
     }
 
@@ -576,7 +583,9 @@ workflowV3Router.post("/discovery/:brandId/run", async (req: Request, res: Respo
       discoveredCount: result.candidates.length,
       persistedCount: persisted.length,
       candidates: result.candidates,
-      errors: result.errors,
+      errors:result.errors,
+      routingMode:result.routingMode,fallbackAttempted:result.fallbackAttempted,feedsChecked:result.feedsChecked,
+      freshnessExcluded:result.freshnessExcluded,routingExcluded:result.routingExcluded,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });

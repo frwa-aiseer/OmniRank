@@ -12,6 +12,7 @@
 
 import crypto from "node:crypto";
 import { fetchWebsitePageSnapshot } from "../brand-brain/website-knowledge.ts";
+import { safeDiscoveryUrl, type SourceFamily } from "../../shared/discovery-routing.ts";
 import { validateWordPressEndpointUrl } from "../publishing/endpoint-security.ts";
 
 export interface DiscoveredIdeaCandidate {
@@ -22,6 +23,7 @@ export interface DiscoveredIdeaCandidate {
   targetKeyword: string | null;
   sourceUrls: string[];
   publishedAt?: string;
+  sourceFamily?: {label:string;stage:"primary"|"fallback"};
   acquisitionMode: "manual_url" | "manual_multi_source" | "first_party_original" | "automated_feed";
   priorityScore: number;
   confidenceScore: number;
@@ -228,6 +230,20 @@ export function parseRssOrAtomFeed(xml: string, maxItems = 15): ParsedFeedItem[]
   return items;
 }
 
+async function readBoundedFeed(res:Response,maxBytes=1_000_000):Promise<string>{
+  if(Number(res.headers.get("content-length")||0)>maxBytes)throw Error("Feed response is too large");
+  if(!res.body)return "";
+  const reader=res.body.getReader();const decoder=new TextDecoder();let bytes=0,text="";
+  try{
+    while(true){
+      const {done,value}=await reader.read();if(done)break;
+      bytes+=value.byteLength;if(bytes>maxBytes){await reader.cancel();throw Error("Feed response is too large");}
+      text+=decoder.decode(value,{stream:true});
+    }
+    return text+decoder.decode();
+  }finally{reader.releaseLock();}
+}
+
 /**
  * Fetches configured RSS/Atom feeds safely (SSRF-validated), deduplicates against
  * existing fingerprints, scores against Brand Brain & feedback, and returns top `dailyLimit`.
@@ -239,28 +255,32 @@ export async function runAutomatedFeedDiscovery(params: {
   existingFingerprints: ReadonlySet<string>;
   brandContext: BrandDiscoveryContext;
   freshness?: { maxAgeDays: number; asOf: string };
-}): Promise<{ candidates: DiscoveredIdeaCandidate[]; errors: Array<{ feedUrl: string; error: string }>; freshnessExcluded: number; feedsChecked: number }> {
+  routing?: {topicFilters:string[];excludedTopics:string[];families:SourceFamily[]};
+}): Promise<{ candidates: DiscoveredIdeaCandidate[]; errors: Array<{ feedUrl: string; error: string }>; freshnessExcluded: number; feedsChecked: number; routingExcluded:number }> {
   const candidates: DiscoveredIdeaCandidate[] = [];
   const errors: Array<{ feedUrl: string; error: string }> = [];
   const seen = new Set<string>(params.existingFingerprints);
   let freshnessExcluded = 0;
   let feedsChecked = 0;
+  let routingExcluded = 0;
   const asOf = params.freshness ? Date.parse(params.freshness.asOf) : 0;
   if (params.freshness && (!Number.isFinite(asOf) || !Number.isInteger(params.freshness.maxAgeDays) || params.freshness.maxAgeDays < 1)) throw new Error("Invalid freshness policy");
 
   for (const rawFeedUrl of params.feedUrls.slice(0, 10)) {
     try {
+      if(params.routing&&!safeDiscoveryUrl(rawFeedUrl))throw Error("Invalid configured feed");
       const validated = await validateWordPressEndpointUrl(rawFeedUrl, { allowLocalWordPress: false });
       const normalizedFeedUrl = validated.toString();
       const res = await fetch(normalizedFeedUrl, {
         headers: { "User-Agent": "OmniRank-IdeaDiscovery/3.0" },
         signal: AbortSignal.timeout(10000),
+        redirect: "error",
       });
       if (!res.ok) {
         errors.push({ feedUrl: rawFeedUrl, error: `HTTP ${res.status}` });
         continue;
       }
-      const xml = await res.text();
+      const xml = await readBoundedFeed(res);
       const feedItems = parseRssOrAtomFeed(xml, 10);
       feedsChecked += 1;
       for (const item of feedItems) {
@@ -269,7 +289,18 @@ export async function runAutomatedFeedDiscovery(params: {
           freshnessExcluded += 1;
           continue;
         }
-        const fp = buildIdeaFingerprint(params.brandId, item.link || item.title);
+        const family=params.routing?.families.find(f=>f.feedUrls.includes(rawFeedUrl));
+        let link=item.link;
+        if(params.routing){
+          const normalized=safeDiscoveryUrl(link,true);
+          const haystack=(item.title+" "+item.summary).normalize("NFKC").toLowerCase();
+          const matches=(t:string)=>haystack.includes(t.normalize("NFKC").toLowerCase());
+          if(!normalized||!family||!params.routing.topicFilters.some(matches)||params.routing.excludedTopics.some(matches)){
+            routingExcluded++;continue;
+          }
+          link=normalized;
+        }
+        const fp = buildIdeaFingerprint(params.brandId, link || item.title);
         if (seen.has(fp)) continue;
         seen.add(fp);
 
@@ -280,7 +311,8 @@ export async function runAutomatedFeedDiscovery(params: {
           summary: item.summary.slice(0, 500) || `Discovered from ${normalizedFeedUrl}`,
           rationale: `Automated discovery from ${normalizedFeedUrl}. Brand fit ${scored.explanation.brandFit}/45, feedback ${scored.explanation.feedbackAdjustment >= 0 ? "+" : ""}${scored.explanation.feedbackAdjustment}.`,
           targetKeyword: null,
-          sourceUrls: [item.link],
+          sourceUrls: [link],
+          ...(family?{sourceFamily:{label:family.label,stage:family.stage}}:{}),
           ...(Number.isFinite(published) ? { publishedAt: new Date(published).toISOString() } : {}),
           acquisitionMode: "automated_feed",
           priorityScore: scored.priorityScore,
@@ -297,5 +329,5 @@ export async function runAutomatedFeedDiscovery(params: {
     .sort((a, b) => b.priorityScore - a.priorityScore)
     .slice(0, Math.max(1, Math.min(10, params.dailyLimit)));
 
-  return { candidates: ranked, errors, freshnessExcluded, feedsChecked };
+  return { candidates: ranked, errors, freshnessExcluded, feedsChecked, routingExcluded };
 }

@@ -10,6 +10,7 @@ const list = (v: unknown[]) => v.map(x => clean(x, 100)).filter(Boolean).slice(0
 export interface DailyPromptContext extends Scope {
   brandName: string;
   industry: string;
+  niche?: string;
   mission: string;
   positioning: string;
   tone: string[];
@@ -105,6 +106,7 @@ export function buildDailyPromptBatch(
   if (!Number.isFinite(asOfMs)) throw new Error("Invalid freshness cutoff");
   const snapshot = {
     brandName: clean(brand.brandName, 150), industry: clean(brand.industry, 150),
+    ...(brand.niche?{niche:clean(brand.niche,150)}:{}),
     mission: clean(brand.mission), positioning: clean(brand.positioning), tone: list(brand.tone),
     styleGuidelines: clean(brand.styleGuidelines), products: list(brand.products), audiences: list(brand.audiences),
     policies: (brand.policies ?? []).map(x => clean(x, 400)).filter(Boolean).slice(0, 10),
