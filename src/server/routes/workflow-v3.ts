@@ -21,6 +21,7 @@
 import crypto from "node:crypto";
 import { Router, Request, Response } from "express";
 import { authenticateRequest } from "../auth/middleware.ts";
+import { fetchGoogleSearchUpdates } from "../services/google-search-updates.ts";
 import {
   resolveBrandRouteAuth,
   createScopedUserSupabaseClient,
@@ -923,7 +924,7 @@ workflowV3Router.post("/outlines/:brandId/generate", async (req: Request, res: R
       articleId,
       keywordSetId,
       competitorMissingAngles = [],
-      costMode = "free_only",
+      costMode = "economy_within_budget",
       preferredModelId,
     } = req.body as {
       topic?: string;
@@ -2321,39 +2322,52 @@ workflowV3Router.post("/guidelines/:brandId", async (req: Request, res: Response
     const recommendedInlineBacklinks = contentType === "social_post" ? 1 : isLongForm ? 4 : 2;
     const recommendedFaqs = contentType === "social_post" ? 0 : 3;
 
-    const highlightedGuidelines = [
+    const googleUpdates = await fetchGoogleSearchUpdates();
+    const latestGoogleItem = googleUpdates.updates[0];
+
+    const guidelines = [
       {
-        id: "google_eeat",
-        category: "Google SEO",
-        title: "People-First Depth & Clear H2/H3 Hierarchy",
-        detail: `Use direct answer-first openings and structured headings tailored to ${audienceSummary} for "${topic || brandName}".`,
-        reference: "Google Search Central — Creating Helpful, Reliable, People-First Content",
+        id: "direct_answer_lead",
+        category: "GEO / AI Overviews",
+        title: "Start Blog with a Crisp 'Direct Answer'",
+        guidance: `Open "${topic || brandName}" immediately with a 2–3 sentence Direct Answer block tailored to ${audienceSummary} so Google AI Overviews and readers get the answer first.`,
+        reference: latestGoogleItem ? `${latestGoogleItem.title}` : "Google Search Central Blog — Succeeding in AI Search",
+        referenceUrl: latestGoogleItem?.url || "https://developers.google.com/search/blog",
+        target: "Start of blog",
       },
       {
-        id: "geo_citations",
-        category: "GEO / AI Search",
-        title: `${recommendedFaqs} FAQ Items + Concrete Benchmarks & Fact Blocks`,
-        detail: "AI answer engines (Google AI Overviews, Perplexity, ChatGPT Search) prioritize concise Q&A blocks, structured comparison tables, and verifiable citations.",
-        reference: "GEO: Generative Engine Optimization Research (Aggarwal et al.)",
+        id: "google_live_update",
+        category: "Google Search Blog",
+        title: latestGoogleItem ? latestGoogleItem.title : "People-First Depth & Clear H2/H3 Hierarchy",
+        guidance: latestGoogleItem?.rankingTakeaway || `Use clear H2/H3 hierarchy and original expertise tailored to ${audienceSummary}.`,
+        reference: `Google Search Central Blog (${latestGoogleItem?.publishedAt || "Latest"})`,
+        referenceUrl: latestGoogleItem?.url || "https://developers.google.com/search/blog",
+        target: "Live Update",
       },
       {
         id: "visual_media",
         category: "Visual Engagement",
-        title: `${recommendedImages} Complete Visuals + ${recommendedGraphs} Data Graph + ${recommendedTables} Comparison Table`,
-        detail: "Distribute architecture infographics, benchmark bar charts, and scannable tables across sections to increase dwell time and comprehension.",
-        reference: "Google Core Web Vitals & Visual Search Best Practices",
+        title: `${recommendedImages} Complete Visuals + ${recommendedGraphs} Data Graph + ${recommendedTables} Data Table`,
+        guidance: "Distribute architecture infographics, benchmark bar charts, and scannable tables across sections to increase dwell time and comprehension.",
+        reference: "Google Search Central — Helpful Content Guidance",
+        referenceUrl: "https://developers.google.com/search/docs/fundamentals/creating-helpful-content",
+        target: `${recommendedImages} imgs · ${recommendedGraphs} graph`,
       },
       {
         id: "inline_backlinks",
         category: "Internal Linking",
         title: `${recommendedInlineBacklinks} Contextual Inline Clickable Backlinks`,
-        detail: "Embed clickable links naturally behind descriptive anchor words inside body paragraphs (plus a separate Related Reading summary).",
+        guidance: "Embed clickable links naturally behind descriptive anchor words inside body paragraphs (plus a separate Related Reading summary).",
         reference: "Google Link Best Practices — Anchor Text & Crawlability",
+        referenceUrl: "https://developers.google.com/search/docs/crawling-indexing/links-crawlable",
+        target: `${recommendedInlineBacklinks} links`,
       },
     ];
 
     res.json({
       topic: topic.trim() || brandName,
+      niche: brandName,
+      audience: audienceSummary,
       brandName,
       audienceSummary,
       directCostUsd: 0,
@@ -2365,11 +2379,13 @@ workflowV3Router.post("/guidelines/:brandId", async (req: Request, res: Response
         faqs: recommendedFaqs,
         wordCount: Number(targetWordCount) || 1400,
       },
-      highlightedGuidelines,
+      guidelines,
+      highlightedGuidelines: guidelines,
+      googleUpdates,
       growthLearningNote:
         publishedCount > 0
-          ? `Self-Learning Insight: Analyzed ${publishedCount} existing brand pieces — articles combining visual graphs, contextual inline backlinks, and structured FAQs score highest in SEO & GEO.`
-          : `Self-Learning Insight: Starting with proven SEO/GEO baseline for ${brandName}; this agent will automatically adapt as your published articles gather Growth Brain metrics.`,
+          ? `Self-Learning Insight: Analyzed ${publishedCount} existing brand pieces + ${googleUpdates.updates.length} live Google Search Central Blog updates — articles opening with a Direct Answer, visual graphs, and contextual inline backlinks rank strongest.`
+          : `Self-Learning Insight: Auto-evolved from ${googleUpdates.updates.length} official Google Search Central Blog updates (${googleUpdates.source === "live_google_search_blog" ? "live feed" : "verified official links"}) for ${brandName}.`,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });

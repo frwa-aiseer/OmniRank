@@ -15,6 +15,7 @@ export type CanonicalAppView =
   | "overview"
   | "brand-brain"
   | "growth"
+  | "site-renewal"
   | "integrations"
   | "settings"
   | "team"
@@ -54,6 +55,7 @@ const CANONICAL_VIEWS: ReadonlySet<string> = new Set<CanonicalAppView>([
   "overview",
   "brand-brain",
   "growth",
+  "site-renewal",
   "integrations",
   "settings",
   "team",

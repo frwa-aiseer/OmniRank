@@ -14,6 +14,7 @@ import { overviewRouter } from "./src/server/routes/overview.ts";
 import { workflowV3Router } from "./src/server/routes/workflow-v3.ts";
 import { growthRouter } from "./src/server/routes/growth.ts";
 import { automationBillingRouter } from "./src/server/routes/automation-billing.ts";
+import { siteRenewalRouter } from "./src/server/routes/site-renewal.ts";
 import { startDurableRecurringScheduler } from "./src/server/automation/scheduler.ts";
 
 async function startServer() {
@@ -58,6 +59,9 @@ async function startServer() {
 
   // Automation Engine & Billing/Entitlements API (OR-P12)
   app.use("/api/ops", automationBillingRouter);
+
+  // Site Renewal Engine (Old Website Decay Scan & Automated Remote Content Renewal)
+  app.use("/api/site-renewal", siteRenewalRouter);
 
   // Health and Diagnostic API route
   app.get("/api/health", (req, res) => {

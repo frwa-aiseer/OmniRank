@@ -3,6 +3,7 @@ export type AppView =
   | "overview"
   | "brand-brain"
   | "growth"
+  | "site-renewal"
   | "integrations"
   | "settings"
   | "team"

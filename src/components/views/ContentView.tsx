@@ -255,8 +255,14 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
       title: string;
       guidance: string;
       reference: string;
+      referenceUrl?: string;
       target?: string;
     }>;
+    googleUpdates?: {
+      source?: string;
+      feedUrl?: string;
+      updates?: Array<{ title: string; url: string; publishedAt: string; rankingTakeaway: string }>;
+    };
     recommendedTargets?: {
       images: number;
       graphs: number;
@@ -1931,10 +1937,52 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                               )}
                             </div>
                             <p className="text-[11px] text-stone-600 leading-snug">{g.guidance}</p>
-                            <div className="text-[10px] text-stone-400">Ref: {g.reference}</div>
+                            <div className="text-[10px] text-stone-400">
+                              Ref:{" "}
+                              {g.referenceUrl ? (
+                                <a
+                                  href={g.referenceUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-indigo-600 hover:underline font-medium"
+                                >
+                                  {g.reference} ↗
+                                </a>
+                              ) : (
+                                g.reference
+                              )}
+                            </div>
                           </div>
                         ))}
                       </div>
+                      {guidelinesData.googleUpdates?.updates && guidelinesData.googleUpdates.updates.length > 0 && (
+                        <div className="p-2.5 rounded-lg bg-sky-50/70 border border-sky-200 space-y-1">
+                          <div className="flex items-center justify-between text-[10px] font-bold text-sky-900">
+                            <span>Live Google Search Central Blog Updates (Auto-Applied to Writing)</span>
+                            <a
+                              href="https://developers.google.com/search/blog"
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-indigo-700 hover:underline"
+                            >
+                              developers.google.com/search/blog ↗
+                            </a>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {guidelinesData.googleUpdates.updates.slice(0, 3).map((u, idx) => (
+                              <a
+                                key={idx}
+                                href={u.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2 py-0.5 rounded bg-white border border-sky-200 text-[10px] text-sky-900 hover:border-indigo-400 font-medium"
+                              >
+                                {u.publishedAt}: {u.title} ↗
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       {guidelinesData.growthLearningNote && (
                         <div className="p-2 rounded-lg bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900">
                           <strong>Growth Self-Learning Signal:</strong> {guidelinesData.growthLearningNote}

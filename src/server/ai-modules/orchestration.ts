@@ -16,6 +16,7 @@
 import crypto from "node:crypto";
 import { isOpenRouterConfigured } from "../omnirouter/openrouter-adapter.ts";
 import { OmniRouter, isFreeOpenRouterModel } from "../omnirouter/router.ts";
+import { fetchGoogleSearchUpdates } from "../services/google-search-updates.ts";
 import {
   ArticleBlock,
   ArticleEnvelope,
@@ -827,21 +828,37 @@ export async function executeOrchestratedArticleGeneration(
       ? `\nRequired Canonical Deliverables: ${(params.requestedDeliverables ?? []).join(", ")}`
       : "";
 
+  const googleFeed = await fetchGoogleSearchUpdates().catch(() => null);
+  const googleRankingDirectives = googleFeed?.updates?.length
+    ? `\nLatest Google Search Central Blog Updates (auto-evolved ranking rules):\n${googleFeed.updates
+        .slice(0, 3)
+        .map((u) => `- ${u.title} (${u.publishedAt}): ${u.rankingTakeaway}`)
+        .join("\n")}`
+    : "";
+
+  const freePrivacyOverride =
+    params.costMode === "free_only" && process.env.OPENROUTER_REQUIRE_ZDR !== "true"
+      ? { requireZdr: false, dataCollection: "deny" as const }
+      : undefined;
+
   const writerSystem = `You are an expert ${params.contentType.replace("_", " ")} writer.
 Brand Mission: ${params.brandProfile?.mission || "Deliver accurate, high-utility content."}
 Tone: ${(params.brandProfile?.toneKeywords ?? []).join(", ") || "Authoritative, clear, practical"}
-Mandatory Policies: ${(params.policies ?? []).map((p) => `[${p.severity}] ${p.title}: ${p.description}`).join(" | ") || "None"}
+Mandatory Policies: ${(params.policies ?? []).map((p) => `[${p.severity}] ${p.title}: ${p.description}`).join(" | ") || "None"}${googleRankingDirectives}
+
+CRITICAL STRUCTURE RULE:
+- Start the VERY BEGINNING of the blog with a heading "Direct Answer" (level 2) followed immediately by a crisp 2-3 sentence direct answer paragraph that directly answers the core topic for Google AI Overviews and readers.
+- Do NOT append a generic "Frequently Asked Questions" section at the end unless explicitly requested — prioritize "Direct Answer" at the start of the blog.
 
 Output ONLY a valid JSON object:
 {
   "blocks": [
-    { "type": "heading", "content": { "level": 2, "text": "..." } },
+    { "type": "heading", "content": { "level": 2, "text": "Direct Answer" } },
     { "type": "paragraph", "content": { "text": "...", "marks": [{ "type": "link", "href": "https://...", "text": "anchor" }] }, "sourceRefs": ["uuid"], "evidenceRefs": ["uuid"] },
     { "type": "bulletList", "content": { "items": ["..."] } },
     { "type": "table", "content": { "headers": ["..."], "rows": [["..."]] } },
     { "type": "comparisonTable", "content": { "headers": ["Option", "Strength"], "rows": [{ "Option": "A", "Strength": "..." }] } },
-    { "type": "citation", "content": { "text": "...", "href": "https://...", "evidenceClaimId": "uuid" }, "evidenceRefs": ["uuid"] },
-    { "type": "faq", "content": { "question": "...", "answer": "..." } }
+    { "type": "citation", "content": { "text": "...", "href": "https://...", "evidenceClaimId": "uuid" }, "evidenceRefs": ["uuid"] }
   ]
 }
 Allowed block types: heading, paragraph, bulletList, numberedList, table, comparisonTable, callout, quote, citation, faq, cta.
@@ -928,6 +945,7 @@ Never include raw HTML. Never fabricate statistics or external URLs not provided
         quality: "economy",
         costMode: params.costMode,
         allowPaidFallback,
+        privacy: freePrivacyOverride,
         preferredModelId: params.executionMode === "automatic" ? params.preferredModelId : undefined,
         systemPrompt:
           "You are a Research Strategist. Synthesize only the provided references, evidence claims, and brand context into concise bulleted facts for the writer. Never invent statistics, URLs, or claims.",
@@ -982,6 +1000,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
       quality,
       costMode: params.costMode,
       allowPaidFallback,
+      privacy: freePrivacyOverride,
       preferredModelId: params.preferredModelId,
       enableResponseHealing: allowPaidFallback,
       systemPrompt: writerSystem,
@@ -1267,46 +1286,51 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
     }
   }
 
-  // Ensure FAQ blocks are included in ONE GO during initial blog creation (not only after GEO audit!)
-  if (params.contentType !== "social_post" && !blocks.some((b) => b.type === "faq")) {
-    const faqSeed =
-      (params.faqItems ?? []).length > 0
-        ? params.faqItems!.slice(0, 3)
-        : [
-            {
-              question: `How do you get started with ${params.primaryKeyword}?`,
-              angle: `Start by aligning your core goals, reviewing key benchmarks, and implementing ${params.primaryKeyword} in phased milestones.`,
-            },
-            {
-              question: `What are the most common mistakes with ${params.primaryKeyword}?`,
-              angle: `Teams often skip structured planning, clear measurement KPIs, and ongoing optimization after initial rollout.`,
-            },
-          ];
-    blocks.push({
-      id: crypto.randomUUID(),
-      type: "heading",
-      schemaVersion: ARTICLE_SCHEMA_VERSION,
-      content: { level: 2, text: "Frequently Asked Questions" },
-      attributes: { level: 2 },
-      sourceRefs: [],
-      evidenceRefs: [],
-      provenance: { createdBy: params.userId, createdAt: now, aiGenerated: true, aiTaskCode: "article_draft", aiModelHint: draftModelUsed, sourceRefs: [], evidenceRefs: [] },
-    });
-    for (const faq of faqSeed) {
-      blocks.push({
+  // Ensure every blog opens with a crisp "Direct Answer" at the START of the article (for Google AI Overviews & readers)
+  const firstTwoHeadings = blocks
+    .filter((b) => b.type === "heading")
+    .slice(0, 2)
+    .map((b) => String((b.content as Record<string, unknown>)?.text || "").toLowerCase());
+  const hasDirectAnswerLead = firstTwoHeadings.some((h) => h.includes("direct answer"));
+
+  if (!hasDirectAnswerLead && params.contentType !== "social_post" && (blocks.length >= 6 || params.generateVisualAssets)) {
+    const firstParagraphText =
+      blocks.find((b) => b.type === "paragraph" && typeof (b.content as Record<string, unknown>)?.text === "string")
+        ?.content as Record<string, unknown> | undefined;
+    const directAnswerSummary =
+      (params.faqItems?.[0]?.angle && params.faqItems[0].angle.length > 40 ? params.faqItems[0].angle : null) ||
+      (typeof firstParagraphText?.text === "string" && firstParagraphText.text.length > 40
+        ? firstParagraphText.text.slice(0, 280).trim()
+        : `${params.title} is best approached by combining clear ${params.primaryKeyword} goals, structured execution steps, and measurable performance tracking tailored to your audience.`);
+
+    const directAnswerBlocks: ArticleBlock[] = [
+      {
         id: crypto.randomUUID(),
-        type: "faq",
+        type: "heading",
         schemaVersion: ARTICLE_SCHEMA_VERSION,
-        content: {
-          question: faq.question,
-          answer: faq.angle || `Follow structured best practices tailored to ${params.primaryKeyword}.`,
-        },
-        attributes: {},
+        content: { level: 2, text: "Direct Answer" },
+        attributes: { level: 2 },
         sourceRefs: [],
         evidenceRefs: [],
         provenance: { createdBy: params.userId, createdAt: now, aiGenerated: true, aiTaskCode: "article_draft", aiModelHint: draftModelUsed, sourceRefs: [], evidenceRefs: [] },
-      });
-    }
+      },
+      {
+        id: crypto.randomUUID(),
+        type: "callout",
+        schemaVersion: ARTICLE_SCHEMA_VERSION,
+        content: {
+          title: "Direct Answer",
+          text: directAnswerSummary,
+        },
+        attributes: { variant: "info" },
+        sourceRefs: [],
+        evidenceRefs: [],
+        provenance: { createdBy: params.userId, createdAt: now, aiGenerated: true, aiTaskCode: "article_draft", aiModelHint: draftModelUsed, sourceRefs: [], evidenceRefs: [] },
+      },
+    ];
+    const insertIdx =
+      blocks[0]?.type === "heading" && Number((blocks[0].content as Record<string, unknown>)?.level) === 1 ? 1 : 0;
+    blocks.splice(insertIdx, 0, ...directAnswerBlocks);
   }
 
   // Validate & enforce requested canonical deliverables (tables, comparisons, citations)
