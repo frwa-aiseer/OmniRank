@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { ShieldCheck, Shield, AlertTriangle, Database, XCircle, User, Building, Sparkles, ChevronDown, Plus, Globe, LogOut, DollarSign } from "lucide-react";
+import { ShieldCheck, Shield, AlertTriangle, Database, XCircle, User, Building, Sparkles, ChevronDown, Plus, Globe, LogOut, DollarSign, Menu } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 
-export function Header() {
+export function Header({ onOpenMobileMenu }: { onOpenMobileMenu?: () => void } = {}) {
   const {
     organizations,
     currentOrg,
@@ -79,23 +79,33 @@ export function Header() {
   return (
     <header
       id="omnirank-header"
-      className="h-14 bg-white border-b border-neutral-200 px-6 flex items-center justify-between shrink-0 relative z-30"
+      className="h-14 bg-white border-b border-neutral-200 px-3 sm:px-6 flex items-center justify-between gap-2 shrink-0 relative z-30 min-w-0"
     >
-      {/* Left: Active Organization & Brand Switchers */}
-      <div className="flex items-center gap-2 text-xs text-neutral-600">
+      {/* Left: Mobile Menu + Active Organization & Brand Switchers */}
+      <div className="flex items-center gap-1.5 sm:gap-2 text-xs text-neutral-600 min-w-0">
+        {onOpenMobileMenu && (
+          <button
+            type="button"
+            onClick={onOpenMobileMenu}
+            aria-label="Open navigation menu"
+            className="lg:hidden p-1.5 rounded-lg border border-stone-200 text-stone-700 hover:bg-stone-100 shrink-0 cursor-pointer"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+        )}
         {/* Organization Switcher */}
-        <div className="relative">
+        <div className="relative min-w-0">
           <button
             id="org-switcher-btn"
             onClick={() => {
               setOrgDropdownOpen(!orgDropdownOpen);
               setBrandDropdownOpen(false);
             }}
-            className="flex items-center gap-1.5 font-medium text-neutral-800 hover:bg-neutral-100 px-2 py-1 rounded transition"
+            className="flex items-center gap-1 sm:gap-1.5 font-medium text-neutral-800 hover:bg-neutral-100 px-1.5 sm:px-2 py-1 rounded transition max-w-[110px] sm:max-w-[180px]"
           >
-            <Building className="w-3.5 h-3.5 text-neutral-500" />
-            <span id="header-org-name">{currentOrg?.name || "No Organization"}</span>
-            <ChevronDown className="w-3 h-3 text-neutral-400" />
+            <Building className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+            <span id="header-org-name" className="truncate">{currentOrg?.name || "No Organization"}</span>
+            <ChevronDown className="w-3 h-3 text-neutral-400 shrink-0" />
           </button>
 
           {orgDropdownOpen && (
@@ -140,18 +150,18 @@ export function Header() {
         <span className="text-neutral-300">/</span>
 
         {/* Brand Switcher */}
-        <div className="relative">
+        <div className="relative min-w-0">
           <button
             id="brand-switcher-btn"
             onClick={() => {
               setBrandDropdownOpen(!brandDropdownOpen);
               setOrgDropdownOpen(false);
             }}
-            className="flex items-center gap-1.5 font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100/70 px-2.5 py-1 rounded border border-indigo-100 transition"
+            className="flex items-center gap-1 sm:gap-1.5 font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100/70 px-2 sm:px-2.5 py-1 rounded border border-indigo-100 transition max-w-[120px] sm:max-w-[190px]"
           >
-            <Sparkles className="w-3 h-3 text-indigo-500" />
-            <span id="header-brand-name">{currentBrand?.name || "No Brand"}</span>
-            <ChevronDown className="w-3 h-3 text-indigo-400" />
+            <Sparkles className="w-3 h-3 text-indigo-500 shrink-0" />
+            <span id="header-brand-name" className="truncate">{currentBrand?.name || "No Brand"}</span>
+            <ChevronDown className="w-3 h-3 text-indigo-400 shrink-0" />
           </button>
 
           {brandDropdownOpen && (
@@ -206,16 +216,16 @@ export function Header() {
       </div>
 
       {/* Right: Costing Breakdown, User Role & Workspace Badge */}
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
         <button
           id="header-costing-btn"
           type="button"
           onClick={() => openCostModal()}
           title="View direct AI/API cost per step and subscription net profit margins"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 px-2.5 py-1 rounded-lg transition cursor-pointer"
+          className="inline-flex items-center gap-1 text-xs font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 px-2 sm:px-2.5 py-1 rounded-lg transition cursor-pointer"
         >
-          <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
-          <span>Costing &amp; Margin</span>
+          <DollarSign className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span className="hidden sm:inline">Costing &amp; Margin</span>
         </button>
 
         <button

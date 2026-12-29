@@ -133,9 +133,9 @@ export function CalendarTimePicker({
     : "Click to open Calendar & pick date/time";
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs relative">
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs relative min-w-0">
       {/* Clickable Visual Calendar Picker */}
-      <div className="relative">
+      <div className="relative min-w-0">
         <label className="block text-[11px] font-semibold text-stone-600 mb-1">
           Publish Date &amp; Time
         </label>
@@ -211,7 +211,7 @@ export function CalendarTimePicker({
                 <Clock className="w-3.5 h-3.5 text-indigo-600" />
                 <span>Select Time Slot</span>
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
                 {TIME_SLOTS.map((slot) => (
                   <button
                     key={slot}
@@ -236,18 +236,18 @@ export function CalendarTimePicker({
       </div>
 
       {/* Global Timezone Picker (All IANA Global Timezones) */}
-      <div className="space-y-1">
-        <label className="block text-[11px] font-semibold text-stone-600">
+      <div className="space-y-1 min-w-0">
+        <label className="block text-[11px] font-semibold text-stone-600 truncate">
           Global Timezone ({allTimezones.length} regions available)
         </label>
-        <div className="flex gap-1.5">
-          <div className="relative flex-1">
-            <Globe className="w-3.5 h-3.5 text-indigo-500 absolute left-2.5 top-2.5 pointer-events-none" />
+        <div className="flex flex-col sm:flex-row gap-2 min-w-0">
+          <div className="relative flex-1 min-w-0">
+            <Globe className="w-3.5 h-3.5 text-indigo-500 absolute left-2.5 top-2.5 pointer-events-none z-10" />
             <select
               aria-label="Global Timezone"
               value={timezone}
               onChange={(e) => onTimezoneChange(e.target.value)}
-              className="w-full pl-8 pr-2 py-2 border border-stone-300 rounded-lg bg-white text-stone-800 font-medium"
+              className="w-full min-w-0 max-w-full truncate pl-8 pr-6 py-2 border border-stone-300 rounded-lg bg-white text-stone-800 font-medium text-xs"
             >
               {!filteredTimezones.includes(timezone) && <option value={timezone}>{timezone}</option>}
               {filteredTimezones.map((tz) => (
@@ -262,7 +262,7 @@ export function CalendarTimePicker({
             value={tzSearch}
             onChange={(e) => setTzSearch(e.target.value)}
             placeholder="Filter city/zone..."
-            className="w-32 px-2.5 py-2 border border-stone-300 rounded-lg text-xs"
+            className="w-full sm:w-40 shrink-0 min-w-0 px-2.5 py-2 border border-stone-300 rounded-lg bg-white text-xs"
           />
         </div>
       </div>

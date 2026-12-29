@@ -1864,7 +1864,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2.5 text-[11px]">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px]">
                     <div className="bg-white rounded-lg border border-stone-200 px-3 py-2 flex items-center justify-between">
                       <span className="font-medium text-stone-700">Images</span>
                       <select
@@ -2816,11 +2816,11 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div className="space-y-1">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
+                    <div className="space-y-1 min-w-0">
                       <label className="text-[11px] font-semibold text-stone-700">Target Connected Website</label>
                       {connectedWpSites.length === 0 ? (
-                        <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 flex items-center justify-between gap-2">
+                        <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 flex flex-wrap items-center justify-between gap-2">
                           <span>No WordPress website connected yet.</span>
                           <button
                             type="button"
@@ -2834,7 +2834,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                         <select
                           value={selectedWpIntegrationId}
                           onChange={(e) => setSelectedWpIntegrationId(e.target.value)}
-                          className="w-full px-3 py-2 border border-stone-300 rounded-xl bg-white text-stone-800 font-medium"
+                          className="w-full min-w-0 max-w-full truncate px-3 py-2 border border-stone-300 rounded-xl bg-white text-stone-800 font-medium"
                         >
                           {connectedWpSites.map((site) => (
                             <option key={site.id} value={site.id}>
@@ -2845,12 +2845,12 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                       )}
                     </div>
 
-                    <div className="space-y-1">
+                    <div className="space-y-1 min-w-0">
                       <label className="text-[11px] font-semibold text-stone-700">Select Blog Article</label>
                       <select
                         value={selectedPubArticleId}
                         onChange={(e) => setSelectedPubArticleId(e.target.value)}
-                        className="w-full px-3 py-2 border border-stone-300 rounded-xl bg-white text-stone-800 font-medium"
+                        className="w-full min-w-0 max-w-full truncate px-3 py-2 border border-stone-300 rounded-xl bg-white text-stone-800 font-medium"
                       >
                         <option value="">Select article…</option>
                         {articles.map((a) => (
@@ -2875,7 +2875,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                       type="button"
                       onClick={handlePublishNowArticle}
                       disabled={publishingNow || !selectedPubArticleId || !selectedWpIntegrationId}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
                     >
                       {publishingNow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                       <span>{publishingNow ? "Publishing…" : "Publish Now to WordPress"}</span>
@@ -2884,7 +2884,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                       type="button"
                       onClick={handleScheduleArticle}
                       disabled={!selectedPubArticleId || !scheduleDateTime}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
                     >
                       <span>Schedule Publication</span>
                     </button>
@@ -2892,7 +2892,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                       type="button"
                       onClick={handleCancelSchedule}
                       disabled={!selectedPubArticleId}
-                      className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                      className="w-full sm:w-auto px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
                     >
                       Cancel Schedule
                     </button>

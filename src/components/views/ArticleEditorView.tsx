@@ -629,8 +629,12 @@ export function ArticleEditorView({
   const [versions, setVersions] = useState<ArticleVersion[]>(initialVersions);
   const [leftPanel, setLeftPanel] = useState<LeftPanel>("outline");
   const [rightPanel, setRightPanel] = useState<RightPanel>("seo");
-  const [leftExpanded, setLeftExpanded] = useState(displayMode !== "floating");
-  const [rightExpanded, setRightExpanded] = useState(displayMode !== "floating");
+  const [leftExpanded, setLeftExpanded] = useState(
+    () => displayMode !== "floating" && (typeof window === "undefined" || window.innerWidth >= 1024)
+  );
+  const [rightExpanded, setRightExpanded] = useState(
+    () => displayMode !== "floating" && (typeof window === "undefined" || window.innerWidth >= 1024)
+  );
   const [activeOutlineBlockId, setActiveOutlineBlockId] = useState<string | null>(null);
   const editorScrollRef = useRef<HTMLDivElement | null>(null);
   const [versionLabel, setVersionLabel] = useState("");
@@ -1505,12 +1509,14 @@ export function ArticleEditorView({
   ];
 
   return (
-    <div className="flex h-full overflow-hidden bg-[#f8f7ff]" data-testid="article-editor">
-      {/* LEFT PANEL */}
+    <div className="flex h-full overflow-hidden bg-[#f8f7ff] relative min-w-0" data-testid="article-editor">
+      {/* LEFT PANEL (Overlay drawer on mobile/tablet when expanded, inline on desktop) */}
       <aside
         className={cn(
           "flex flex-col border-r border-indigo-100 bg-white/95 transition-all duration-200 shrink-0",
-          leftExpanded ? "w-56" : "w-11"
+          leftExpanded
+            ? "w-64 sm:w-56 max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:shadow-2xl"
+            : "w-10 sm:w-11"
         )}
       >
         <div className={cn("p-2 flex items-center border-b border-indigo-50", leftExpanded ? "justify-between" : "justify-center")}>
@@ -1747,11 +1753,13 @@ export function ArticleEditorView({
         </div>
       </main>
 
-      {/* RIGHT PANEL */}
+      {/* RIGHT PANEL (Overlay drawer on mobile/tablet when expanded, inline on desktop) */}
       <aside
         className={cn(
           "flex flex-col border-l border-indigo-100 bg-white/95 transition-all duration-200 shrink-0",
-          rightExpanded ? "w-60" : "w-11"
+          rightExpanded
+            ? "w-72 sm:w-64 max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:shadow-2xl"
+            : "w-10 sm:w-11"
         )}
       >
         <div className={cn("p-2 flex items-center border-b border-indigo-50", rightExpanded ? "justify-between" : "justify-center")}>

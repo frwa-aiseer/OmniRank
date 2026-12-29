@@ -10,6 +10,7 @@ import {
   CreditCard,
   PanelLeftClose,
   PanelLeftOpen,
+  X,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 import { CanonicalAppView } from "../../lib/navigation/router.ts";
@@ -93,7 +94,13 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   },
 ];
 
-export function Sidebar() {
+export function Sidebar({
+  mobileOpen = false,
+  onCloseMobile,
+}: {
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
+} = {}) {
   const { currentView, navigate } = useApp();
   const [collapsed, setCollapsed] = useState(false);
 
@@ -105,18 +112,28 @@ export function Sidebar() {
     } else {
       navigate({ view, section: undefined, articleId: undefined });
     }
+    onCloseMobile?.();
   };
 
   return (
-    <aside
-      id="omnirank-sidebar"
-      className={`h-full bg-white text-stone-700 flex flex-col border-r border-stone-200/90 shrink-0 transition-all duration-200 ${
-        collapsed ? "w-16" : "w-60"
-      }`}
-    >
+    <>
+      {/* Mobile / Tablet Drawer Backdrop */}
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-stone-950/40 backdrop-blur-[2px] lg:hidden"
+          onClick={() => onCloseMobile?.()}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        id="omnirank-sidebar"
+        className={`fixed inset-y-0 left-0 z-50 lg:static lg:z-auto h-full bg-white text-stone-700 flex flex-col border-r border-stone-200/90 shrink-0 transition-all duration-200 shadow-2xl lg:shadow-none ${
+          mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+        } ${collapsed ? "lg:w-16 w-64" : "w-64 lg:w-60"}`}
+      >
       {/* Brand Logo + Toggle */}
       <div className="h-14 flex items-center justify-between px-3.5 border-b border-stone-100">
-        {!collapsed && (
+        {(!collapsed || mobileOpen) && (
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-[#5b5fc7] flex items-center justify-center font-bold text-white text-sm shadow-xs shrink-0">
               O
@@ -131,18 +148,30 @@ export function Sidebar() {
             </div>
           </div>
         )}
-        <button
-          id="toggle-main-sidebar"
-          type="button"
-          onClick={() => setCollapsed((c) => !c)}
-          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          className={`p-1.5 rounded-lg text-stone-400 hover:bg-stone-100 hover:text-stone-700 transition-colors cursor-pointer ${
-            collapsed ? "mx-auto" : ""
-          }`}
-        >
-          {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
-        </button>
+        <div className="flex items-center gap-1">
+          {mobileOpen && (
+            <button
+              type="button"
+              onClick={() => onCloseMobile?.()}
+              aria-label="Close navigation menu"
+              className="p-1.5 rounded-lg text-stone-500 hover:bg-stone-100 lg:hidden cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            id="toggle-main-sidebar"
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className={`hidden lg:inline-flex p-1.5 rounded-lg text-stone-400 hover:bg-stone-100 hover:text-stone-700 transition-colors cursor-pointer ${
+              collapsed ? "mx-auto" : ""
+            }`}
+          >
+            {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
+        </div>
       </div>
 
       {/* Navigation */}
@@ -211,5 +240,6 @@ export function Sidebar() {
         </div>
       </nav>
     </aside>
+    </>
   );
 }

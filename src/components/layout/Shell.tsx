@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useApp } from "../../context/AppContext.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { Header } from "./Header.tsx";
@@ -12,6 +13,7 @@ import { UpgradePlanModal } from "../common/UpgradePlanModal.tsx";
 import { CostBreakdownModal } from "../common/CostBreakdownModal.tsx";
 
 export function Shell() {
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const {
     currentView,
     navState,
@@ -74,17 +76,17 @@ export function Shell() {
   return (
     <div
       id="omnirank-root"
-      className="flex h-screen w-screen overflow-hidden bg-[#fafaf9] font-sans antialiased text-stone-900"
+      className="flex h-[100dvh] w-full max-w-[100vw] overflow-hidden bg-[#fafaf9] font-sans antialiased text-stone-900 relative"
     >
-      <Sidebar />
-      <div className="flex-1 flex flex-col h-full overflow-hidden">
-        <Header />
+      <Sidebar mobileOpen={mobileMenuOpen} onCloseMobile={() => setMobileMenuOpen(false)} />
+      <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
+        <Header onOpenMobileMenu={() => setMobileMenuOpen(true)} />
         {/* Engaging Top Shimmer Bar on every page/tab transition */}
         <div
           key={`shimmer-${currentView}-${navState.section || ""}`}
           className="h-0.5 w-full bg-gradient-to-r from-indigo-500 via-emerald-500 to-sky-500 omni-top-shimmer shrink-0 pointer-events-none"
         />
-        <main className="flex-1 overflow-y-auto bg-[#fafaf9] relative">
+        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden bg-[#fafaf9] relative">
           {/* Keep ContentView permanently mounted without a changing key so Floating Editor persists across ALL tabs! */}
           <ContentView isBackgroundView={!isContentView} />
           {!isContentView && (
