@@ -18,6 +18,7 @@ import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useCreateBlockNote } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import type { Block } from "@blocknote/core";
+import { ActionCostBadge, ExecutionTelemetry, mergeTelemetry } from "../common/ActionCostBadge.tsx";
 import {
   FileText,
   List,
@@ -657,6 +658,13 @@ export function ArticleEditorView({
   const [geoAudit, setGeoAudit] = useState<any>(null);
   const [brandAudit, setBrandAudit] = useState<any>(null);
   const [evidenceAudit, setEvidenceAudit] = useState<any>(null);
+  const [stepTelemetry, setStepTelemetry] = useState<{
+    rewrite?: ExecutionTelemetry;
+    seo?: ExecutionTelemetry;
+    geo?: ExecutionTelemetry;
+    brand?: ExecutionTelemetry;
+    evidence?: ExecutionTelemetry;
+  }>({});
   const [linkSuggestions, setLinkSuggestions] = useState<any[]>([]);
   const [insertedLinkUrls, setInsertedLinkUrls] = useState<string[]>([]);
   const [optimizeNote, setOptimizeNote] = useState<string | null>(null);
@@ -1036,6 +1044,12 @@ export function ArticleEditorView({
         type: "success",
         text: `Block rewritten successfully${data.modelUsed ? ` (${data.modelUsed})` : ""}.`,
       });
+      const rwTel: ExecutionTelemetry = data.executionTelemetry ?? {
+        engine: "openrouter_ai",
+        model: data.modelUsed || "openrouter/auto",
+        costUsd: 0,
+      };
+      setStepTelemetry((prev) => ({ ...prev, rewrite: mergeTelemetry(prev.rewrite, rwTel) }));
       setAiInstruction("");
       setTimeout(() => setStatusMessage(null), 3500);
     } catch (err: any) {
@@ -1134,6 +1148,12 @@ export function ArticleEditorView({
       if (data.title) setTitle(data.title);
       if (data.seo) setSeo(data.seo);
       if (data.audit) setSeoAudit(data.audit);
+      const seoTel: ExecutionTelemetry = data.executionTelemetry ?? {
+        engine: "deterministic_engine",
+        model: "OmniRank SEO Rule Engine (Local — No AI Call)",
+        costUsd: 0,
+      };
+      setStepTelemetry((prev) => ({ ...prev, seo: mergeTelemetry(prev.seo, seoTel) }));
       const summary = Array.isArray(data.changesApplied) && data.changesApplied.length > 0
         ? data.changesApplied.join(" · ")
         : "SEO score refreshed.";
@@ -1172,6 +1192,12 @@ export function ArticleEditorView({
       }
       if (data.geo) setGeo(data.geo);
       if (data.audit) setGeoAudit(data.audit);
+      const geoTel: ExecutionTelemetry = data.executionTelemetry ?? {
+        engine: "deterministic_engine",
+        model: "OmniRank GEO Optimizer (Local — No AI Call)",
+        costUsd: 0,
+      };
+      setStepTelemetry((prev) => ({ ...prev, geo: mergeTelemetry(prev.geo, geoTel) }));
       const summaryParts = [...(data.changesApplied ?? []), ...(data.note ? [data.note] : [])];
       setOptimizeNote(summaryParts.join(" · ") || "GEO recommendations applied.");
     } catch (err: any) {
@@ -1197,6 +1223,12 @@ export function ArticleEditorView({
       if (!res.ok) throw new Error(data.error || "Brand optimization failed");
       if (data.workingDocument) applyWorkingDocToEditor(data.workingDocument);
       if (data.audit) setBrandAudit(data.audit);
+      const brandTel: ExecutionTelemetry = data.executionTelemetry ?? {
+        engine: "deterministic_engine",
+        model: "OmniRank Brand Policy Engine (Local — No AI Call)",
+        costUsd: 0,
+      };
+      setStepTelemetry((prev) => ({ ...prev, brand: mergeTelemetry(prev.brand, brandTel) }));
       setOptimizeNote(
         Array.isArray(data.changesApplied) && data.changesApplied.length > 0
           ? data.changesApplied.join(" · ")
@@ -1255,6 +1287,14 @@ export function ArticleEditorView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       setSeoAudit(data.audit);
+      setStepTelemetry((prev) => ({
+        ...prev,
+        seo: mergeTelemetry(prev.seo, {
+          engine: "deterministic_engine",
+          model: "OmniRank SEO Audit Engine (Local — No AI Call)",
+          costUsd: 0,
+        }),
+      }));
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -1274,6 +1314,14 @@ export function ArticleEditorView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       setGeoAudit(data.audit);
+      setStepTelemetry((prev) => ({
+        ...prev,
+        geo: mergeTelemetry(prev.geo, {
+          engine: "deterministic_engine",
+          model: "OmniRank GEO Audit Engine (Local — No AI Call)",
+          costUsd: 0,
+        }),
+      }));
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -1294,6 +1342,14 @@ export function ArticleEditorView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       setBrandAudit(data.audit);
+      setStepTelemetry((prev) => ({
+        ...prev,
+        brand: mergeTelemetry(prev.brand, {
+          engine: "deterministic_engine",
+          model: "OmniRank Brand Policy Engine (Local — No AI Call)",
+          costUsd: 0,
+        }),
+      }));
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -1803,33 +1859,6 @@ export function ArticleEditorView({
             </div>
 
             <div className="flex-1 overflow-y-auto p-3">
-              {/* Persistent Per-Step Direct Cost Mini-Card in Editor Right Sidebar */}
-              <div className="mb-3 p-2.5 rounded-xl bg-emerald-50/75 border border-emerald-200 text-[10px] space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-emerald-900 uppercase tracking-wider flex items-center gap-1">
-                    <DollarSign className="w-3 h-3 text-emerald-600" />
-                    Step Direct Costs
-                  </span>
-                  {onOpenCostBreakdown && (
-                    <button
-                      type="button"
-                      onClick={onOpenCostBreakdown}
-                      className="font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
-                    >
-                      Full Margin →
-                    </button>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-stone-700 tabular-nums">
-                  <span>Outline: <b>$0.0011</b></span>
-                  <span>Text Gen: <b>$0.0038</b></span>
-                  <span>Img/Table: <b>$0.0004</b></span>
-                  <span>Backlinks: <b>$0.0008</b></span>
-                  <span>Rewrite: <b>$0.0006</b></span>
-                  <span>Audits: <b>$0.0008</b></span>
-                </div>
-              </div>
-
               {rightPanel === "ai" && (
                 <div className="space-y-4">
                   <div>
@@ -1894,6 +1923,7 @@ export function ArticleEditorView({
                         {aiFeedback.text}
                       </div>
                     )}
+                    <ActionCostBadge telemetry={stepTelemetry.rewrite} label="Rewrite Model" />
                   </div>
 
                   <div className="border-t border-neutral-100 pt-3">
@@ -1972,6 +2002,7 @@ export function ArticleEditorView({
                       {optimizeNote}
                     </div>
                   )}
+                  <ActionCostBadge telemetry={stepTelemetry.seo} label="SEO Step" />
 
                   <label className="block">
                     <span className="text-[10px] text-neutral-500">Meta title</span>
@@ -2066,6 +2097,7 @@ export function ArticleEditorView({
                       {optimizeNote}
                     </div>
                   )}
+                  <ActionCostBadge telemetry={stepTelemetry.geo} label="GEO Step" />
                 </div>
               )}
 
@@ -2118,6 +2150,16 @@ export function ArticleEditorView({
                   <p className="text-[11px] text-neutral-400">
                     Statistic and citation blocks must reference verified same-brand evidence claims before version approval.
                   </p>
+                  {evidenceAudit && (
+                    <ActionCostBadge
+                      telemetry={{
+                        engine: "deterministic_engine",
+                        model: "OmniRank Evidence Verifier (Local — No AI Call)",
+                        costUsd: 0,
+                      }}
+                      label="Evidence Check"
+                    />
+                  )}
                 </div>
               )}
 
@@ -2133,6 +2175,7 @@ export function ArticleEditorView({
                       {auditLoading === "brand" ? "Auditing..." : "Run Brand Audit"}
                     </button>
                   </div>
+                  <ActionCostBadge telemetry={stepTelemetry.brand} label="Brand Step" />
 
                   {brandAudit && (
                     <div className="space-y-2">

@@ -114,9 +114,11 @@ export function HomeView() {
             onAction: () => navigate({ view: "content", section: "pipeline" }),
           },
           {
-            title: "Track Direct Cost & Margin",
-            description: "Use 'Costing & Margin' in the top header anytime to inspect per-step AI costs.",
-            targetSelector: "#header-costing-btn",
+            title: "Create Content in Studio",
+            description: "Jump into Content Studio to generate SEO/GEO blogs and see live per-step AI model & cost inline.",
+            targetSelector: "#nav-item-content",
+            actionLabel: "Open Content Studio",
+            onAction: () => navigate({ view: "content", section: "create" }),
           },
         ]}
       />

@@ -255,7 +255,7 @@ export async function rewriteBlock(
   userClient: SupabaseClient,
   router: OmniRouter,
   req: GenerateBlockRequest
-): Promise<{ block: Partial<ArticleBlock>; modelUsed: string }> {
+): Promise<{ block: Partial<ArticleBlock>; modelUsed: string; costUsd: number; tokens: number }> {
   if (!V1_BLOCK_TYPES.includes(req.blockType as any)) {
     throw new Error(`Invalid block type for rewrite: '${req.blockType}'`);
   }
@@ -351,6 +351,8 @@ Return ONLY valid JSON with shape: { "content": { "text": "your rewritten text h
       },
     },
     modelUsed: response.modelUsed,
+    costUsd: response.costUsd ?? 0,
+    tokens: (response.inputTokens ?? 0) + (response.outputTokens ?? 0),
   };
 }
 

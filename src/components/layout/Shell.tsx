@@ -10,7 +10,6 @@ import { SettingsView } from "../views/SettingsView.tsx";
 import { AuthView } from "../views/AuthView.tsx";
 import { OnboardingWizard } from "../views/OnboardingWizard.tsx";
 import { UpgradePlanModal } from "../common/UpgradePlanModal.tsx";
-import { CostBreakdownModal } from "../common/CostBreakdownModal.tsx";
 
 export function Shell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -22,10 +21,6 @@ export function Shell() {
     isLiveSupabase,
     isAuthenticated,
     organizations,
-    currentOrg,
-    currentBrand,
-    costModalState,
-    closeCostModal,
     upgradeModalInfo,
     closeUpgradeModal,
   } = useApp();
@@ -102,17 +97,6 @@ export function Shell() {
         info={upgradeModalInfo}
         onClose={closeUpgradeModal}
         onGoToBilling={() => navigate({ view: "billing" })}
-      />
-
-      {/* Global Direct Cost & Net Profit Margin Breakdown Drawer */}
-      <CostBreakdownModal
-        isOpen={costModalState.isOpen}
-        onClose={closeCostModal}
-        organizationId={currentOrg?.id || ""}
-        brandId={currentBrand?.id}
-        articleId={costModalState.articleId}
-        articleTitle={costModalState.articleTitle}
-        isLiveSupabase={isLiveSupabase}
       />
     </div>
   );

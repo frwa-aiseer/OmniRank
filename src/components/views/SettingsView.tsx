@@ -810,10 +810,8 @@ export function SettingsView({
                       description: "Upgrade anytime to unlock 2 to 15 brands and up to 150 monthly AI articles.",
                     },
                     {
-                      title: "Inspect Unit Economics",
-                      description: "Click 'Cost & Profit Margin Breakdown' to review direct AI cost at every step.",
-                      actionLabel: "Open Cost Breakdown",
-                      onAction: () => openCostModal(),
+                      title: "Live Per-Step Cost Tracking",
+                      description: "Every AI generation, rewrite, audit, and agent step displays its exact model and cost inline as you work.",
                     },
                   ]
                 : [
@@ -2028,14 +2026,6 @@ export function SettingsView({
                 Start on <b>Spark Free</b> (1 brand, 1 website, 2 AI articles/mo), then scale up with <b>Launchpad</b>, <b>Velocity Pro</b>, or <b>Empire Scale</b>.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => openCostModal()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold hover:bg-emerald-100 cursor-pointer"
-            >
-              <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Cost &amp; Profit Margin Breakdown</span>
-            </button>
           </div>
           {billingSummary ? (
             <>

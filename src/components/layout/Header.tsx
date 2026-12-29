@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ShieldCheck, Shield, AlertTriangle, Database, XCircle, User, Building, Sparkles, ChevronDown, Plus, Globe, LogOut, DollarSign, Menu } from "lucide-react";
+import { ShieldCheck, Shield, AlertTriangle, Database, XCircle, User, Building, Sparkles, ChevronDown, Plus, Globe, LogOut, Menu } from "lucide-react";
 import { useApp } from "../../context/AppContext.tsx";
 
 export function Header({ onOpenMobileMenu }: { onOpenMobileMenu?: () => void } = {}) {
@@ -17,7 +17,6 @@ export function Header({ onOpenMobileMenu }: { onOpenMobileMenu?: () => void } =
     isLiveSupabase,
     rlsState,
     signOut,
-    openCostModal,
   } = useApp();
 
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
@@ -215,19 +214,8 @@ export function Header({ onOpenMobileMenu }: { onOpenMobileMenu?: () => void } =
         )}
       </div>
 
-      {/* Right: Costing Breakdown, User Role & Workspace Badge */}
+      {/* Right: User Role & Workspace Badge */}
       <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-        <button
-          id="header-costing-btn"
-          type="button"
-          onClick={() => openCostModal()}
-          title="View direct AI/API cost per step and subscription net profit margins"
-          className="inline-flex items-center gap-1 text-xs font-semibold border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 px-2 sm:px-2.5 py-1 rounded-lg transition cursor-pointer"
-        >
-          <DollarSign className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-          <span className="hidden sm:inline">Costing &amp; Margin</span>
-        </button>
-
         <button
           onClick={() => setCurrentView("settings")}
           title={badge.title}

@@ -842,6 +842,12 @@ router.post("/:brandId/:articleId/blocks/:blockId/rewrite", async (req: Request,
       workingDocument: updatedDoc,
       rewrittenBlock: updatedBlock,
       modelUsed: rewriteResult.modelUsed,
+      executionTelemetry: {
+        engine: "openrouter_ai",
+        model: rewriteResult.modelUsed || "openrouter/auto",
+        costUsd: rewriteResult.costUsd ?? 0,
+        tokens: rewriteResult.tokens ?? 0,
+      },
     });
   } catch (err: unknown) {
     const msg = (err as Error).message;
@@ -1180,6 +1186,9 @@ router.post("/:brandId/:articleId/optimize/seo", async (req: Request, res: Respo
 
     if (currentWords < 820 || headingCount < 2) {
       let expandedText = "";
+      let seoAiModelUsed: string | null = null;
+      let seoAiCostUsd = 0;
+      let seoAiTokens = 0;
       try {
         const router = getOmniRouter(getAdminSupabaseClient());
         const aiRes = await router.route({
@@ -1194,10 +1203,16 @@ router.post("/:brandId/:articleId/optimize/seo", async (req: Request, res: Respo
         });
         if (aiRes.success && aiRes.text && aiRes.text.trim().length > 120) {
           expandedText = aiRes.text.trim();
+          seoAiModelUsed = aiRes.modelUsed || "openrouter/auto";
+          seoAiCostUsd = aiRes.costUsd ?? 0;
+          seoAiTokens = (aiRes.inputTokens ?? 0) + (aiRes.outputTokens ?? 0);
         }
       } catch {
         // fallback below
       }
+      (req as unknown as Record<string, unknown>).__seoOptTelemetry = seoAiModelUsed
+        ? { engine: "openrouter_ai", model: seoAiModelUsed, costUsd: seoAiCostUsd, tokens: seoAiTokens }
+        : { engine: "deterministic_engine", model: "OmniRank SEO Rule Engine (Local — No AI Call)", costUsd: 0, tokens: 0 };
 
       if (!expandedText) {
         expandedText = `Implementing ${primaryKeyword || nextTitle} effectively requires a repeatable rollout checklist, clear ownership across stakeholders, and measurable milestones. Start by auditing your current baseline, documenting the highest-impact workflows, and establishing lightweight weekly checkpoints so teams can iterate without slowing down delivery. Over time, tracking adoption metrics alongside quality benchmarks ensures your strategy stays aligned with real customer needs and search intent.\n\nTo avoid the most common pitfalls, prioritize clarity over complexity during the first thirty days. Document concrete decision criteria, standardize naming and review templates across your organization, and review performance trends monthly to identify content or process gaps early. Teams that pair structured documentation with continuous feedback loops consistently achieve stronger organic visibility and faster execution.`;
@@ -1249,6 +1264,12 @@ router.post("/:brandId/:articleId/optimize/seo", async (req: Request, res: Respo
       seo: seoObj,
       audit: newAudit,
       changesApplied,
+      executionTelemetry: (req as unknown as Record<string, unknown>).__seoOptTelemetry ?? {
+        engine: "deterministic_engine",
+        model: "OmniRank SEO Rule Engine (Local — No AI Call)",
+        costUsd: 0,
+        tokens: 0,
+      },
     });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -1433,6 +1454,12 @@ router.post("/:brandId/:articleId/optimize/geo", async (req: Request, res: Respo
       audit: newAudit,
       changesApplied,
       note,
+      executionTelemetry: {
+        engine: "deterministic_engine",
+        model: "OmniRank GEO Optimizer (Local — No AI Call)",
+        costUsd: 0,
+        tokens: 0,
+      },
     });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
@@ -1502,6 +1529,12 @@ router.post("/:brandId/:articleId/optimize/brand", async (req: Request, res: Res
       workingDocument: envelope,
       audit: newAudit,
       changesApplied,
+      executionTelemetry: {
+        engine: "deterministic_engine",
+        model: "OmniRank Brand Policy Engine (Local — No AI Call)",
+        costUsd: 0,
+        tokens: 0,
+      },
     });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
