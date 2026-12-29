@@ -117,10 +117,14 @@ publishingRouter.get("/:brandId/integrations", async (req: Request, res: Respons
     }
 
     const userClient = createScopedUserSupabaseClient(req.token);
-    const { data, error } = await userClient
+    let q = userClient
       .from("integrations")
       .select("id, name, type, status, config, created_at, updated_at")
       .eq("brand_id", brandId);
+    if (req.query.all !== "true") {
+      q = q.eq("type", "wordpress");
+    }
+    const { data, error } = await q.order("created_at", { ascending: false });
 
     if (error) throw error;
     res.json({ integrations: data ?? [] });
@@ -163,7 +167,10 @@ publishingRouter.post("/:brandId/integrations/wordpress", async (req: Request, r
       return void res.status(403).json({ error: "Forbidden: Cross-tenant organizationId mismatch" });
     }
 
-    const validatedUrl = await validateWordPressEndpointUrl(endpointUrl);
+    const normalizedEndpointInput = /^https?:\/\//i.test(endpointUrl.trim())
+      ? endpointUrl.trim()
+      : `https://${endpointUrl.trim()}`;
+    const validatedUrl = await validateWordPressEndpointUrl(normalizedEndpointInput);
     const cleanEndpoint = validatedUrl.toString().replace(/\/+$/, "");
 
     if (!isLiveSupabaseConfigured()) {
@@ -258,6 +265,36 @@ publishingRouter.post("/:brandId/integrations/:id/test", async (req: Request, re
 
     const result = await service.testIntegration(integrationId, brandId);
     res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 3b. Remove a WordPress integration (Strategist / Org Admin only)
+// ---------------------------------------------------------------------------
+publishingRouter.delete("/:brandId/integrations/:id", async (req: Request, res: Response) => {
+  const { brandId, id: integrationId } = req.params;
+  const auth = await resolveAuth(req, brandId);
+  if (auth.error) return void res.status(auth.status).json({ error: auth.error });
+
+  if (!auth.canManageIntegrations) {
+    return void res.status(403).json({
+      error: "Forbidden: Only a strategist or organization admin may remove WordPress integrations",
+    });
+  }
+
+  try {
+    if (!isLiveSupabaseConfigured()) {
+      demoIntegrations.delete(integrationId);
+      return void res.json({ success: true, deletedId: integrationId });
+    }
+    const adminClient = getAdminSupabaseClient();
+    await adminClient.from("protected_credentials").delete().eq("integration_id", integrationId).eq("brand_id", brandId);
+    const userClient = createScopedUserSupabaseClient(req.token);
+    const { error } = await userClient.from("integrations").delete().eq("id", integrationId).eq("brand_id", brandId);
+    if (error) throw error;
+    res.json({ success: true, deletedId: integrationId });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }

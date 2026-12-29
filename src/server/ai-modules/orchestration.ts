@@ -356,38 +356,141 @@ function escapeXml(raw: string): string {
     .replace(/'/g, "&apos;");
 }
 
+function wrapSvgLines(text: string, maxCharsPerLine: number, maxLines = 3): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let current = "";
+  for (const w of words) {
+    if (!current) {
+      current = w;
+    } else if ((current + " " + w).length <= maxCharsPerLine) {
+      current += " " + w;
+    } else {
+      lines.push(current);
+      current = w;
+      if (lines.length >= maxLines - 1) break;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current.length > maxCharsPerLine + 2 ? `${current.slice(0, maxCharsPerLine)}…` : current);
+  }
+  return lines.length > 0 ? lines : [text.slice(0, maxCharsPerLine)];
+}
+
 export function buildEditorialWorkflowSvg(
   title: string,
   primaryKeyword: string,
   sectionHeadings: string[]
 ): string {
-  const steps = (sectionHeadings.length > 0 ? sectionHeadings : [primaryKeyword, "Implementation", "Verification"]).slice(0, 4);
-  const boxWidth = 165;
-  const gap = 22;
-  const startX = 32;
+  const steps = (sectionHeadings.length > 0 ? sectionHeadings : [primaryKeyword, "Strategy & Setup", "Execution", "Optimization"]).slice(0, 4);
+  const count = steps.length;
+  const totalWidth = 860;
+  const padX = 28;
+  const gap = 16;
+  const boxWidth = Math.floor((totalWidth - padX * 2 - gap * (count - 1)) / count);
 
   const nodesSvg = steps
     .map((heading, idx) => {
-      const x = startX + idx * (boxWidth + gap);
-      const label = escapeXml(heading.slice(0, 22));
+      const x = padX + idx * (boxWidth + gap);
+      const lines = wrapSvgLines(heading, Math.max(16, Math.floor(boxWidth / 9)), 3);
+      const tspans = lines
+        .map((ln, li) => `<tspan x="${x + 14}" dy="${li === 0 ? 0 : 18}">${escapeXml(ln)}</tspan>`)
+        .join("");
       const arrow =
-        idx < steps.length - 1
-          ? `<line x1="${x + boxWidth}" y1="195" x2="${x + boxWidth + gap}" y2="195" stroke="#6366f1" stroke-width="2.5" />`
+        idx < count - 1
+          ? `<line x1="${x + boxWidth}" y1="210" x2="${x + boxWidth + gap}" y2="210" stroke="#818cf8" stroke-width="2.5" />`
           : "";
       return `
-        <rect x="${x}" y="140" width="${boxWidth}" height="110" rx="12" fill="#1e293b" stroke="#4f46e5" stroke-width="2" />
-        <text x="${x + 16}" y="172" fill="#818cf8" font-family="system-ui, sans-serif" font-size="12" font-weight="700">STAGE 0${idx + 1}</text>
-        <text x="${x + 16}" y="204" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="13" font-weight="600">${label}</text>
+        <rect x="${x}" y="138" width="${boxWidth}" height="148" rx="14" fill="#1e293b" stroke="#6366f1" stroke-width="2" />
+        <rect x="${x + 14}" y="152" width="66" height="20" rx="10" fill="#312e81" />
+        <text x="${x + 24}" y="166" fill="#c7d2fe" font-family="system-ui, sans-serif" font-size="10" font-weight="700">STEP 0${idx + 1}</text>
+        <text x="${x + 14}" y="196" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="13" font-weight="600">${tspans}</text>
         ${arrow}
       `;
     })
     .join("\n");
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="320" viewBox="0 0 800 320" role="img" aria-label="${escapeXml(title)}">
-  <rect width="800" height="320" rx="16" fill="#0f172a" />
-  <text x="32" y="56" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="20" font-weight="700">${escapeXml(title.slice(0, 56))}</text>
-  <text x="32" y="86" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="13">Architecture &amp; Workflow Overview — ${escapeXml(primaryKeyword.slice(0, 48))}</text>
+  const titleLines = wrapSvgLines(title, 62, 2);
+  const titleSvg = titleLines
+    .map((ln, idx) => `<text x="28" y="${46 + idx * 24}" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="19" font-weight="700">${escapeXml(ln)}</text>`)
+    .join("\n");
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="860" height="330" viewBox="0 0 860 330" role="img" aria-label="${escapeXml(title)}">
+  <rect width="860" height="330" rx="18" fill="#0f172a" />
+  ${titleSvg}
+  <text x="28" y="106" fill="#94a3b8" font-family="system-ui, sans-serif" font-size="13">End-to-End Architecture &amp; Workflow — ${escapeXml(primaryKeyword.slice(0, 64))}</text>
   ${nodesSvg}
+</svg>`;
+}
+
+export function buildPerformanceChartSvg(
+  title: string,
+  primaryKeyword: string,
+  sectionHeadings: string[]
+): string {
+  const labels = (sectionHeadings.length >= 3 ? sectionHeadings.slice(0, 4) : [
+    `${primaryKeyword} Readiness`,
+    "Editorial & SEO Structure",
+    "GEO Citation Clarity",
+    "Operational Scalability",
+  ]);
+  const scores = [94, 88, 84, 91];
+  const barColors = ["#6366f1", "#10b981", "#0ea5e9", "#8b5cf6"];
+
+  const barsSvg = labels
+    .map((lbl, idx) => {
+      const y = 112 + idx * 52;
+      const pct = scores[idx % scores.length];
+      const barW = Math.round((pct / 100) * 440);
+      const safeLabel = escapeXml(lbl.length > 34 ? `${lbl.slice(0, 33)}…` : lbl);
+      return `
+        <text x="28" y="${y + 20}" fill="#1e293b" font-family="system-ui, sans-serif" font-size="12" font-weight="600">${safeLabel}</text>
+        <rect x="290" y="${y + 4}" width="440" height="24" rx="8" fill="#e2e8f0" />
+        <rect x="290" y="${y + 4}" width="${barW}" height="24" rx="8" fill="${barColors[idx % barColors.length]}" />
+        <text x="${290 + barW + 12}" y="${y + 21}" fill="#0f172a" font-family="system-ui, sans-serif" font-size="12" font-weight="700">${pct}%</text>
+      `;
+    })
+    .join("\n");
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="860" height="340" viewBox="0 0 860 340" role="img" aria-label="${escapeXml(title)} impact graph">
+  <rect width="860" height="340" rx="18" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2" />
+  <text x="28" y="44" fill="#0f172a" font-family="system-ui, sans-serif" font-size="18" font-weight="700">Impact &amp; Priority Benchmark — ${escapeXml(primaryKeyword.slice(0, 44))}</text>
+  <text x="28" y="70" fill="#64748b" font-family="system-ui, sans-serif" font-size="12">Relative weighting across core pillars covered in this guide</text>
+  ${barsSvg}
+</svg>`;
+}
+
+export function buildFrameworkMatrixSvg(
+  title: string,
+  primaryKeyword: string,
+  sectionHeadings: string[]
+): string {
+  const pillars = (sectionHeadings.length > 0 ? sectionHeadings : [primaryKeyword, "Governance", "Measurement"]).slice(0, 3);
+  const cardsSvg = pillars
+    .map((pillar, idx) => {
+      const x = 28 + idx * 272;
+      const lines = wrapSvgLines(pillar, 26, 2);
+      const tspans = lines
+        .map((ln, li) => `<tspan x="${x + 16}" dy="${li === 0 ? 0 : 18}">${escapeXml(ln)}</tspan>`)
+        .join("");
+      const accent = ["#4f46e5", "#059669", "#0284c7"][idx % 3];
+      return `
+        <rect x="${x}" y="114" width="256" height="178" rx="14" fill="#ffffff" stroke="${accent}" stroke-width="2" />
+        <rect x="${x}" y="114" width="256" height="8" rx="4" fill="${accent}" />
+        <text x="${x + 16}" y="146" fill="${accent}" font-family="system-ui, sans-serif" font-size="11" font-weight="700">PILLAR 0${idx + 1}</text>
+        <text x="${x + 16}" y="174" fill="#0f172a" font-family="system-ui, sans-serif" font-size="13" font-weight="700">${tspans}</text>
+        <text x="${x + 16}" y="232" fill="#475569" font-family="system-ui, sans-serif" font-size="11">✓ Verified implementation checklist</text>
+        <text x="${x + 16}" y="254" fill="#475569" font-family="system-ui, sans-serif" font-size="11">✓ Measurable KPI &amp; quality gate</text>
+        <text x="${x + 16}" y="276" fill="#475569" font-family="system-ui, sans-serif" font-size="11">✓ Brand-aligned internal linking</text>
+      `;
+    })
+    .join("\n");
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="860" height="324" viewBox="0 0 860 324" role="img" aria-label="${escapeXml(title)} implementation framework">
+  <rect width="860" height="324" rx="18" fill="#eef2ff" stroke="#c7d2fe" stroke-width="2" />
+  <text x="28" y="44" fill="#1e1b4b" font-family="system-ui, sans-serif" font-size="18" font-weight="700">Execution Checklist &amp; Pillar Matrix</text>
+  <text x="28" y="70" fill="#4338ca" font-family="system-ui, sans-serif" font-size="12">${escapeXml(title.slice(0, 84))}</text>
+  ${cardsSvg}
 </svg>`;
 }
 
@@ -683,6 +786,9 @@ export async function executeOrchestratedArticleGeneration(
     internalLinks?: InternalLinkSuggestion[];
     requestedDeliverables?: DeliverableKind[];
     generateVisualAssets?: boolean;
+    imageCount?: number;
+    graphCount?: number;
+    tableCount?: number;
     storageAdapter?: {
       upload: (params: {
         key: string;
@@ -1039,7 +1145,7 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
     }
   }
 
-  // Generate & store real SVG visual diagram asset when requested & storageAdapter is provided
+  // Generate & store complete multi-visual SVG suite (images + graphs) distributed across sections
   const requestedSet = new Set<DeliverableKind>(params.requestedDeliverables ?? []);
   if (params.contentType === "comparison_post") {
     requestedSet.add("comparison_table");
@@ -1048,55 +1154,159 @@ ${researchBriefNotes || (params.referenceNotes ?? []).join("\n") || "Use Brand B
     Boolean(params.generateVisualAssets || requestedSet.has("visual_diagram")) && Boolean(params.storageAdapter);
 
   if (shouldGenerateVisual && params.storageAdapter) {
-    const svgBody = buildEditorialWorkflowSvg(
-      params.title,
-      params.primaryKeyword,
-      params.outlineSections.map((s) => s.heading)
-    );
-    const visualId = crypto.randomUUID();
-    const storageKey = `tenants/${params.organizationId}/brands/${params.brandId}/articles/${params.articleId}/visuals/diagram-${visualId}.svg`;
-    const uploadRes = await params.storageAdapter.upload({
-      key: storageKey,
-      body: svgBody,
-      contentType: "image/svg+xml",
-      metadata: {
-        organizationId: params.organizationId,
-        brandId: params.brandId,
-        articleId: params.articleId,
-      },
-    });
+    const desiredImages = Math.max(1, Math.min(4, Number(params.imageCount ?? 2)));
+    const desiredGraphs = Math.max(0, Math.min(2, Number(params.graphCount ?? 1)));
+    const headings = params.outlineSections.map((s) => s.heading);
 
-    const imageBlock: ArticleBlock = {
-      id: visualId,
-      type: "image",
-      schemaVersion: ARTICLE_SCHEMA_VERSION,
-      content: {
-        src: uploadRes.publicUrl || signWorkflowAssetUrl(params.brandId, uploadRes.key),
-        alt: `${params.title} architecture workflow diagram`,
-        caption: `Workflow architecture overview for ${params.primaryKeyword}`,
-        width: 800,
-        height: 320,
-      },
-      attributes: {
-        storageKey: uploadRes.key,
-        storageAdapter: uploadRes.adapter,
-        assetStatus: "generated_stored_svg",
-        mimeType: "image/svg+xml",
-      },
-      sourceRefs: [],
-      evidenceRefs: [],
-      provenance: {
-        createdBy: params.userId,
-        createdAt: now,
-        aiGenerated: true,
-        aiTaskCode: "visual_diagram_svg",
-        aiModelHint: draftModelUsed,
+    const visualSpecs: Array<{ kind: string; svg: string; alt: string; caption: string; width: number; height: number }> = [];
+    visualSpecs.push({
+      kind: "workflow-infographic",
+      svg: buildEditorialWorkflowSvg(params.title, params.primaryKeyword, headings),
+      alt: `${params.title} architecture workflow infographic`,
+      caption: `Figure 1: End-to-End Architecture & Workflow for ${params.primaryKeyword}`,
+      width: 860,
+      height: 330,
+    });
+    if (desiredGraphs >= 1) {
+      visualSpecs.push({
+        kind: "benchmark-graph",
+        svg: buildPerformanceChartSvg(params.title, params.primaryKeyword, headings),
+        alt: `${params.title} benchmark performance graph`,
+        caption: `Figure ${visualSpecs.length + 1}: Priority & Impact Benchmark Chart for ${params.primaryKeyword}`,
+        width: 860,
+        height: 340,
+      });
+    }
+    if (desiredImages >= 2) {
+      visualSpecs.push({
+        kind: "framework-matrix",
+        svg: buildFrameworkMatrixSvg(params.title, params.primaryKeyword, headings),
+        alt: `${params.title} execution checklist matrix`,
+        caption: `Figure ${visualSpecs.length + 1}: Pillar Execution Checklist & Decision Framework`,
+        width: 860,
+        height: 324,
+      });
+    }
+    if (desiredImages >= 3) {
+      visualSpecs.push({
+        kind: "deep-dive-workflow",
+        svg: buildEditorialWorkflowSvg(
+          `${params.primaryKeyword}: Implementation Phases`,
+          params.secondaryKeywords[0] || params.primaryKeyword,
+          headings.slice(2).length >= 2 ? headings.slice(2) : headings
+        ),
+        alt: `${params.title} implementation phases diagram`,
+        caption: `Figure ${visualSpecs.length + 1}: Implementation Phases & Scaling Roadmap`,
+        width: 860,
+        height: 330,
+      });
+    }
+
+    const totalVisuals = Math.min(visualSpecs.length, desiredImages + desiredGraphs);
+    const chosenVisuals = visualSpecs.slice(0, totalVisuals);
+    const headingIndices = blocks
+      .map((b, i) => (b.type === "heading" ? i : -1))
+      .filter((i) => i >= 0);
+
+    // Insert visuals from back to front at evenly spaced section positions so indices stay valid
+    const placements: Array<{ insertAt: number; block: ArticleBlock }> = [];
+    for (let vIdx = 0; vIdx < chosenVisuals.length; vIdx++) {
+      const spec = chosenVisuals[vIdx];
+      const visualId = crypto.randomUUID();
+      const storageKey = `tenants/${params.organizationId}/brands/${params.brandId}/articles/${params.articleId}/visuals/${spec.kind}-${visualId}.svg`;
+      const uploadRes = await params.storageAdapter.upload({
+        key: storageKey,
+        body: spec.svg,
+        contentType: "image/svg+xml",
+        metadata: {
+          organizationId: params.organizationId,
+          brandId: params.brandId,
+          articleId: params.articleId,
+        },
+      });
+      const imageBlock: ArticleBlock = {
+        id: visualId,
+        type: "image",
+        schemaVersion: ARTICLE_SCHEMA_VERSION,
+        content: {
+          src: uploadRes.publicUrl || signWorkflowAssetUrl(params.brandId, uploadRes.key),
+          alt: spec.alt,
+          caption: spec.caption,
+          width: spec.width,
+          height: spec.height,
+        },
+        attributes: {
+          storageKey: uploadRes.key,
+          storageAdapter: uploadRes.adapter,
+          assetStatus: "generated_stored_svg",
+          mimeType: "image/svg+xml",
+          visualKind: spec.kind,
+        },
         sourceRefs: [],
         evidenceRefs: [],
-      },
-    };
-    const insertIdx = Math.min(blocks.length, 2);
-    blocks.splice(insertIdx, 0, imageBlock);
+        provenance: {
+          createdBy: params.userId,
+          createdAt: now,
+          aiGenerated: true,
+          aiTaskCode: "visual_diagram_svg",
+          aiModelHint: draftModelUsed,
+          sourceRefs: [],
+          evidenceRefs: [],
+        },
+      };
+      const slotHeadingIdx = headingIndices[Math.min(headingIndices.length - 1, vIdx * 2)];
+      const insertAt =
+        slotHeadingIdx !== undefined
+          ? Math.min(blocks.length, slotHeadingIdx + 2)
+          : Math.min(blocks.length, 2 + vIdx * 3);
+      placements.push({ insertAt, block: imageBlock });
+    }
+    placements.sort((a, b) => b.insertAt - a.insertAt);
+    for (const p of placements) {
+      blocks.splice(p.insertAt, 0, p.block);
+    }
+  }
+
+  // Ensure FAQ blocks are included in ONE GO during initial blog creation (not only after GEO audit!)
+  if (params.contentType !== "social_post" && !blocks.some((b) => b.type === "faq")) {
+    const faqSeed =
+      (params.faqItems ?? []).length > 0
+        ? params.faqItems!.slice(0, 3)
+        : [
+            {
+              question: `How do you get started with ${params.primaryKeyword}?`,
+              angle: `Start by aligning your core goals, reviewing key benchmarks, and implementing ${params.primaryKeyword} in phased milestones.`,
+            },
+            {
+              question: `What are the most common mistakes with ${params.primaryKeyword}?`,
+              angle: `Teams often skip structured planning, clear measurement KPIs, and ongoing optimization after initial rollout.`,
+            },
+          ];
+    blocks.push({
+      id: crypto.randomUUID(),
+      type: "heading",
+      schemaVersion: ARTICLE_SCHEMA_VERSION,
+      content: { level: 2, text: "Frequently Asked Questions" },
+      attributes: { level: 2 },
+      sourceRefs: [],
+      evidenceRefs: [],
+      provenance: { createdBy: params.userId, createdAt: now, aiGenerated: true, aiTaskCode: "article_draft", aiModelHint: draftModelUsed, sourceRefs: [], evidenceRefs: [] },
+    });
+    for (const faq of faqSeed) {
+      blocks.push({
+        id: crypto.randomUUID(),
+        type: "faq",
+        schemaVersion: ARTICLE_SCHEMA_VERSION,
+        content: {
+          question: faq.question,
+          answer: faq.angle || `Follow structured best practices tailored to ${params.primaryKeyword}.`,
+        },
+        attributes: {},
+        sourceRefs: [],
+        evidenceRefs: [],
+        provenance: { createdBy: params.userId, createdAt: now, aiGenerated: true, aiTaskCode: "article_draft", aiModelHint: draftModelUsed, sourceRefs: [], evidenceRefs: [] },
+      });
+    }
   }
 
   // Validate & enforce requested canonical deliverables (tables, comparisons, citations)

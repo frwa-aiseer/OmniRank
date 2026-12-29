@@ -429,12 +429,80 @@ function omniBlockToBnPartial(block: ArticleBlock): Record<string, unknown> {
         content: [{ type: "text", text: citeText.startsWith("[Citation]:") ? citeText : `[Citation]: ${citeText}`, styles: {} }],
       };
     }
-    default:
+    default: {
+      const rawText = String(c.text ?? c.value ?? "");
+      const marks = Array.isArray(c.marks)
+        ? (c.marks as Array<{ type?: string; href?: string; text?: string }>).filter((m) => m?.type === "link" && m.href && m.text)
+        : [];
+      const inlineContent: Array<Record<string, unknown>> = [];
+
+      // 1. Parse inline Markdown links [anchor text](https://...) directly into clickable BlockNote hyperlinks
+      const mdLinkRegex = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+      if (mdLinkRegex.test(rawText)) {
+        mdLinkRegex.lastIndex = 0;
+        let lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = mdLinkRegex.exec(rawText)) !== null) {
+          if (match.index > lastIndex) {
+            inlineContent.push({ type: "text", text: rawText.slice(lastIndex, match.index), styles: {} });
+          }
+          inlineContent.push({
+            type: "link",
+            href: match[2],
+            content: [{ type: "text", text: match[1], styles: {} }],
+          });
+          lastIndex = match.index + match[0].length;
+        }
+        if (lastIndex < rawText.length) {
+          inlineContent.push({ type: "text", text: rawText.slice(lastIndex), styles: {} });
+        }
+      } else if (marks.length > 0) {
+        // 2. Embed canonical paragraph `marks` as real clickable inline links behind matching words inside the paragraph!
+        let remaining = rawText;
+        for (const m of marks) {
+          const anchor = String(m.text || "").trim();
+          const href = String(m.href || "").trim();
+          if (!anchor || !href) continue;
+          const idx = remaining.toLowerCase().indexOf(anchor.toLowerCase());
+          if (idx >= 0) {
+            if (idx > 0) {
+              inlineContent.push({ type: "text", text: remaining.slice(0, idx), styles: {} });
+            }
+            inlineContent.push({
+              type: "link",
+              href,
+              content: [{ type: "text", text: remaining.slice(idx, idx + anchor.length), styles: {} }],
+            });
+            remaining = remaining.slice(idx + anchor.length);
+          }
+        }
+        if (remaining) {
+          inlineContent.push({ type: "text", text: remaining, styles: {} });
+        }
+        // Append any mark whose exact phrase wasn't found verbatim as a natural inline clickable phrase
+        for (const m of marks) {
+          const href = String(m.href || "").trim();
+          const anchor = String(m.text || "").trim();
+          const alreadyEmbedded = inlineContent.some((n) => n.type === "link" && n.href === href);
+          if (!alreadyEmbedded && anchor && href) {
+            inlineContent.push({ type: "text", text: " — explore ", styles: {} });
+            inlineContent.push({
+              type: "link",
+              href,
+              content: [{ type: "text", text: anchor, styles: {} }],
+            });
+          }
+        }
+      } else {
+        inlineContent.push({ type: "text", text: rawText, styles: {} });
+      }
+
       return {
         id: block.id,
         type: "paragraph",
-        content: [{ type: "text", text: String(c.text ?? c.value ?? ""), styles: {} }],
+        content: inlineContent.length > 0 ? inlineContent : [{ type: "text", text: rawText, styles: {} }],
       };
+    }
   }
 }
 
@@ -747,29 +815,51 @@ export function ArticleEditorView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docVersion, title, seo, geo, onAutosave]);
 
-  // Scroll to and focus a specific block in BlockNote (used by Outline clicks & Block insertion)
-  const scrollToBlock = useCallback(
-    (blockId: string) => {
-      setActiveOutlineBlockId(blockId);
-      try {
-        editor.setTextCursorPosition(blockId, "start");
-        editor.focus();
-      } catch {
-        // Fallback to DOM scrolling if cursor positioning is unavailable
+  // Scroll to and focus a specific block in BlockNote (used by Outline clicks, Block insertion, Rewrites & SEO/GEO boosts)
+  const [lastChangedBlockIds, setLastChangedBlockIds] = useState<string[]>([]);
+
+  const highlightBlocksInEditor = useCallback(
+    (blockIds: string[], focusFirst = true) => {
+      if (!blockIds.length) return;
+      setLastChangedBlockIds(blockIds);
+      const firstId = blockIds[0];
+      if (focusFirst) {
+        setActiveOutlineBlockId(firstId);
+        try {
+          editor.setTextCursorPosition(firstId, "start");
+          editor.focus();
+        } catch {
+          // Fallback to DOM scrolling
+        }
       }
-      const container = editorScrollRef.current || document;
-      const el = container.querySelector(`[data-id="${CSS.escape(blockId)}"]`) as HTMLElement | null;
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        el.style.transition = "background-color 0.35s ease, box-shadow 0.35s ease";
-        el.style.backgroundColor = "#eef2ff";
-        el.style.borderRadius = "8px";
-        setTimeout(() => {
-          el.style.backgroundColor = "";
-        }, 1400);
-      }
+      setTimeout(() => {
+        const container = editorScrollRef.current || document;
+        blockIds.forEach((id, idx) => {
+          const el = container.querySelector(`[data-id="${CSS.escape(id)}"]`) as HTMLElement | null;
+          if (el) {
+            if (idx === 0) {
+              el.scrollIntoView({ behavior: "smooth", block: "center" });
+            }
+            el.style.transition = "background-color 0.35s ease, box-shadow 0.35s ease";
+            el.style.backgroundColor = "#dcfce7";
+            el.style.boxShadow = "0 0 0 2px #22c55e";
+            el.style.borderRadius = "8px";
+            setTimeout(() => {
+              el.style.backgroundColor = "";
+              el.style.boxShadow = "";
+            }, 4200);
+          }
+        });
+      }, 90);
     },
     [editor]
+  );
+
+  const scrollToBlock = useCallback(
+    (blockId: string) => {
+      highlightBlocksInEditor([blockId], true);
+    },
+    [highlightBlocksInEditor]
   );
 
   // Insert block handler for Blocks tab
@@ -986,16 +1076,32 @@ export function ArticleEditorView({
     }
   };
 
-  const applyWorkingDocToEditor = (workingDoc: ArticleEnvelope) => {
+  const applyWorkingDocToEditor = (workingDoc: ArticleEnvelope): string[] => {
     const blocks: ArticleBlock[] = workingDoc?.document?.blocks || [];
+    const prevSnapshot = new Map<string, string>();
+    for (const oldBlk of editor.document) {
+      prevSnapshot.set(oldBlk.id, JSON.stringify(oldBlk.content ?? ""));
+    }
+    const changedIds: string[] = [];
     if (blocks.length > 0) {
       const bnPartials = blocks.map(omniBlockToBnPartial);
+      for (let i = 0; i < blocks.length; i++) {
+        const blk = blocks[i];
+        const nextStr = JSON.stringify((bnPartials[i] as Record<string, unknown>)?.content ?? "");
+        if (!prevSnapshot.has(blk.id) || prevSnapshot.get(blk.id) !== nextStr) {
+          changedIds.push(blk.id);
+        }
+      }
       editor.replaceBlocks(editor.document, bnPartials as any);
       blocks.forEach((b) => {
         blockTypeRegistryRef.current.set(b.id, b.type);
         blockMapRef.current.set(b.id, b);
       });
+      if (changedIds.length > 0) {
+        highlightBlocksInEditor(changedIds, true);
+      }
     }
+    return changedIds;
   };
 
   const handleAutoImproveSeo = async () => {
@@ -1011,7 +1117,16 @@ export function ArticleEditorView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "SEO optimization failed");
-      if (data.workingDocument) applyWorkingDocToEditor(data.workingDocument);
+      if (data.workingDocument) {
+        const changed = applyWorkingDocToEditor(data.workingDocument);
+        if (changed.length > 0) {
+          setStatusMessage(`SEO optimized → ${data.audit?.score ?? 100}/100 (highlighted ${changed.length} updated block${changed.length === 1 ? "" : "s"})`);
+        } else {
+          setStatusMessage(`SEO optimized → ${data.audit?.score ?? 100}/100`);
+        }
+      } else {
+        setStatusMessage(`SEO optimized → ${data.audit?.score ?? 100}/100`);
+      }
       if (data.title) setTitle(data.title);
       if (data.seo) setSeo(data.seo);
       if (data.audit) setSeoAudit(data.audit);
@@ -1019,7 +1134,6 @@ export function ArticleEditorView({
         ? data.changesApplied.join(" · ")
         : "SEO score refreshed.";
       setOptimizeNote(summary);
-      setStatusMessage(`SEO optimized → ${data.audit?.score ?? 100}/100`);
     } catch (err: any) {
       alert(err.message);
       setStatusMessage(null);
@@ -1042,12 +1156,20 @@ export function ArticleEditorView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "GEO optimization failed");
-      if (data.workingDocument) applyWorkingDocToEditor(data.workingDocument);
+      if (data.workingDocument) {
+        const changed = applyWorkingDocToEditor(data.workingDocument);
+        setStatusMessage(
+          changed.length > 0
+            ? `GEO boosted → ${data.audit?.score ?? 0}/100 (jumped to ${changed.length} new block${changed.length === 1 ? "" : "s"})`
+            : `GEO boosted → ${data.audit?.score ?? 0}/100`
+        );
+      } else {
+        setStatusMessage(`GEO boosted → ${data.audit?.score ?? 0}/100`);
+      }
       if (data.geo) setGeo(data.geo);
       if (data.audit) setGeoAudit(data.audit);
       const summaryParts = [...(data.changesApplied ?? []), ...(data.note ? [data.note] : [])];
       setOptimizeNote(summaryParts.join(" · ") || "GEO recommendations applied.");
-      setStatusMessage(`GEO boosted → ${data.audit?.score ?? 0}/100`);
     } catch (err: any) {
       alert(err.message);
       setStatusMessage(null);
@@ -1264,49 +1386,63 @@ export function ArticleEditorView({
   }, [rightPanel, loadWpPublishingData]);
 
   const handleConnectWordPress = async () => {
-    if (!wpEndpointUrl || !wpUsername || !wpAppPassword) return;
+    if (!wpEndpointUrl.trim() || !wpUsername.trim() || !wpAppPassword.trim()) {
+      setWpTestMessage("Error: Please enter Site URL, WP Username, and Application Password before saving.");
+      return;
+    }
     setWpLoading(true);
-    setWpTestMessage(null);
+    setWpTestMessage("Encrypting credentials & saving WordPress connection...");
     try {
+      const normalizedUrl = /^https?:\/\//i.test(wpEndpointUrl.trim())
+        ? wpEndpointUrl.trim()
+        : `https://${wpEndpointUrl.trim()}`;
       const token = await getAuthToken();
       const res = await fetch(`/api/publishing/${brandId}/integrations/wordpress`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token || "demo-token"}` },
         body: JSON.stringify({
-          name: wpSiteName || "WordPress Site",
-          endpointUrl: wpEndpointUrl,
-          username: wpUsername,
-          appPassword: wpAppPassword,
+          name: wpSiteName.trim() || new URL(normalizedUrl).hostname,
+          endpointUrl: normalizedUrl,
+          username: wpUsername.trim(),
+          appPassword: wpAppPassword.trim(),
           organizationId,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to save WordPress integration");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Failed to save WordPress integration (${res.status})`);
       setWpAppPassword("");
       setSelectedIntegrationId(data.integration.id);
-      setWpTestMessage(`Saved connection for ${data.integration.endpointUrl} (${data.integration.maskedUsername})`);
+      setWpTestMessage(`Connected & encrypted: ${data.integration.endpointUrl} (${data.integration.maskedUsername}). Click Test Connection to verify.`);
       await loadWpPublishingData();
     } catch (err: any) {
-      setWpTestMessage(`Error: ${err.message}`);
+      setWpTestMessage(`Error: ${err.message || "Could not save WordPress connection"}`);
     } finally {
       setWpLoading(false);
     }
   };
 
   const handleTestWordPress = async () => {
-    if (!selectedIntegrationId) return;
+    if (!selectedIntegrationId) {
+      setWpTestMessage("Error: Select a connected WordPress site first.");
+      return;
+    }
     setWpLoading(true);
-    setWpTestMessage(null);
+    setWpTestMessage("Testing WordPress REST API credentials...");
     try {
       const token = await getAuthToken();
       const res = await fetch(`/api/publishing/${brandId}/integrations/${selectedIntegrationId}/test`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token || "demo-token"}` },
       });
-      const data = await res.json();
-      setWpTestMessage(data.message || (data.success ? "Connection verified" : "Connection failed"));
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || data.message || `Connection test failed (${res.status})`);
+      setWpTestMessage(
+        data.success
+          ? `Verified: ${data.message || "WordPress REST API authenticated successfully!"}`
+          : `Error: ${data.message || data.error || "WordPress rejected the credentials. Verify Application Password & REST API access."}`
+      );
     } catch (err: any) {
-      setWpTestMessage(`Error: ${err.message}`);
+      setWpTestMessage(`Error: ${err.message || "Connection test failed"}`);
     } finally {
       setWpLoading(false);
     }
@@ -1314,12 +1450,16 @@ export function ArticleEditorView({
 
   const handlePublishToWordPress = async () => {
     const targetVersionId = approvedVersionId || versions[0]?.id;
-    if (!selectedIntegrationId || !targetVersionId) {
-      setWpTestMessage("Save and approve a version and select a WordPress integration first.");
+    if (!selectedIntegrationId) {
+      setWpTestMessage("Error: Connect and select a WordPress site first.");
+      return;
+    }
+    if (!targetVersionId) {
+      setWpTestMessage("Error: Save a milestone version (Left panel → Versions → Save milestone) before syncing to WordPress.");
       return;
     }
     setWpLoading(true);
-    setWpTestMessage(null);
+    setWpTestMessage(`Syncing article as '${wpPublishStatus}' to WordPress...`);
     try {
       const token = await getAuthToken();
       const res = await fetch(`/api/publishing/${brandId}/articles/${articleId}/publish`, {
@@ -1333,14 +1473,14 @@ export function ArticleEditorView({
           organizationId,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Publishing failed");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Publishing failed (${res.status})`);
       setWpTestMessage(
-        `WordPress ${data.status} synced (#${data.remotePostId})${data.idempotent ? " [Idempotent]" : ""}`
+        `Success: WordPress ${data.status} synced (Post #${data.remotePostId})${data.idempotent ? " [Already synced]" : ""}`
       );
       await loadWpPublishingData();
     } catch (err: any) {
-      setWpTestMessage(`Error: ${err.message}`);
+      setWpTestMessage(`Error: ${err.message || "Publishing failed"}`);
     } finally {
       setWpLoading(false);
     }
@@ -1522,6 +1662,17 @@ export function ArticleEditorView({
           />
           <div className="flex items-center gap-1.5 shrink-0">
             {statusMessage && <span className="text-xs text-indigo-600 font-medium hidden md:inline">{statusMessage}</span>}
+            {lastChangedBlockIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => highlightBlocksInEditor(lastChangedBlockIds, true)}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
+                title="Jump to and highlight the latest AI / SEO / GEO changes"
+              >
+                <Sparkles className="w-3 h-3 text-emerald-600" />
+                <span>Jump to Change ({lastChangedBlockIds.length})</span>
+              </button>
+            )}
             {saving && <span className="text-xs text-neutral-400">Saving…</span>}
             {lastSaved && !saving && (
               <span className="text-xs text-neutral-400 hidden lg:inline">Saved {lastSaved.toLocaleTimeString()}</span>
@@ -2100,7 +2251,17 @@ export function ArticleEditorView({
                   <p className="text-xs font-semibold text-neutral-800">WordPress Publishing</p>
 
                   {wpTestMessage && (
-                    <div className="p-2 rounded bg-neutral-100 border border-neutral-200 text-[11px] text-neutral-700">
+                    <div
+                      role="status"
+                      className={cn(
+                        "p-2.5 rounded-lg border text-[11px] leading-snug font-medium",
+                        wpTestMessage.startsWith("Error:")
+                          ? "bg-rose-50 border-rose-200 text-rose-800"
+                          : wpTestMessage.startsWith("Success:") || wpTestMessage.startsWith("Verified:") || wpTestMessage.startsWith("Connected")
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                            : "bg-indigo-50 border-indigo-200 text-indigo-800"
+                      )}
+                    >
                       {wpTestMessage}
                     </div>
                   )}
@@ -2205,12 +2366,27 @@ export function ArticleEditorView({
                       className="w-full text-xs border border-neutral-200 rounded px-2 py-1"
                     />
                     <button
+                      type="button"
                       onClick={handleConnectWordPress}
-                      disabled={wpLoading || !wpEndpointUrl || !wpUsername || !wpAppPassword}
-                      className="w-full text-xs bg-neutral-900 text-white rounded px-2 py-1.5 hover:bg-neutral-800 disabled:opacity-50 font-medium cursor-pointer"
+                      disabled={wpLoading}
+                      className="w-full text-xs bg-neutral-900 text-white rounded-lg px-2 py-1.5 hover:bg-neutral-800 disabled:opacity-50 font-medium cursor-pointer"
                     >
-                      Save Encrypted Connection
+                      {wpLoading ? "Saving Encrypted Connection..." : "Save Encrypted Connection"}
                     </button>
+                    {wpTestMessage && (
+                      <div
+                        className={cn(
+                          "p-2 rounded-lg border text-[11px] leading-snug",
+                          wpTestMessage.startsWith("Error:")
+                            ? "bg-rose-50 border-rose-200 text-rose-700"
+                            : wpTestMessage.startsWith("Success:") || wpTestMessage.startsWith("Verified:") || wpTestMessage.startsWith("Connected")
+                              ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                              : "bg-indigo-50 border-indigo-200 text-indigo-700"
+                        )}
+                      >
+                        {wpTestMessage}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

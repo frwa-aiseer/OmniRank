@@ -43,6 +43,7 @@ import { useApp } from "../../context/AppContext.tsx";
 import { supabase } from "../../lib/supabase/client.ts";
 import { ArticleEditorView, EditorDisplayMode } from "./ArticleEditorView.tsx";
 import { PageTutorial } from "../common/PageTutorial.tsx";
+import { CalendarTimePicker } from "../common/CalendarTimePicker.tsx";
 import { OpportunitiesView } from "./OpportunitiesView.tsx";
 import { CONTENT_TYPES, ContentTypeId } from "../../lib/opportunities/kanban.ts";
 import { ContentStudioSection } from "../../lib/navigation/router.ts";
@@ -112,7 +113,7 @@ interface SocialOutputRow {
 }
 
 export function ContentView({ isBackgroundView = false }: { isBackgroundView?: boolean } = {}) {
-  const { currentBrand, currentUser, isLiveSupabase, navState, navigate, websites, createWebsite, deleteWebsite, openCostModal } = useApp();
+  const { currentBrand, currentUser, isLiveSupabase, navState, navigate, openCostModal } = useApp();
 
   const rawSection = (navState.section || "pipeline") as ContentStudioSection;
   const activeTab: ContentStudioSection = ["pipeline", "create", "optimize", "publish"].includes(rawSection)
@@ -152,8 +153,6 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
     }
     return "website";
   });
-  const [quickWebsiteDomain, setQuickWebsiteDomain] = useState("");
-  const [quickWebsiteBusy, setQuickWebsiteBusy] = useState(false);
 
   useEffect(() => {
     if (activeTab === "publish") {
@@ -242,6 +241,32 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
   const [costMode, setCostMode] = useState<"free_only" | "economy_within_budget" | "quality_within_budget">("quality_within_budget");
   const [executionMode, setExecutionMode] = useState<"automatic" | "single_model" | "multi_agent">("automatic");
   const [targetWordCount, setTargetWordCount] = useState<number>(1200);
+  const [mediaMode, setMediaMode] = useState<"ai_recommended" | "custom">("ai_recommended");
+  const [imageCount, setImageCount] = useState<number>(3);
+  const [graphCount, setGraphCount] = useState<number>(1);
+  const [tableCount, setTableCount] = useState<number>(1);
+  const [guidelinesData, setGuidelinesData] = useState<{
+    niche?: string;
+    audience?: string;
+    guidelines?: Array<{
+      id: string;
+      category: string;
+      title: string;
+      guidance: string;
+      reference: string;
+      target?: string;
+    }>;
+    recommendedTargets?: {
+      images: number;
+      graphs: number;
+      tables: number;
+      inlineBacklinks: number;
+      faqs: number;
+      wordCount: number;
+    };
+    growthLearningNote?: string;
+  } | null>(null);
+  const [loadingGuidelines, setLoadingGuidelines] = useState(false);
   const [catalogModels, setCatalogModels] = useState<CatalogModel[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [showAdvancedCreate, setShowAdvancedCreate] = useState(false);
@@ -274,9 +299,22 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
   const [autoOptBusyId, setAutoOptBusyId] = useState<string | null>(null);
   const [autoOptResults, setAutoOptResults] = useState<Record<string, { seo?: number; geo?: number; brand?: number; summary: string }>>({});
 
-  // ---- Publish & Social Outputs + Connected Social Accounts state ----
+  // ---- Publish & Social Outputs + Connected WordPress Sites & Growth Learning ----
   const [selectedPubArticleId, setSelectedPubArticleId] = useState<string>("");
   const [scheduleDateTime, setScheduleDateTime] = useState<string>("");
+  const [connectedWpSites, setConnectedWpSites] = useState<Array<{ id: string; name: string; status: string; config?: { site_url?: string } }>>([]);
+  const [selectedWpIntegrationId, setSelectedWpIntegrationId] = useState<string>("");
+  const [publishingNow, setPublishingNow] = useState(false);
+  const [growthPublishRec, setGrowthPublishRec] = useState<{
+    recommendedDate: string;
+    recommendedTime: string;
+    recommendedTimezone: string;
+    recommendedIsoLocal: string;
+    summary: string;
+    confidence: string;
+    topWinningFeatures: string[];
+    recommendedMediaTargets?: { images: number; graphs: number; tables: number; inlineBacklinks: number; faqs: number };
+  } | null>(null);
   const [socialOutputs, setSocialOutputs] = useState<SocialOutputRow[]>([]);
   const [socialAccounts, setSocialAccounts] = useState<Array<{ id: string; platform: string; accountHandle: string; profileUrl: string; webhookUrl: string; postingMode: string; status: string }>>([]);
   const [newSocialPlatform, setNewSocialPlatform] = useState<"linkedin" | "x" | "facebook" | "instagram">("linkedin");
@@ -628,7 +666,10 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
           referenceNotes: refNotes,
           competitorUrls: compUrls,
           requestedDeliverables: selectedDeliverables,
-          generateVisualAssets: selectedDeliverables.includes("visual_diagram"),
+          generateVisualAssets: selectedDeliverables.includes("visual_diagram") || imageCount > 0 || graphCount > 0,
+          imageCount,
+          graphCount,
+          tableCount,
           targetWordCount: contentType === "blog_article" || contentType === "blog_social_package" ? targetWordCount : undefined,
         }),
       });
@@ -1131,6 +1172,112 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
     }
   };
 
+  // ---- Guidelines & Quality Checklist Recommendation Agent ----
+  const handleFetchGuidelines = useCallback(async (topicOverride?: string) => {
+    if (!brandId) return;
+    setLoadingGuidelines(true);
+    try {
+      const res = await fetch(`/api/workflow/guidelines/${brandId}`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({
+          topic: (topicOverride ?? wizardTopic).trim() || currentBrand?.name || "Industry Content Guide",
+          contentType,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setGuidelinesData(data);
+        if (mediaMode === "ai_recommended" && data.recommendedTargets) {
+          setImageCount(data.recommendedTargets.images ?? 3);
+          setGraphCount(data.recommendedTargets.graphs ?? 1);
+          setTableCount(data.recommendedTargets.tables ?? 1);
+        }
+      }
+    } catch {
+      // non-fatal
+    } finally {
+      setLoadingGuidelines(false);
+    }
+  }, [brandId, isLiveSupabase, wizardTopic, currentBrand?.name, contentType, mediaMode]);
+
+  // Load Connected WordPress Sites & Growth-Learning Publish-Time Recommendations on Publish tab
+  useEffect(() => {
+    if (activeTab !== "publish" || !brandId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const headers = await getAuthHeaders(isLiveSupabase);
+        const [wpRes, recRes] = await Promise.all([
+          fetch(`/api/publishing/${brandId}/integrations`, { headers }),
+          fetch(`/api/growth/${brandId}/learning-recommendations`, { headers }),
+        ]);
+        if (!cancelled && wpRes.ok) {
+          const wpData = await wpRes.json();
+          const sites = Array.isArray(wpData.integrations) ? wpData.integrations : [];
+          setConnectedWpSites(sites);
+          if (sites.length > 0 && !selectedWpIntegrationId) {
+            setSelectedWpIntegrationId(sites[0].id);
+          }
+        }
+        if (!cancelled && recRes.ok) {
+          const recData = await recRes.json();
+          setGrowthPublishRec(recData);
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, brandId, isLiveSupabase]);
+
+  // ---- Publish: Authoritative Immediate Publish to Selected WordPress Website ----
+  const handlePublishNowArticle = async () => {
+    const art = articles.find((a) => a.id === selectedPubArticleId);
+    if (!art || !selectedWpIntegrationId) {
+      setPublishFeedback("Select both a connected WordPress website and a blog article first.");
+      return;
+    }
+    setPublishingNow(true);
+    setPublishFeedback(null);
+    try {
+      const headers = await getAuthHeaders(isLiveSupabase);
+      let versionId = art.approvedVersionId;
+      if (!versionId) {
+        const detailRes = await fetch(`/api/articles/${brandId}/${art.id}`, { headers });
+        if (detailRes.ok) {
+          const detailData = await detailRes.json();
+          versionId = detailData.versions?.[0]?.id;
+        }
+      }
+      if (!versionId) {
+        throw new Error("This article does not have a saved version yet. Open it in the editor and create a version or approve first.");
+      }
+      const res = await fetch(`/api/publishing/${brandId}/articles/${art.id}/publish`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          versionId,
+          integrationId: selectedWpIntegrationId,
+          status: art.approvedVersionId ? "publish" : "draft",
+          organizationId: orgId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "WordPress publish failed");
+      setPublishFeedback(
+        `Synced "${art.title}" to WordPress (${data.status || "published"})${data.remoteUrl ? ` — ${data.remoteUrl}` : ""}.`
+      );
+      loadArticles();
+    } catch (err: unknown) {
+      setPublishFeedback((err as Error).message);
+    } finally {
+      setPublishingNow(false);
+    }
+  };
+
   // ---- Publish: Authoritative Article-Level Scheduling (Creates Durable Publishing Job) ----
   const handleScheduleArticle = async () => {
     const art = articles.find((a) => a.id === selectedPubArticleId);
@@ -1143,6 +1290,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
         body: JSON.stringify({
           scheduledFor: new Date(scheduleDateTime).toISOString(),
           timezone: scheduleTimezone,
+          integrationId: selectedWpIntegrationId || undefined,
         }),
       });
       const data = await res.json();
@@ -1666,6 +1814,139 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                   />
                 </div>
               </div>
+
+              {/* Multi-Visuals & Guidelines Recommendation Agent Bar */}
+              {(contentType === "blog_article" || contentType === "blog_social_package") && (
+                <div className="p-3.5 rounded-xl bg-gradient-to-r from-indigo-50/60 via-white to-emerald-50/50 border border-indigo-200/70 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-neutral-800">Visuals, Graphs &amp; Tables</span>
+                      <div className="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMediaMode("ai_recommended");
+                            if (guidelinesData?.recommendedTargets) {
+                              setImageCount(guidelinesData.recommendedTargets.images);
+                              setGraphCount(guidelinesData.recommendedTargets.graphs);
+                              setTableCount(guidelinesData.recommendedTargets.tables);
+                            } else {
+                              setImageCount(3);
+                              setGraphCount(1);
+                              setTableCount(1);
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
+                            mediaMode === "ai_recommended" ? "bg-indigo-600 text-white" : "text-stone-600"
+                          }`}
+                        >
+                          AI Recommended
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMediaMode("custom")}
+                          className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
+                            mediaMode === "custom" ? "bg-indigo-600 text-white" : "text-stone-600"
+                          }`}
+                        >
+                          Custom Counts
+                        </button>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleFetchGuidelines()}
+                      disabled={loadingGuidelines || !brandId}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      {loadingGuidelines ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                      <span>{loadingGuidelines ? "Fetching Latest SEO/GEO Guidelines…" : "SEO/GEO Guidelines & Quality Checklist"}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2.5 text-[11px]">
+                    <div className="bg-white rounded-lg border border-stone-200 px-3 py-2 flex items-center justify-between">
+                      <span className="font-medium text-stone-700">Images</span>
+                      <select
+                        value={imageCount}
+                        onChange={(e) => {
+                          setMediaMode("custom");
+                          setImageCount(Number(e.target.value));
+                        }}
+                        className="font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5"
+                      >
+                        {[1, 2, 3, 4].map((n) => (
+                          <option key={n} value={n}>{n}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="bg-white rounded-lg border border-stone-200 px-3 py-2 flex items-center justify-between">
+                      <span className="font-medium text-stone-700">Graphs / Charts</span>
+                      <select
+                        value={graphCount}
+                        onChange={(e) => {
+                          setMediaMode("custom");
+                          setGraphCount(Number(e.target.value));
+                        }}
+                        className="font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5"
+                      >
+                        {[0, 1, 2].map((n) => (
+                          <option key={n} value={n}>{n}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="bg-white rounded-lg border border-stone-200 px-3 py-2 flex items-center justify-between">
+                      <span className="font-medium text-stone-700">Data Tables</span>
+                      <select
+                        value={tableCount}
+                        onChange={(e) => {
+                          setMediaMode("custom");
+                          setTableCount(Number(e.target.value));
+                        }}
+                        className="font-bold text-sky-700 bg-sky-50 border border-sky-200 rounded px-1.5 py-0.5"
+                      >
+                        {[0, 1, 2].map((n) => (
+                          <option key={n} value={n}>{n}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {guidelinesData?.guidelines && guidelinesData.guidelines.length > 0 && (
+                    <div className="pt-2 border-t border-indigo-100 space-y-2">
+                      <div className="flex items-center justify-between flex-wrap gap-1">
+                        <span className="text-[11px] font-bold text-indigo-900">
+                          Active Pre-Write &amp; QC Checklist ({guidelinesData.niche || "Brand Niche"} · Audience: {guidelinesData.audience || "Core Readers"})
+                        </span>
+                        <span className="text-[10px] text-emerald-700 font-semibold">
+                          Auto-enforced in writing &amp; QC audits
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {guidelinesData.guidelines.map((g) => (
+                          <div key={g.id} className="p-2.5 rounded-lg bg-white border border-indigo-100 space-y-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-semibold text-stone-900">{g.title}</span>
+                              {g.target && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-semibold shrink-0">
+                                  {g.target}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-stone-600 leading-snug">{g.guidance}</p>
+                            <div className="text-[10px] text-stone-400">Ref: {g.reference}</div>
+                          </div>
+                        ))}
+                      </div>
+                      {guidelinesData.growthLearningNote && (
+                        <div className="p-2 rounded-lg bg-amber-50/80 border border-amber-200 text-[11px] text-amber-900">
+                          <strong>Growth Self-Learning Signal:</strong> {guidelinesData.growthLearningNote}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
@@ -2467,163 +2748,167 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
 
             {publishChannel === "website" ? (
               <div className="space-y-5">
-                {/* Registered Websites Manager */}
-                <div className="p-5 rounded-xl bg-white border border-stone-200 shadow-xs space-y-4 text-xs">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="font-semibold text-stone-900">
-                        Registered Websites ({websites.filter((w) => w.brandId === brandId).length})
+                {/* Self-Improving Growth-Learning Publish-Time Recommendation */}
+                {growthPublishRec && (
+                  <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-50 via-white to-emerald-50 border border-indigo-200/80 shadow-xs space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold">
+                          <Sparkles className="w-3 h-3" />
+                          Growth-Learning Agent
+                        </span>
+                        <span className="font-bold text-stone-900">
+                          Recommended Slot: {growthPublishRec.recommendedDate} at {growthPublishRec.recommendedTime} ({growthPublishRec.recommendedTimezone})
+                        </span>
                       </div>
-                      <p className="text-[11px] text-stone-500">
-                        Manage authorized websites for {currentBrand?.name || "this brand"}.
-                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScheduleDateTime(growthPublishRec.recommendedIsoLocal);
+                          setScheduleTimezone(growthPublishRec.recommendedTimezone);
+                          setPublishFeedback(
+                            `Applied Growth-Learning slot: ${growthPublishRec.recommendedDate} at ${growthPublishRec.recommendedTime} (${growthPublishRec.recommendedTimezone}).`
+                          );
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition cursor-pointer"
+                      >
+                        Apply Recommended Time &amp; Timezone
+                      </button>
                     </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    {websites.filter((w) => w.brandId === brandId).length === 0 ? (
-                      <div className="p-3 rounded-lg bg-stone-50 border border-stone-200 text-stone-500">
-                        No target website registered for this brand yet. Add your domain below.
-                      </div>
-                    ) : (
-                      websites
-                        .filter((w) => w.brandId === brandId)
-                        .map((w) => (
-                          <div
-                            key={w.id}
-                            className="p-3 rounded-lg bg-stone-50 border border-stone-200 flex items-center justify-between gap-3"
+                    <p className="text-stone-600 leading-relaxed">{growthPublishRec.summary}</p>
+                    {growthPublishRec.topWinningFeatures?.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {growthPublishRec.topWinningFeatures.map((feat, i) => (
+                          <span
+                            key={i}
+                            className="px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800 text-[10px] font-medium"
                           >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Globe className="w-4 h-4 text-indigo-600 shrink-0" />
-                              <span className="font-semibold text-stone-900 truncate">{w.domain}</span>
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                {w.status || "active"}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await deleteWebsite(w.id);
-                                  setPublishFeedback(`Removed website "${w.domain}".`);
-                                } catch (err: unknown) {
-                                  setPublishFeedback((err as Error).message);
-                                }
-                              }}
-                              className="text-rose-600 hover:text-rose-800 font-medium cursor-pointer"
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        ))
+                            ✓ {feat}
+                          </span>
+                        ))}
+                      </div>
                     )}
                   </div>
+                )}
 
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (!quickWebsiteDomain.trim()) return;
-                      setQuickWebsiteBusy(true);
-                      setPublishFeedback(null);
-                      try {
-                        await createWebsite(quickWebsiteDomain.trim());
-                        setPublishFeedback(`Website "${quickWebsiteDomain.trim()}" connected.`);
-                        setQuickWebsiteDomain("");
-                      } catch (err: unknown) {
-                        setPublishFeedback((err as Error).message);
-                      } finally {
-                        setQuickWebsiteBusy(false);
-                      }
-                    }}
-                    className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-stone-100"
-                  >
-                    <input
-                      type="text"
-                      value={quickWebsiteDomain}
-                      onChange={(e) => setQuickWebsiteDomain(e.target.value)}
-                      placeholder="Add website domain (e.g. www.yourbrand.com)"
-                      className="flex-1 px-3 py-2 border border-stone-300 rounded-lg"
-                    />
-                    <button
-                      type="submit"
-                      disabled={quickWebsiteBusy || !quickWebsiteDomain.trim()}
-                      className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
-                    >
-                      {quickWebsiteBusy ? "Adding..." : "+ Add Website"}
-                    </button>
-                  </form>
-                </div>
-
-                {/* Article-Level WordPress Publishing & Scheduling */}
-                <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
+                {/* Pure Blog Publishing & Visual Calendar Scheduling (Websites managed in Integrations) */}
+                <div className="p-5 rounded-2xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
                   <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div className="font-semibold text-neutral-800">WordPress Blog Publishing &amp; Article-Level Scheduling</div>
-                    <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
-                      Direct Publish API Cost: $0.0000
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                    <select
-                      value={selectedPubArticleId}
-                      onChange={(e) => setSelectedPubArticleId(e.target.value)}
-                      className="px-3 py-2 border border-neutral-300 rounded-lg bg-white"
-                    >
-                      <option value="">Select article…</option>
-                      {articles.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.title} ({a.status})
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="datetime-local"
-                      value={scheduleDateTime}
-                      onChange={(e) => setScheduleDateTime(e.target.value)}
-                      className="px-3 py-2 border border-neutral-300 rounded-lg"
-                    />
-                    <input
-                      type="text"
-                      value={scheduleTimezone}
-                      onChange={(e) => setScheduleTimezone(e.target.value)}
-                      placeholder="Timezone (e.g. UTC)"
-                      className="px-3 py-2 border border-neutral-300 rounded-lg"
-                    />
+                    <div>
+                      <div className="font-bold text-sm text-neutral-900">
+                        WordPress Blog Publishing &amp; Smart Scheduling
+                      </div>
+                      <p className="text-[11px] text-stone-500">
+                        Choose a connected website from Integrations, select your blog article, and either publish now or schedule with the interactive calendar.
+                      </p>
+                    </div>
                     <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+                        Direct Publish API Cost: $0.0000
+                      </span>
                       <button
                         type="button"
-                        onClick={handleScheduleArticle}
-                        disabled={!selectedPubArticleId || !scheduleDateTime}
-                        className="flex-1 px-3 py-2 rounded-lg bg-indigo-600 text-white font-medium hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                        onClick={() => navigate({ view: "integrations" })}
+                        className="text-indigo-700 hover:text-indigo-900 font-semibold underline underline-offset-2 cursor-pointer"
                       >
-                        Schedule
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCancelSchedule}
-                        disabled={!selectedPubArticleId}
-                        className="px-2.5 py-2 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-medium hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
-                      >
-                        Cancel
+                        Manage websites in Integrations →
                       </button>
                     </div>
                   </div>
-                  {selectedPubArticleId && (
-                    <div className="pt-2 border-t border-stone-100 flex items-center justify-between">
-                      <span className="text-stone-500">
-                        Need to publish immediately or configure WordPress Application Password?
-                      </span>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-stone-700">Target Connected Website</label>
+                      {connectedWpSites.length === 0 ? (
+                        <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 flex items-center justify-between gap-2">
+                          <span>No WordPress website connected yet.</span>
+                          <button
+                            type="button"
+                            onClick={() => navigate({ view: "integrations" })}
+                            className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer shrink-0"
+                          >
+                            Add in Integrations →
+                          </button>
+                        </div>
+                      ) : (
+                        <select
+                          value={selectedWpIntegrationId}
+                          onChange={(e) => setSelectedWpIntegrationId(e.target.value)}
+                          className="w-full px-3 py-2 border border-stone-300 rounded-xl bg-white text-stone-800 font-medium"
+                        >
+                          {connectedWpSites.map((site) => (
+                            <option key={site.id} value={site.id}>
+                              {site.name} {site.config?.site_url ? `(${site.config.site_url})` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-stone-700">Select Blog Article</label>
+                      <select
+                        value={selectedPubArticleId}
+                        onChange={(e) => setSelectedPubArticleId(e.target.value)}
+                        className="w-full px-3 py-2 border border-stone-300 rounded-xl bg-white text-stone-800 font-medium"
+                      >
+                        <option value="">Select article…</option>
+                        {articles.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.title} ({a.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Visual Interactive Calendar + All Global Timezones */}
+                  <CalendarTimePicker
+                    value={scheduleDateTime}
+                    onChange={setScheduleDateTime}
+                    timezone={scheduleTimezone}
+                    onTimezoneChange={setScheduleTimezone}
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-stone-100">
+                    <button
+                      type="button"
+                      onClick={handlePublishNowArticle}
+                      disabled={publishingNow || !selectedPubArticleId || !selectedWpIntegrationId}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {publishingNow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                      <span>{publishingNow ? "Publishing…" : "Publish Now to WordPress"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleScheduleArticle}
+                      disabled={!selectedPubArticleId || !scheduleDateTime}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <span>Schedule Publication</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCancelSchedule}
+                      disabled={!selectedPubArticleId}
+                      className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      Cancel Schedule
+                    </button>
+                    {selectedPubArticleId && (
                       <button
                         type="button"
                         onClick={() => {
                           const found = articles.find((a) => a.id === selectedPubArticleId);
                           if (found) openEditor(found);
                         }}
-                        className="text-indigo-700 hover:text-indigo-900 font-semibold cursor-pointer"
+                        className="ml-auto text-indigo-700 hover:text-indigo-900 font-semibold cursor-pointer"
                       >
-                        Open in Editor → Publish Panel →
+                        Open in Editor →
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (

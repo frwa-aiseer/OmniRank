@@ -164,6 +164,151 @@ export function SettingsView({
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  // Connected Websites Database (Integrations → Manage Website Connection)
+  interface ConnectedWpSiteRow {
+    id: string;
+    name: string;
+    type: string;
+    status: string;
+    config?: {
+      site_url?: string;
+      masked_username?: string;
+      last_tested_at?: string;
+      last_test_status?: string;
+    };
+  }
+  const [showWebsiteDb, setShowWebsiteDb] = useState(false);
+  const [wpSites, setWpSites] = useState<ConnectedWpSiteRow[]>([]);
+  const [wpLoading, setWpLoading] = useState(false);
+  const [wpBusy, setWpBusy] = useState(false);
+  const [wpTestingId, setWpTestingId] = useState<string | null>(null);
+  const [wpFeedback, setWpFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [wpSiteName, setWpSiteName] = useState("");
+  const [wpSiteUrl, setWpSiteUrl] = useState("");
+  const [wpSiteUser, setWpSiteUser] = useState("");
+  const [wpSitePass, setWpSitePass] = useState("");
+
+  const loadWpSites = async () => {
+    if (!currentBrand?.id) return;
+    setWpLoading(true);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token || "demo-token";
+      const res = await fetch(`/api/publishing/${currentBrand.id}/integrations`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.integrations)) {
+        setWpSites(data.integrations);
+      }
+    } catch {
+      // non-fatal
+    } finally {
+      setWpLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "integrations" && currentBrand?.id) {
+      loadWpSites();
+    }
+  }, [activeTab, currentBrand?.id]);
+
+  const handleSaveWpSite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentBrand?.id || !wpSiteUrl.trim() || !wpSiteUser.trim() || !wpSitePass.trim()) {
+      setWpFeedback({ type: "error", text: "Website URL, WordPress username, and application password are required." });
+      return;
+    }
+    setWpBusy(true);
+    setWpFeedback(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token || "demo-token";
+      const res = await fetch(`/api/publishing/${currentBrand.id}/integrations/wordpress`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          name: wpSiteName.trim() || wpSiteUrl.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, ""),
+          endpointUrl: wpSiteUrl.trim(),
+          username: wpSiteUser.trim(),
+          appPassword: wpSitePass.trim(),
+          organizationId: currentOrg?.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to save WordPress website connection");
+      }
+      setWpSiteName("");
+      setWpSiteUrl("");
+      setWpSiteUser("");
+      setWpSitePass("");
+      setWpFeedback({
+        type: "success",
+        text: `Website "${data.integration?.name || "WordPress Site"}" added and credentials encrypted.`,
+      });
+      await loadWpSites();
+    } catch (err: unknown) {
+      setWpFeedback({ type: "error", text: (err as Error).message });
+    } finally {
+      setWpBusy(false);
+    }
+  };
+
+  const handleTestWpSite = async (integrationId: string) => {
+    if (!currentBrand?.id) return;
+    setWpTestingId(integrationId);
+    setWpFeedback(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token || "demo-token";
+      const res = await fetch(`/api/publishing/${currentBrand.id}/integrations/${integrationId}/test`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "WordPress connection test failed");
+      }
+      setWpFeedback({
+        type: "success",
+        text: `Connection verified! Authenticated as ${data.user?.name || "WordPress user"}.`,
+      });
+      await loadWpSites();
+    } catch (err: unknown) {
+      setWpFeedback({ type: "error", text: (err as Error).message });
+    } finally {
+      setWpTestingId(null);
+    }
+  };
+
+  const handleRemoveWpSite = async (integrationId: string, name: string) => {
+    if (!currentBrand?.id) return;
+    if (!window.confirm(`Remove connected website "${name}" from this brand?`)) return;
+    setWpFeedback(null);
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token || "demo-token";
+      const res = await fetch(`/api/publishing/${currentBrand.id}/integrations/${integrationId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to remove website");
+      setWpFeedback({ type: "success", text: `Removed "${name}" from connected websites.` });
+      await loadWpSites();
+    } catch (err: unknown) {
+      setWpFeedback({ type: "error", text: (err as Error).message });
+    }
+  };
+
   // Real Server & Auth Status State
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [isLoadingStatus, setIsLoadingStatus] = useState(false);
@@ -1523,30 +1668,205 @@ export function SettingsView({
         </div>
       )}
 
-      {/* Tab 5: Integrations — Actionable Connected Channels Hub */}
+      {/* Tab 5: Integrations — Actionable Connected Channels Hub & Connected Websites Database */}
       {activeTab === "integrations" && (
+        showWebsiteDb ? (
+          <div className="space-y-4 text-xs">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowWebsiteDb(false)}
+                  className="px-3 py-1.5 rounded-lg border border-stone-200 bg-white text-stone-700 font-semibold hover:bg-stone-50 cursor-pointer"
+                >
+                  ← Back to Integrations
+                </button>
+                <div>
+                  <h3 className="text-sm font-bold text-stone-900">
+                    Connected Websites Database — {currentBrand?.name || "Active Brand"}
+                  </h3>
+                  <p className="text-[11px] text-stone-500">
+                    Store your brand&apos;s WordPress websites and encrypted Application Passwords here. Select them inside Content Studio → Publish when scheduling or publishing blogs.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={loadWpSites}
+                disabled={wpLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 bg-white text-stone-700 font-semibold hover:bg-stone-50 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${wpLoading ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            </div>
+
+            {wpFeedback && (
+              <div
+                className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+                  wpFeedback.type === "success"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    : "bg-rose-50 border-rose-200 text-rose-800"
+                }`}
+              >
+                {wpFeedback.type === "success" ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                )}
+                <span>{wpFeedback.text}</span>
+              </div>
+            )}
+
+            {/* Existing Connected Websites List */}
+            <div className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-stone-900 flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-indigo-600" />
+                  Connected WordPress Websites ({wpSites.length})
+                </h4>
+              </div>
+              {wpLoading && wpSites.length === 0 ? (
+                <div className="p-4 text-stone-500 flex items-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin" /> Loading connected websites…
+                </div>
+              ) : wpSites.length === 0 ? (
+                <div className="p-4 rounded-xl bg-stone-50 border border-dashed border-stone-300 text-stone-500">
+                  No WordPress websites connected for this brand yet. Add your first website below.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {wpSites.map((site) => (
+                    <div
+                      key={site.id}
+                      className="p-3.5 rounded-xl bg-stone-50/80 border border-stone-200 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-stone-900">{site.name}</span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            {site.status || "active"}
+                          </span>
+                          {site.config?.last_test_status === "ok" && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">
+                              Verified
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-stone-500 flex items-center gap-3 flex-wrap">
+                          <span>{site.config?.site_url || "—"}</span>
+                          {site.config?.masked_username && <span>User: {site.config.masked_username}</span>}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleTestWpSite(site.id)}
+                          disabled={wpTestingId === site.id}
+                          className="px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 font-semibold hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+                        >
+                          {wpTestingId === site.id ? "Testing…" : "Test Connection"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveWpSite(site.id, site.name)}
+                          className="px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 font-semibold hover:bg-rose-100 cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Add New WordPress Website Form */}
+            <form onSubmit={handleSaveWpSite} className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs">
+              <h4 className="text-sm font-semibold text-stone-900 flex items-center gap-2">
+                <Plus className="w-4 h-4 text-indigo-600" />
+                Add WordPress Website Connection
+              </h4>
+              <p className="text-[11px] text-stone-500">
+                Create an Application Password in WordPress Admin → Users → Profile → Application Passwords. Credentials are encrypted with AES-256-GCM before saving.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-semibold text-stone-700">Website Label</label>
+                  <input
+                    type="text"
+                    value={wpSiteName}
+                    onChange={(e) => setWpSiteName(e.target.value)}
+                    placeholder="e.g. PyCode AI Main Blog"
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-stone-700">WordPress Site URL *</label>
+                  <input
+                    type="text"
+                    value={wpSiteUrl}
+                    onChange={(e) => setWpSiteUrl(e.target.value)}
+                    placeholder="https://www.pycodeai.com"
+                    required
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-stone-700">WordPress Username *</label>
+                  <input
+                    type="text"
+                    value={wpSiteUser}
+                    onChange={(e) => setWpSiteUser(e.target.value)}
+                    placeholder="WordPress admin/editor username"
+                    required
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-stone-700">Application Password *</label>
+                  <input
+                    type="password"
+                    value={wpSitePass}
+                    onChange={(e) => setWpSitePass(e.target.value)}
+                    placeholder="xxxx xxxx xxxx xxxx xxxx xxxx"
+                    required
+                    className="w-full px-3 py-2 border border-stone-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={wpBusy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {wpBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                  {wpBusy ? "Saving Encrypted Connection…" : "Save Encrypted Website Connection"}
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-stone-900">WordPress Publishing</h3>
+                <h3 className="text-sm font-semibold text-stone-900">WordPress Website Connections</h3>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  Ready
+                  {wpSites.length} Connected
                 </span>
               </div>
               <p className="text-stone-500 leading-relaxed">
-                Connect your WordPress website to publish or schedule approved articles directly from Content Studio.
+                Manage your brand&apos;s connected WordPress websites and encrypted Application Passwords. Connected sites appear automatically in Content Studio → Publish.
               </p>
             </div>
             <button
               type="button"
               onClick={() => {
-                try {
-                  localStorage.setItem("omnirank_publish_channel", "website");
-                } catch {
-                  // ignore
-                }
-                navigate({ view: "content", section: "publish" });
+                setShowWebsiteDb(true);
+                loadWpSites();
               }}
               className="w-full py-2 px-3 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition cursor-pointer"
             >
@@ -1624,6 +1944,7 @@ export function SettingsView({
             </button>
           </div>
         </div>
+        )
       )}
 
       {/* Tab 6: Automations */}
