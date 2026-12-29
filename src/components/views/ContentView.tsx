@@ -1594,16 +1594,19 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                   {
                     title: "Set up Brand Brain first",
                     description: "Auto-fill your Brand Brain from your website, social pages, or docs so ideas match your voice.",
+                    targetSelector: "#nav-item-brand-brain",
                     actionLabel: "Open Brand Brain",
                     onAction: () => navigate({ view: "brand-brain", section: "profile" }),
                   },
                   {
                     title: "Add Ideas or Detect Signals",
-                    description: "Paste a URL below to auto-fetch it into Ideation, or switch to AI Signals to scan content gaps.",
+                    description: "Paste a URL here to auto-fetch it into Ideation, or switch to AI Signals to scan content gaps.",
+                    targetSelector: "[data-tour='pipeline-idea-input'], #content-view",
                   },
                   {
                     title: "Write in Canvas or Editor",
-                    description: "Click 'Write in Canvas' on any Ideation card for 1-click AI generation, or 'Start Research & Write' on a signal.",
+                    description: "Click 'Write in Canvas' on any Ideation card for 1-click AI generation, or open the Canvas tab directly.",
+                    targetSelector: "#content-tab-create, #nav-item-content",
                     actionLabel: "Go to Canvas",
                     onAction: () => setActiveTab("create"),
                   },
@@ -1611,6 +1614,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
               />
 
               <form
+                data-tour="pipeline-idea-input"
                 onSubmit={handleManualIdeaIngest}
                 className="p-4 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-3"
               >
@@ -1692,14 +1696,17 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                 {
                   title: "Pick an Idea or Enter Topic",
                   description: "Select any card from your Pipeline dropdown or type a fresh topic.",
+                  targetSelector: "[data-tour='canvas-topic-card']",
                 },
                 {
-                  title: "Choose Format & Length",
-                  description: "Select Blog Article, Social Post, or Blog + Social Package, and optionally open Advanced Options.",
+                  title: "Choose Format, Visuals & Guidelines",
+                  description: "Select Blog Article or Social Package, pick Images/Graphs/Tables, and load latest SEO/GEO guidelines.",
+                  targetSelector: "[data-tour='canvas-media-bar'], [data-tour='canvas-topic-card']",
                 },
                 {
                   title: "Generate & Open in Editor",
                   description: "Click Generate Complete Content — then open in the BlockNote Editor to refine, audit, and publish.",
+                  targetSelector: "#one-click-auto-generate-btn",
                 },
               ]}
             />
@@ -1735,7 +1742,10 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
             )}
 
             {/* Content Blueprint: Effortless 1-Click Auto-Create */}
-            <div className="p-5 rounded-2xl bg-white border border-indigo-200/80 shadow-xs space-y-4 text-xs">
+            <div
+              data-tour="canvas-topic-card"
+              className="p-5 rounded-2xl bg-white border border-indigo-200/80 shadow-xs space-y-4 text-xs"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-neutral-100">
                 <div className="flex items-center gap-2.5">
                   <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-xs">
@@ -1815,9 +1825,12 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                 </div>
               </div>
 
-              {/* Multi-Visuals & Guidelines Recommendation Agent Bar */}
+            {/* Multi-Visuals & Guidelines Recommendation Agent Bar */}
               {(contentType === "blog_article" || contentType === "blog_social_package") && (
-                <div className="p-3.5 rounded-xl bg-gradient-to-r from-indigo-50/60 via-white to-emerald-50/50 border border-indigo-200/70 space-y-3">
+                <div
+                  data-tour="canvas-media-bar"
+                  className="p-3.5 rounded-xl bg-gradient-to-r from-indigo-50/60 via-white to-emerald-50/50 border border-indigo-200/70 space-y-3"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-neutral-800">Visuals, Graphs &amp; Tables</span>
@@ -2513,14 +2526,17 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                 {
                   title: "Run Auto-Optimize All",
                   description: "Click 'Auto-Optimize All' on any draft to boost SEO metadata, GEO citations/facts, and brand compliance.",
+                  targetSelector: "[data-tour='optimize-articles-grid'], #content-tab-optimize",
                 },
                 {
                   title: "Insert Internal Backlinks",
                   description: "Click 'Suggest Internal Links' or open the Editor → Links panel to weave brand pages into sections.",
+                  targetSelector: "[data-tour='optimize-articles-grid'], #content-tab-optimize",
                 },
                 {
                   title: "Save & Approve Milestone",
                   description: "Open the Editor → Versions tab to save and approve the exact version ready for publication.",
+                  targetSelector: "#content-tab-publish",
                 },
               ]}
             />
@@ -2544,7 +2560,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                 No articles yet. Create one in the Create tab first.
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div data-tour="optimize-articles-grid" className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {articles.map((art) => (
                   <div
                     key={art.id}
@@ -2654,30 +2670,36 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                 publishChannel === "website"
                   ? [
                       {
-                        title: "Register Your Website",
-                        description: "Add your brand's target domain below (Spark Free includes 1 website for your 1 brand).",
+                        title: "Pick Connected Website",
+                        description: "Select a website connected in Integrations (or click 'Manage websites in Integrations').",
+                        targetSelector: "[data-tour='publish-wp-card']",
                       },
                       {
-                        title: "Connect WordPress Credentials",
-                        description: "Open any article in Editor → Publish to save your encrypted WordPress Application Password.",
+                        title: "Use Growth-Learning Calendar",
+                        description: "Apply the AI-recommended best publish slot or click the visual calendar & global timezone picker.",
+                        targetSelector: "[data-tour='publish-wp-card']",
                       },
                       {
                         title: "Publish Now or Schedule",
-                        description: "Select an approved article below, pick your date/timezone, and reserve a scheduled publish job.",
+                        description: "Click Publish Now to push immediately to WordPress, or Schedule Publication for later.",
+                        targetSelector: "[data-tour='publish-wp-card']",
                       },
                     ]
                   : [
                       {
                         title: "Connect Social Accounts",
                         description: "Link your LinkedIn, X, Facebook, or Instagram handles (plus optional auto-post webhook).",
+                        targetSelector: "#content-tab-publish",
                       },
                       {
                         title: "Generate Social Posts",
                         description: "Select any article and click 'Generate Social Adaptations' to craft platform-native posts.",
+                        targetSelector: "#content-tab-publish",
                       },
                       {
                         title: "1-Click Publish or Copy",
                         description: "Publish directly to connected accounts or copy formatted text + hashtags.",
+                        targetSelector: "#content-tab-publish",
                       },
                     ]
               }
@@ -2792,7 +2814,10 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                 )}
 
                 {/* Pure Blog Publishing & Visual Calendar Scheduling (Websites managed in Integrations) */}
-                <div className="p-5 rounded-2xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs">
+                <div
+                  data-tour="publish-wp-card"
+                  className="p-5 rounded-2xl bg-white border border-neutral-200 shadow-xs space-y-4 text-xs"
+                >
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <div>
                       <div className="font-bold text-sm text-neutral-900">
@@ -3036,7 +3061,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
                   No social adaptations generated yet. Select an article above and click Social, or generate a Social Post / Blog + Social Package in Create.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div data-tour="optimize-articles-grid" className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {socialOutputs.map((out, idx) => {
                     const key = out.id || `${out.platform}-${idx}`;
                     const hasConnected = socialAccounts.some((a) => a.platform.toLowerCase() === out.platform.toLowerCase());

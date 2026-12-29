@@ -259,14 +259,17 @@ export function GrowthView() {
           {
             title: "Connect Google Account",
             description: "Click 'Connect GSC & GA4' to authorize Search Console and Google Analytics 4 for this brand.",
+            targetSelector: "[data-tour='growth-connect-btn']",
           },
           {
             title: "Select Brand Properties & Sync",
             description: "Pick your verified website property and click 'Sync Now' to pull clicks, impressions, and sessions.",
+            targetSelector: "[data-tour='growth-actions-bar']",
           },
           {
             title: "Send Wins to Pipeline",
             description: "Convert data-backed refresh or expansion recommendations into Pipeline cards in 1 click.",
+            targetSelector: "#nav-item-content",
           },
         ]}
       />
@@ -282,7 +285,7 @@ export function GrowthView() {
             Real Google Search Console & GA4 metrics persisted per brand, feeding actionable recommendations back into Ideas & Pipeline.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div data-tour="growth-actions-bar" className="flex flex-wrap items-center gap-2">
           {isConnected && (
             <>
               <button
@@ -323,6 +326,7 @@ export function GrowthView() {
             <span>GA4 Only</span>
           </button>
           <button
+            data-tour="growth-connect-btn"
             onClick={() => handleConnectGoogle(["gsc", "ga4"])}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 transition cursor-pointer whitespace-nowrap"
           >
@@ -389,7 +393,7 @@ export function GrowthView() {
               </select>
             </label>
           </div>
-          <div className="flex items-center gap-2">
+          <div data-tour="growth-actions-bar" className="flex flex-wrap items-center gap-2">
             <button
               onClick={handleSaveProperties}
               disabled={loading}
@@ -489,7 +493,7 @@ export function GrowthView() {
                 className="p-4 rounded-lg bg-neutral-50 border border-neutral-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
               >
                 <div className="space-y-1">
-                  <div className="flex items-center gap-2">
+                  <div data-tour="growth-actions-bar" className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-neutral-900">{rec.title}</span>
                     <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-medium">
                       Priority {rec.priority_score}/100

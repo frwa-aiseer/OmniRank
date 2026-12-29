@@ -103,17 +103,20 @@ export function HomeView() {
         steps={[
           {
             title: "Check Pipeline Health",
-            description: "Click any stage tile below to jump directly to active ideas, drafts, or scheduled posts.",
+            description: "Click any stage tile here to jump directly to active ideas, drafts, or scheduled posts.",
+            targetSelector: "[data-tour='overview-pipeline-health']",
           },
           {
             title: "Review Top Signal",
             description: "Promote your highest-priority content opportunity straight into Content Studio.",
+            targetSelector: "[data-tour='overview-top-signal'], #nav-item-content",
             actionLabel: "Open Pipeline",
             onAction: () => navigate({ view: "content", section: "pipeline" }),
           },
           {
             title: "Track Direct Cost & Margin",
             description: "Use 'Costing & Margin' in the top header anytime to inspect per-step AI costs.",
+            targetSelector: "#header-costing-btn",
           },
         ]}
       />
@@ -152,7 +155,10 @@ export function HomeView() {
       )}
 
       {/* Authoritative Operational Pipeline Counts */}
-      <div className="p-6 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4">
+      <div
+        data-tour="overview-pipeline-health"
+        className="p-6 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4"
+      >
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
             <Clock className="w-4 h-4 text-neutral-500" />
@@ -270,7 +276,10 @@ export function HomeView() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-          <div className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4">
+          <div
+            data-tour="overview-top-signal"
+            className="p-5 rounded-xl bg-white border border-neutral-200 shadow-xs space-y-4"
+          >
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
                 Ideas & Pipeline

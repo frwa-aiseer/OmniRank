@@ -376,15 +376,18 @@ export function BrandBrainView() {
         steps={[
           {
             title: "Paste Website & Social Links",
-            description: "Enter your website URL and LinkedIn, X, Instagram, or Facebook pages in the Auto-Fill card below.",
+            description: "Enter your website URL and LinkedIn, X, Instagram, or Facebook pages in the Auto-Fill card.",
+            targetSelector: "[data-tour='brand-autofill-form'], #brand-brain-tab-profile",
           },
           {
             title: "Upload Deck or Tech Doc",
             description: "Optionally attach a presentation (.pptx), PDF, DOCX, or spec sheet so the agent learns your products deeply.",
+            targetSelector: "[data-tour='brand-autofill-form'], #brand-brain-tab-knowledge",
           },
           {
             title: "Click Auto-Fill Brand Brain",
             description: "Our Brand Agent populates your mission, voice, products, and audiences automatically — ready for Content Studio!",
+            targetSelector: "[data-tour='brand-autofill-form'], #nav-item-content",
             actionLabel: "Go to Content Pipeline",
             onAction: () => navigate({ view: "content", section: "pipeline" }),
           },
@@ -454,6 +457,7 @@ export function BrandBrainView() {
             <div className="space-y-6">
               {/* Auto-Fill Brand Brain from Website & Social Pages */}
               <form
+                data-tour="brand-autofill-form"
                 onSubmit={handleAutoFillBrandBrain}
                 className="p-5 rounded-xl bg-white border border-stone-200 shadow-xs space-y-4"
               >

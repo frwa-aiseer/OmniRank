@@ -770,15 +770,18 @@ export function SettingsView({
             ? [
                 {
                   title: "Connect Website",
-                  description: "Click 'Manage Website Connection' to register your domain and configure WordPress publishing.",
+                  description: "Click 'Manage Website Connection' to add your WordPress website and encrypted Application Password.",
+                  targetSelector: "[data-tour='integrations-wp-card']",
                 },
                 {
                   title: "Connect Social Media",
-                  description: "Click 'Connect Social Channels' to link LinkedIn, X, Facebook, and Instagram profiles.",
+                  description: "Click 'Manage Social Media Channels' to link LinkedIn, X, Facebook, and Instagram profiles.",
+                  targetSelector: "[data-tour='integrations-social-card']",
                 },
                 {
                   title: "Connect Analytics",
                   description: "Click 'Configure Analytics Sync' to link Google Search Console & GA4.",
+                  targetSelector: "[data-tour='integrations-analytics-card']",
                 },
               ]
             : initialAdminTab === "team"
@@ -1850,7 +1853,10 @@ export function SettingsView({
           </div>
         ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          <div className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between">
+          <div
+            data-tour="integrations-wp-card"
+            className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between"
+          >
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-stone-900">WordPress Website Connections</h3>
@@ -1874,7 +1880,10 @@ export function SettingsView({
             </button>
           </div>
 
-          <div className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between">
+          <div
+            data-tour="integrations-social-card"
+            className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between"
+          >
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-stone-900">Social Media Accounts</h3>
@@ -1902,7 +1911,10 @@ export function SettingsView({
             </button>
           </div>
 
-          <div className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between">
+          <div
+            data-tour="integrations-analytics-card"
+            className="bg-white rounded-xl border border-stone-200 p-5 space-y-3 shadow-xs flex flex-col justify-between"
+          >
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-stone-900">Google Search Console &amp; Analytics</h3>
