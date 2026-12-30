@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { supabase } from "../../lib/supabase/client.ts";
 import { clientEnv } from "../../lib/env.ts";
 import {
@@ -30,6 +30,92 @@ export function AuthView({ onSuccess, onExploreDemo }: AuthViewProps) {
   const [errorDetails, setErrorDetails] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [resendingEmail, setResendingEmail] = useState(false);
+
+  // Handle Supabase email-activation redirect callbacks (?code=..., #access_token=..., or #error=...)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+
+    const errDesc = searchParams.get("error_description") || hashParams.get("error_description");
+    const errCode = searchParams.get("error_code") || hashParams.get("error_code") || searchParams.get("error") || hashParams.get("error");
+    if (errDesc || errCode) {
+      const cleanDesc = (errDesc || errCode || "Activation link is invalid or expired.").replace(/\+/g, " ");
+      setError(`Account activation failed: ${cleanDesc}`);
+      setErrorDetails(
+        `Code: ${errCode || "auth_callback_error"}\n` +
+          `If this link expired or was opened from an older email, enter your email below and click "Resend Activation Email".`
+      );
+      window.history.replaceState({}, document.title, window.location.pathname);
+      return;
+    }
+
+    const code = searchParams.get("code");
+    const hasAccessToken = hashParams.has("access_token") || hashParams.get("type") === "signup";
+    if (code) {
+      setMessage("Verifying your email activation link...");
+      supabase.auth
+        .exchangeCodeForSession(code)
+        .then(({ data, error: exErr }) => {
+          window.history.replaceState({}, document.title, window.location.pathname);
+          if (exErr) {
+            // If detectSessionInUrl already consumed the PKCE code, check active session before showing an error
+            supabase.auth.getSession().then(({ data: sData }) => {
+              if (sData.session) {
+                setMessage("Email verified! Entering OmniRank...");
+                onSuccess?.();
+              } else {
+                setMessage(null);
+                setError(`Email verification failed: ${exErr.message}`);
+              }
+            });
+            return;
+          }
+          if (data.session) {
+            setMessage("Email verified! Entering OmniRank...");
+            onSuccess?.();
+          } else {
+            setMessage("Email verified! You can now sign in with your password.");
+          }
+        })
+        .catch(() => {
+          setMessage(null);
+        });
+    } else if (hasAccessToken) {
+      setMessage("Email verified! Completing sign-in...");
+      supabase.auth.getSession().then(({ data }) => {
+        if (data.session) {
+          window.history.replaceState({}, document.title, window.location.pathname);
+          onSuccess?.();
+        }
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleResendConfirmation = async () => {
+    if (!email.trim()) {
+      setError("Enter your email address below first, then click Resend Activation Email.");
+      return;
+    }
+    setResendingEmail(true);
+    setError(null);
+    try {
+      const redirectTo = `${window.location.origin}/auth`;
+      const { error: resendErr } = await supabase.auth.resend({
+        type: "signup",
+        email: email.trim(),
+        options: { emailRedirectTo: redirectTo },
+      });
+      if (resendErr) throw resendErr;
+      setMessage(`A fresh activation link has been sent to ${email.trim()}. Please open it to activate your account.`);
+    } catch (err: any) {
+      setError(err?.message || "Could not resend activation email.");
+    } finally {
+      setResendingEmail(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -51,10 +137,12 @@ export function AuthView({ onSuccess, onExploreDemo }: AuthViewProps) {
           if (onSuccess) onSuccess();
         }
       } else {
+        const redirectTo = `${window.location.origin}/auth`;
         const { data, error: signUpError } = await supabase.auth.signUp({
           email,
           password,
           options: {
+            emailRedirectTo: redirectTo,
             data: {
               full_name: fullName,
             },
@@ -66,7 +154,7 @@ export function AuthView({ onSuccess, onExploreDemo }: AuthViewProps) {
           if (onSuccess) onSuccess();
         } else {
           setMessage(
-            "Account registration submitted! Please check your inbox if email confirmation is required to activate your account."
+            `Account created! We sent an activation link to ${email}. Click the link in your inbox to verify and sign in automatically.`
           );
         }
       }
@@ -119,8 +207,22 @@ export function AuthView({ onSuccess, onExploreDemo }: AuthViewProps) {
           <div id="auth-error-banner" className="p-3.5 rounded-lg bg-rose-950/60 border border-rose-800/80 text-rose-200 text-sm space-y-2.5">
             <div className="flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-              <div className="flex-1 text-xs sm:text-sm font-medium leading-relaxed">
-                {error}
+              <div className="flex-1 text-xs sm:text-sm font-medium leading-relaxed space-y-2">
+                <div>{error}</div>
+                {(error.toLowerCase().includes("confirm") ||
+                  error.toLowerCase().includes("activat") ||
+                  error.toLowerCase().includes("expired") ||
+                  error.toLowerCase().includes("verif")) && (
+                  <button
+                    type="button"
+                    onClick={handleResendConfirmation}
+                    disabled={resendingEmail}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-rose-900/70 hover:bg-rose-800 text-rose-100 text-xs font-semibold border border-rose-700 cursor-pointer disabled:opacity-50"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>{resendingEmail ? "Sending..." : "Resend Activation Email"}</span>
+                  </button>
+                )}
               </div>
             </div>
 
