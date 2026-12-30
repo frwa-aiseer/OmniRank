@@ -5,7 +5,6 @@ import { Header } from "./Header.tsx";
 import { HomeView } from "../views/HomeView.tsx";
 import { ContentView } from "../views/ContentView.tsx";
 import { GrowthView } from "../views/GrowthView.tsx";
-import { SiteRenewalView } from "../views/SiteRenewalView.tsx";
 import { BrandBrainView } from "../views/BrandBrainView.tsx";
 import { SettingsView } from "../views/SettingsView.tsx";
 import { AuthView } from "../views/AuthView.tsx";
@@ -46,7 +45,7 @@ export function Shell() {
     );
   }
 
-  const isContentView = currentView === "content" || !["overview", "brand-brain", "growth", "site-renewal", "integrations", "team", "billing", "settings"].includes(currentView);
+  const isContentView = currentView === "content" || !["overview", "brand-brain", "growth", "integrations", "team", "billing", "settings"].includes(currentView);
 
   const renderNonContentView = () => {
     switch (currentView) {
@@ -56,8 +55,6 @@ export function Shell() {
         return <BrandBrainView />;
       case "growth":
         return <GrowthView />;
-      case "site-renewal":
-        return <SiteRenewalView />;
       case "integrations":
         return <SettingsView initialAdminTab="integrations" />;
       case "team":

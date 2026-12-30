@@ -14,6 +14,7 @@ import {
 import { useApp } from "../../context/AppContext.tsx";
 import { supabase } from "../../lib/supabase/client.ts";
 import { PageTutorial } from "../common/PageTutorial.tsx";
+import { SiteRenewalView } from "./SiteRenewalView.tsx";
 import { createOmniRankApiClient } from "../../lib/api-client.ts";
 
 interface GrowthSummaryResponse {
@@ -55,7 +56,13 @@ interface GrowthSummaryResponse {
 }
 
 export function GrowthView() {
-  const { currentBrand, isLiveSupabase, navigate } = useApp();
+  const { currentBrand, isLiveSupabase, navigate, navState } = useApp();
+  const [growthTab, setGrowthTab] = useState<"metrics" | "renewal">(
+    navState.section === "renewal" ? "renewal" : "metrics"
+  );
+  useEffect(() => {
+    if (navState.section === "renewal") setGrowthTab("renewal");
+  }, [navState.section]);
 
   const brandId =
     currentBrand?.id && currentBrand.id !== "00000000-0000-0000-0000-000000000000" ? currentBrand.id : "";
@@ -336,6 +343,39 @@ export function GrowthView() {
         </div>
       </div>
 
+      {/* Unified Growth Switcher: Live Search Metrics vs Existing Content Audit & Renewal */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-stone-200 pb-3 text-xs">
+        <button
+          type="button"
+          onClick={() => setGrowthTab("metrics")}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold transition cursor-pointer ${
+            growthTab === "metrics"
+              ? "bg-indigo-600 text-white shadow-xs"
+              : "bg-white border border-stone-200 text-stone-600 hover:bg-stone-50"
+          }`}
+        >
+          <TrendingUp className="w-3.5 h-3.5" />
+          <span>Performance &amp; Insights (GSC / GA4)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setGrowthTab("renewal")}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold transition cursor-pointer ${
+            growthTab === "renewal"
+              ? "bg-indigo-600 text-white shadow-xs"
+              : "bg-white border border-stone-200 text-stone-600 hover:bg-stone-50"
+          }`}
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Existing Content Audit &amp; Renewal</span>
+        </button>
+      </div>
+
+      {growthTab === "renewal" ? (
+        <SiteRenewalView embedded />
+      ) : (
+      <>
+
       {statusMessage && (
         <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center justify-between">
           <span className="flex items-center gap-2">
@@ -517,6 +557,8 @@ export function GrowthView() {
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }

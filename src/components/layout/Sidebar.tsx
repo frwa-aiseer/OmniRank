@@ -4,7 +4,6 @@ import {
   Brain,
   FileText,
   TrendingUp,
-  RefreshCw,
   Settings,
   Plug,
   Users,
@@ -57,14 +56,6 @@ const PRIMARY_NAV_ITEMS: NavItem[] = [
     activeBg: "bg-[#f0f9ff]",
     activeText: "text-[#0369a1]",
     activeBorder: "border-[#bae6fd]",
-  },
-  {
-    id: "site-renewal",
-    label: "Site Renewal",
-    icon: RefreshCw,
-    activeBg: "bg-[#fffbeb]",
-    activeText: "text-[#b45309]",
-    activeBorder: "border-[#fde68a]",
   },
 ];
 

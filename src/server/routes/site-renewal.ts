@@ -38,6 +38,13 @@ export interface ScannedRemoteArticle {
   hasDirectAnswer: boolean;
   hasTableOrList: boolean;
   decayScore: number; // 0-100 (higher = more urgent to renew)
+  scores: {
+    seo: number;
+    geo: number;
+    serp: number;
+    aiReadiness: number;
+    technical: number;
+  };
   issues: string[];
   gscMetrics?: {
     impressions: number;
@@ -135,15 +142,17 @@ siteRenewalRouter.get("/:brandId/sources", async (req: Request, res: Response) =
     let brandWebsites: Array<{ id: string; domain: string; status: string }> = [];
 
     if (isLiveSupabaseConfigured()) {
-      const userClient = createScopedUserSupabaseClient(req.token);
+      // Tenant authorization already verified by resolveBrandRouteAuth above;
+      // use adminDb scoped strictly by brand_id so all brand integrations & websites reliably load.
+      const adminDb = getAdminSupabaseClient();
       const [{ data: integs }, { data: sites }] = await Promise.all([
-        userClient
+        adminDb
           .from("integrations")
           .select("id, name, status, config")
           .eq("brand_id", brandId)
           .eq("type", "wordpress")
           .order("created_at", { ascending: false }),
-        userClient
+        adminDb
           .from("websites")
           .select("id, domain, status")
           .eq("brand_id", brandId)
@@ -333,6 +342,33 @@ siteRenewalRouter.post("/:brandId/scan", async (req: Request, res: Response) => 
           }
         }
 
+        const seoScore = Math.max(
+          20,
+          Math.min(100, (wordCount >= 1100 ? 45 : wordCount >= 700 ? 32 : 18) + (hasTableOrList ? 25 : 10) + (ageDays < 90 ? 30 : ageDays < 180 ? 18 : 8))
+        );
+        const geoScore = Math.max(
+          15,
+          Math.min(100, (hasDirectAnswer ? 55 : 15) + (hasTableOrList ? 25 : 8) + (wordCount >= 900 ? 20 : 10))
+        );
+        const serpScore = gscMetrics
+          ? Math.max(
+              15,
+              Math.min(
+                100,
+                (gscMetrics.avgPosition <= 3 ? 60 : gscMetrics.avgPosition <= 10 ? 42 : 20) +
+                  (gscMetrics.ctr >= 0.04 ? 40 : gscMetrics.ctr >= 0.02 ? 25 : 10)
+              )
+            )
+          : Math.max(25, Math.min(85, 75 - Math.floor(ageDays / 12)));
+        const aiReadinessScore = Math.max(
+          15,
+          Math.min(100, (hasDirectAnswer ? 60 : 20) + (hasTableOrList ? 20 : 5) + (ageDays < 120 ? 20 : 8))
+        );
+        const technicalScore = Math.max(
+          30,
+          Math.min(100, (/<h2/i.test(html) ? 45 : 20) + (/<a\s+href=/i.test(html) ? 30 : 10) + (hasTableOrList ? 25 : 10))
+        );
+
         candidates.push({
           remotePostId: post.id,
           title,
@@ -344,6 +380,13 @@ siteRenewalRouter.post("/:brandId/scan", async (req: Request, res: Response) => 
           hasDirectAnswer,
           hasTableOrList,
           decayScore: Math.min(100, decayScore),
+          scores: {
+            seo: seoScore,
+            geo: geoScore,
+            serp: serpScore,
+            aiReadiness: aiReadinessScore,
+            technical: technicalScore,
+          },
           issues: issues.length > 0 ? issues : ["Eligible for latest Google Search Central freshness & Direct Answer upgrade"],
           gscMetrics,
           estimatedCostUsd: ESTIMATED_COST_PER_ARTICLE_USD,
@@ -359,11 +402,32 @@ siteRenewalRouter.post("/:brandId/scan", async (req: Request, res: Response) => 
     candidates.sort((a, b) => b.decayScore - a.decayScore);
     const googleUpdates = await fetchGoogleSearchUpdates();
 
+    const avg = (fn: (c: ScannedRemoteArticle) => number) =>
+      candidates.length > 0 ? Math.round(candidates.reduce((s, c) => s + fn(c), 0) / candidates.length) : 0;
+
     res.json({
       websiteUrl: cleanBase,
       integrationId: integrationId || null,
       canAutoUpdateRemote,
       scannedCount: candidates.length,
+      overallSummary: {
+        avgSeo: avg((c) => c.scores.seo),
+        avgGeo: avg((c) => c.scores.geo),
+        avgSerp: avg((c) => c.scores.serp),
+        avgAiReadiness: avg((c) => c.scores.aiReadiness),
+        avgTechnical: avg((c) => c.scores.technical),
+        outdatedCount: candidates.filter((c) => c.ageDays >= 90).length,
+        missingDirectAnswerCount: candidates.filter((c) => !c.hasDirectAnswer).length,
+        thinContentCount: candidates.filter((c) => c.wordCount < 900).length,
+        criteria: [
+          "Freshness Age: >90 days (Aging) or >180 days (Outdated vs. Google Core Updates)",
+          "Google Search Performance (GSC): Position >10 (off Page 1) or CTR <2.5% on 100+ impressions",
+          "GEO / AI Overview Readiness: Missing 'Direct Answer' block at start of blog",
+          "SERP Depth: Thin word count (<900 words) or missing H2/H3 structure",
+          "Technical & Links: Missing comparison tables, lists, or contextual internal links",
+          "Live Google Search Central Blog: Cross-checked against latest official Google ranking updates",
+        ],
+      },
       candidates,
       totalBatchEstimatedCostUsd: Number((candidates.length * ESTIMATED_COST_PER_ARTICLE_USD).toFixed(4)),
       googleUpdates,

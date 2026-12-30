@@ -15,7 +15,6 @@ export type CanonicalAppView =
   | "overview"
   | "brand-brain"
   | "growth"
-  | "site-renewal"
   | "integrations"
   | "settings"
   | "team"
@@ -29,7 +28,8 @@ export type LegacyAppView =
   | "calendar"
   | "evidence"
   | "competitors"
-  | "automations";
+  | "automations"
+  | "site-renewal";
 
 export type AnyAppView = CanonicalAppView | LegacyAppView;
 
@@ -55,7 +55,6 @@ const CANONICAL_VIEWS: ReadonlySet<string> = new Set<CanonicalAppView>([
   "overview",
   "brand-brain",
   "growth",
-  "site-renewal",
   "integrations",
   "settings",
   "team",
@@ -87,6 +86,8 @@ export function resolveCanonicalDestination(
       return { view: "brand-brain", section: overrides?.section ?? "audience", ...overrides };
     case "automations":
       return { view: "settings", section: overrides?.section ?? "automations", ...overrides };
+    case "site-renewal":
+      return { view: "growth", section: overrides?.section ?? "renewal", ...overrides };
     case "content":
       return { view: "content", section: overrides?.section ?? "pipeline", ...overrides };
     case "brand-brain":

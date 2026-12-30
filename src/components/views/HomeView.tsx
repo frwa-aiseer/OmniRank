@@ -15,6 +15,7 @@ import {
 import { useApp } from "../../context/AppContext.tsx";
 import { supabase } from "../../lib/supabase/client.ts";
 import { PageTutorial } from "../common/PageTutorial.tsx";
+import { SystemArchitectureDiagram } from "../common/SystemArchitectureDiagram.tsx";
 import type { OverviewSummary } from "../../server/routes/overview.ts";
 
 const EMPTY_ID = "00000000-0000-0000-0000-000000000000";
@@ -380,6 +381,9 @@ export function HomeView() {
           </div>
         </div>
       )}
+
+      {/* Interactive Closed-Loop System Architecture & Engine Logic Map */}
+      <SystemArchitectureDiagram />
     </div>
   );
 }

@@ -45,6 +45,13 @@ interface ScannedArticle {
   hasDirectAnswer: boolean;
   hasTableOrList: boolean;
   decayScore: number;
+  scores?: {
+    seo: number;
+    geo: number;
+    serp: number;
+    aiReadiness: number;
+    technical: number;
+  };
   issues: string[];
   gscMetrics?: {
     impressions: number;
@@ -54,6 +61,18 @@ interface ScannedArticle {
   };
   estimatedCostUsd: number;
   canAutoUpdateRemote: boolean;
+}
+
+interface OverallSiteSummary {
+  avgSeo: number;
+  avgGeo: number;
+  avgSerp: number;
+  avgAiReadiness: number;
+  avgTechnical: number;
+  outdatedCount: number;
+  missingDirectAnswerCount: number;
+  thinContentCount: number;
+  criteria: string[];
 }
 
 interface RenewalResultRow {
@@ -82,7 +101,7 @@ async function getAuthHeaders(isLiveSupabase: boolean): Promise<Record<string, s
   return headers;
 }
 
-export function SiteRenewalView() {
+export function SiteRenewalView({ embedded = false }: { embedded?: boolean } = {}) {
   const { currentBrand, currentOrg, isLiveSupabase, navigate } = useApp();
   const brandId = currentBrand?.id || "";
 
@@ -91,6 +110,8 @@ export function SiteRenewalView() {
   const [googleUpdates, setGoogleUpdates] = useState<GoogleUpdateItem[]>([]);
   const [googleSource, setGoogleSource] = useState<string>("");
   const [estimatedPerArticle, setEstimatedPerArticle] = useState<number>(0.0045);
+  const [overallSummary, setOverallSummary] = useState<OverallSiteSummary | null>(null);
+  const [sendingToStudioUrl, setSendingToStudioUrl] = useState<string | null>(null);
 
   // Target selection / quick add old website
   const [selectedIntegrationId, setSelectedIntegrationId] = useState<string>("");
@@ -208,6 +229,7 @@ export function SiteRenewalView() {
       if (!res.ok) throw new Error(data.error || "Website scan failed");
       const list: ScannedArticle[] = Array.isArray(data.candidates) ? data.candidates : [];
       setCandidates(list);
+      setOverallSummary(data.overallSummary ?? null);
       setCanAutoUpdateRemote(Boolean(data.canAutoUpdateRemote));
       setSelectedPostIds(
         list
@@ -274,45 +296,81 @@ export function SiteRenewalView() {
     );
   };
 
+  const handleSendToContentStudio = async (art: ScannedArticle) => {
+    if (!brandId) return;
+    setSendingToStudioUrl(art.url);
+    setFeedback(null);
+    try {
+      const headers = await getAuthHeaders(isLiveSupabase);
+      const checklistSummary = `Growth Renewal Checklist for "${art.title}" (${art.url}): ${art.issues.join(" | ")}. Apply Direct Answer at start + latest Google Search Central Blog updates.`;
+      const res = await fetch(`/api/workflow/discovery/${brandId}/manual`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          sourceUrl: art.url,
+          title: `Refresh: ${art.title}`,
+          notes: checklistSummary,
+          contentType: "blog_article",
+        }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || "Could not send checklist to Content Studio");
+      }
+      setFeedback({
+        type: "success",
+        text: `Sent "${art.title}" + its SEO/GEO/SERP renewal checklist straight into Content Studio → Ideas & Pipeline!`,
+      });
+    } catch (err: unknown) {
+      setFeedback({ type: "error", text: (err as Error).message });
+    } finally {
+      setSendingToStudioUrl(null);
+    }
+  };
+
   const selectedEstimatedCost = Number((selectedPostIds.length * estimatedPerArticle).toFixed(4));
 
   return (
-    <div id="site-renewal-view" className="p-4 sm:p-8 max-w-6xl mx-auto space-y-6">
-      <PageTutorial
-        pageKey="site-renewal"
-        title="Site Renewal: Auto-Detect & Update Outdated Website Content"
-        subtitle="Connect your existing website — our bot scans old non-ranking posts and updates them directly in place."
-        steps={[
-          {
-            title: "Select or Connect Your Old Website",
-            description: "Pick any website already connected in Integrations / Brand Brain, or connect an existing WordPress site here.",
-            targetSelector: "[data-tour='renewal-site-selector']",
-          },
-          {
-            title: "Scan for Outdated & Non-Ranking Posts",
-            description: "OmniRank fetches live articles directly from your site (no uploads needed) and checks age, Google Search metrics, and Direct Answer readiness.",
-            targetSelector: "[data-tour='renewal-scan-btn']",
-          },
-          {
-            title: "Auto-Renew Directly on Your Website",
-            description: "Review the upfront per-article cost, then let the bot rewrite & push updated posts live with latest Google Search Central Blog rules.",
-            targetSelector: "[data-tour='renewal-google-updates']",
-          },
-        ]}
-      />
+    <div id="site-renewal-view" className={embedded ? "space-y-5" : "p-4 sm:p-8 max-w-6xl mx-auto space-y-6"}>
+      {!embedded && (
+        <PageTutorial
+          pageKey="site-renewal"
+          title="Site Renewal: Auto-Detect & Update Outdated Website Content"
+          subtitle="Connect your existing website — our bot scans old non-ranking posts and updates them directly in place."
+          steps={[
+            {
+              title: "Select or Connect Your Old Website",
+              description: "Pick any website already connected in Integrations / Brand Brain, or connect an existing WordPress site here.",
+              targetSelector: "[data-tour='renewal-site-selector']",
+            },
+            {
+              title: "Scan for Outdated & Non-Ranking Posts",
+              description: "OmniRank fetches live articles directly from your site (no uploads needed) and checks age, Google Search metrics, and Direct Answer readiness.",
+              targetSelector: "[data-tour='renewal-scan-btn']",
+            },
+            {
+              title: "Auto-Renew Directly on Your Website",
+              description: "Review the upfront per-article cost, then let the bot rewrite & push updated posts live with latest Google Search Central Blog rules.",
+              targetSelector: "[data-tour='renewal-google-updates']",
+            },
+          ]}
+        />
+      )}
 
       {/* Header + Transparent Pricing Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-700">
-            <RefreshCw className="w-4 h-4" />
-            <span>Site Renewal Bot</span>
-          </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-stone-900 tracking-tight">
-            Renew Old &amp; Non-Ranking Website Content Automatically
-          </h1>
-          <p className="text-xs sm:text-sm text-stone-500">
-            No manual blog uploads needed. Connect your existing website — OmniRank scans aging articles that stopped ranking in Google, upgrades them with a <b>Direct Answer</b> at the top + latest Google updates, and updates each post directly on your site.
+          {!embedded && (
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-700">
+              <RefreshCw className="w-4 h-4" />
+              <span>Site Renewal Bot</span>
+            </div>
+          )}
+          <h2 className={embedded ? "text-base sm:text-lg font-bold text-stone-900" : "text-xl sm:text-2xl font-bold text-stone-900 tracking-tight"}>
+            Existing Website Content Audit &amp; Automated Renewal Loop
+          </h2>
+          <p className="text-xs text-stone-500">
+            Select your already-integrated website below. Growth fetches your published articles live (no uploads), audits every post across <b>SEO, GEO, SERP, AI Overview &amp; Technical</b> criteria against the latest Google Search Central Blog updates, and lets you <b>Auto-Renew in Bulk/1-by-1</b> or <b>Send Checklists back to Content Studio</b>.
           </p>
         </div>
         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs shrink-0 space-y-0.5">
@@ -421,19 +479,34 @@ export function SiteRenewalView() {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
           <div className="space-y-1 min-w-0">
-            <label className="font-semibold text-stone-700 block">Connected WordPress Site (Auto-Update Ready)</label>
+            <label className="font-semibold text-stone-700 block">
+              Integrated Websites ({connectedSites.length + brandWebsites.length})
+            </label>
             <select
-              value={selectedIntegrationId}
+              value={selectedIntegrationId ? `wp:${selectedIntegrationId}` : manualWebsiteUrl ? `url:${manualWebsiteUrl}` : ""}
               onChange={(e) => {
-                setSelectedIntegrationId(e.target.value);
-                if (e.target.value) setManualWebsiteUrl("");
+                const val = e.target.value;
+                if (val.startsWith("wp:")) {
+                  setSelectedIntegrationId(val.slice(3));
+                  setManualWebsiteUrl("");
+                } else if (val.startsWith("url:")) {
+                  setSelectedIntegrationId("");
+                  setManualWebsiteUrl(val.slice(4));
+                } else {
+                  setSelectedIntegrationId("");
+                }
               }}
               className="w-full px-3 py-2 border border-stone-300 rounded-xl bg-white text-stone-800 font-medium"
             >
-              <option value="">-- Scan public URL instead --</option>
+              <option value="">-- Select integrated website or type URL --</option>
               {connectedSites.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.siteUrl})
+                <option key={s.id} value={`wp:${s.id}`}>
+                  [WordPress Auto-Update] {s.name} ({s.siteUrl})
+                </option>
+              ))}
+              {brandWebsites.map((w) => (
+                <option key={w.id} value={`url:${w.domain}`}>
+                  [Brand Website Scan] {w.domain}
                 </option>
               ))}
             </select>
@@ -523,6 +596,44 @@ export function SiteRenewalView() {
           </form>
         )}
       </div>
+
+      {/* Overall Website Health Summary + Explicit 6-Point Detection Criteria */}
+      {overallSummary && (
+        <div className="p-4 rounded-2xl bg-white border border-indigo-200/80 shadow-xs space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-stone-900">
+              Overall Website Content Health Summary ({candidates.length} Published Articles Analyzed)
+            </h3>
+            <span className="text-[11px] text-stone-500">
+              Outdated (&gt;90d): <b>{overallSummary.outdatedCount}</b> · Missing Direct Answer: <b>{overallSummary.missingDirectAnswerCount}</b> · Thin (&lt;900w): <b>{overallSummary.thinContentCount}</b>
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
+            {[
+              { label: "Avg SEO", score: overallSummary.avgSeo },
+              { label: "Avg GEO", score: overallSummary.avgGeo },
+              { label: "Avg SERP", score: overallSummary.avgSerp },
+              { label: "AI Overview", score: overallSummary.avgAiReadiness },
+              { label: "Technical", score: overallSummary.avgTechnical },
+            ].map((m) => (
+              <div key={m.label} className="p-2.5 rounded-xl bg-stone-50 border border-stone-200">
+                <div className="text-[10px] font-semibold text-stone-500">{m.label}</div>
+                <div className="text-lg font-bold text-stone-900 tabular-nums mt-0.5">{m.score}/100</div>
+              </div>
+            ))}
+          </div>
+          <div className="p-3 rounded-xl bg-indigo-50/50 border border-indigo-100 space-y-1">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-800">
+              How OmniRank Classifies Content as Old or Decaying (Transparent Criteria):
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-1 text-[11px] text-stone-700">
+              {overallSummary.criteria.map((c, idx) => (
+                <div key={idx}>• {c}</div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Detected Old & Non-Ranking Articles List */}
       {candidates.length > 0 && (
@@ -618,6 +729,15 @@ export function SiteRenewalView() {
                           </span>
                         )}
                       </div>
+                      {art.scores && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5 text-[10px] font-semibold">
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">SEO {art.scores.seo}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 border border-purple-200">GEO {art.scores.geo}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">SERP {art.scores.serp}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">AI {art.scores.aiReadiness}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-stone-100 text-stone-700 border border-stone-200">Tech {art.scores.technical}</span>
+                        </div>
+                      )}
                       <div className="flex flex-wrap gap-1.5 pt-0.5">
                         {art.issues.map((iss, idx) => (
                           <span
@@ -630,16 +750,26 @@ export function SiteRenewalView() {
                       </div>
                     </div>
                   </div>
-                  {art.remotePostId !== null && canAutoUpdateRemote && (
+                  <div className="flex flex-wrap sm:flex-col gap-1.5 shrink-0">
+                    {art.remotePostId !== null && canAutoUpdateRemote && (
+                      <button
+                        type="button"
+                        disabled={renewing}
+                        onClick={() => handleRenewPosts([art.remotePostId as number])}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                      >
+                        Auto-Renew (~${art.estimatedCostUsd.toFixed(4)})
+                      </button>
+                    )}
                     <button
                       type="button"
-                      disabled={renewing}
-                      onClick={() => handleRenewPosts([art.remotePostId as number])}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                      disabled={sendingToStudioUrl === art.url}
+                      onClick={() => handleSendToContentStudio(art)}
+                      className="px-3 py-1.5 rounded-lg border border-indigo-200 bg-white text-indigo-700 font-semibold hover:bg-indigo-50 disabled:opacity-50 cursor-pointer"
                     >
-                      Renew Now (~${art.estimatedCostUsd.toFixed(4)})
+                      {sendingToStudioUrl === art.url ? "Sending…" : "Send Checklist to Content →"}
                     </button>
-                  )}
+                  </div>
                 </div>
               );
             })}
