@@ -3,12 +3,12 @@
 **Document Status**: Active Execution Contract, Baseline Audit & Sequential Task Ledger  
 **Specification Target**: OmniRank V4.3 Rev.7 (31 December 2026) & ALLIN Integration Standard v1.0 (`ALLIN-ECO-ARCH-001`)  
 **Audit / Update Timestamp**: `2027-01-02`  
-**Current Promoted `origin/main` Baseline `HEAD`**: `44f0592952f69fb0c6b5ca7435ab4faa86753af3` *(initial `OR-R7-00` baseline: `8f8e9f499b43c50bf1c8cfec956091e1478204ea`)*  
-**Production Live Domain**: `https://omnirank.pycodeai.com` *(Railway auto-deploy from `origin/main` + Hosted Supabase `dmtmlrzrfztmcdqfixgw`)*  
+**Current Promoted `origin/main` Baseline `HEAD`**: `cc7453bd471807573bbbc1ae9f3f0cb5c1cfab16` *(prior `OR-R7-01`: `44f0592952f69fb0c6b5ca7435ab4faa86753af3`; initial `OR-R7-00`: `8f8e9f499b43c50bf1c8cfec956091e1478204ea`)*  
+**Production Live Domain**: `https://omnirank.pycodeai.com` *(Railway auto-deploy from `origin/main` + Hosted Supabase `dmtmlrzrfztmcdqfixgw` migrated through `00028`, `76/76` RLS)*  
 **Working Branch / Worktree**: `omnirank_rev7_audit_docs` (`/Users/apple/.gemini/antigravity/worktrees/OmniRank/omnirank_rev7_audit_docs`), integrated cleanly into `main` (`/Users/apple/Desktop/OmniRank` → `origin/main`) without force-push  
 **Authoritative Program Size**: `OR-R7-00` + `65`-Task Prompt Sequence (`OR-R7-01`..`OR-R7-65`; tasks are logged verbatim as prompted and never inferred ahead of time)  
-**Active Task**: `OR-R7-02` *(Stable Tenant/Brand/Content/Run/Version IDs, 24-Agent Typed Artifact Contracts & Existing Worker Mapping)*  
-**Next Task ID After `OR-R7-02`**: `OR-R7-03` *(Awaiting authoritative prompt — stop after `OR-R7-02`)*
+**Latest Completed Task**: `OR-R7-02` *(Stable Tenant/Brand/Content/Run/Version IDs, 24-Agent Typed Artifact Contracts & Existing Worker Mapping — **`PASS`**)*  
+**Next Task ID**: `OR-R7-03` *(Awaiting authoritative prompt — not started)*
 
 ---
 
@@ -131,7 +131,7 @@ Every remaining `OR-R7-XX` micro-prompt follows this exact execution template:
 |---|---|---|---|
 | **`OR-R7-00`** | Read Rev.7 Master/UI PDFs; audit current repo, branch, deployed revision, schema, routes, BlockNote Canvas, 24 agents, connectors, tests, and UI screenshots; establish `docs/omnirank/rev7-execution.md`. | **`PASS`** *(ALLIN doc reference resolved in `OR-R7-01`)* | `0204cbd95cdf8089039d7d058455c14b27bcc1cf` |
 | **`OR-R7-01`** | Read `ALLIN_Ecosystem_Architecture_Integration_Standard_v1.0.docx` (`ALLIN-ECO-ARCH-001`) and update reference ledger & 65-task mapping; run full CI/test, lint, typecheck & build on fresh 28-migration `omnirank_test`; fix only confirmed baseline regressions; test login, brand selection, existing BlockNote editor, and saved draft; promoted to `origin/main` & `https://omnirank.pycodeai.com`. | **`PASS`** *(Promoted to `main` & live)* | `44f0592952f69fb0c6b5ca7435ab4faa86753af3` |
-| **`OR-R7-02`** | Update release policy in execution guide; establish stable `tenant`/`organization`, `brand`, `content`, `run`, and `version` IDs plus typed artifact contracts for all 24 canonical English agent roles (Master pp. 9–12); map existing workers without duplicate services; test cross-tenant denial, artifact validation, missing version rejection, and old-record compatibility; deploy to `origin/main`, migrate hosted Supabase (`00028`), and live-verify `https://omnirank.pycodeai.com`. | **`IN_PROGRESS`** | — |
+| **`OR-R7-02`** | Update release policy in execution guide; establish stable `tenant`/`organization`, `brand`, `content`, `run`, and `version` IDs plus typed artifact contracts for all 24 canonical English agent roles (Master pp. 9–12); map existing workers without duplicate services; test cross-tenant denial, artifact validation, missing version rejection, and old-record compatibility; deploy to `origin/main`, migrate hosted Supabase (`00028`), and live-verify `https://omnirank.pycodeai.com`. | **`PASS`** *(Promoted to `main` & live)* | `cc7453bd471807573bbbc1ae9f3f0cb5c1cfab16` |
 | **`OR-R7-03` .. `OR-R7-65`** | *Awaiting authoritative per-task prompt — do not infer or pre-implement.* | `PENDING` | — |
 
 ---
@@ -293,4 +293,24 @@ Every remaining `OR-R7-XX` micro-prompt follows this exact execution template:
 - `src/server/routes/automation-billing.ts` *(wired existing `executeWorkflowWorkerBatch` workers to canonical `agent_role`, `lifecycle_stage`, typed artifact persistence, and normalized legacy run reads)*
 - `src/server/routes/workflow-v3.ts` *(added authenticated `/api/workflow/agents/registry`, `/api/workflow/tasks/validate/:brandId`, `/api/workflow/artifacts/:brandId`, and `/api/workflow/runs/:brandId/:runId/artifacts`)*
 - `src/tests/or_r7_02_agent_contracts.test.ts` *(focused behavioral & PostgreSQL 17 RLS test suite)*
+
+#### Production Promotion, Additive Hosted Supabase Migration & Live Verification Evidence (`OR-R7-02`)
+1. **Git Promotion (`origin/main`, No Force-Push)**:
+   - Implementation Commit: `cc7453bd471807573bbbc1ae9f3f0cb5c1cfab16` (`feat(rev7): OR-R7-02 stable lineage IDs, 24-agent artifact contracts & worker mapping`), fast-forward merged (`44f0592..cc7453b`) and pushed cleanly to `origin/main`.
+2. **Hosted Supabase (`dmtmlrzrfztmcdqfixgw`) Additive Migration `00028` & RLS Verification**:
+   - Applied `supabase/migrations/20261228000028_rev7_agent_contracts_and_artifacts.sql` additively via Supabase SQL Editor (`HTTP 201`, zero customer rows overwritten or deleted; non-destructive rollback SQL preserved in migration header).
+   - Live Hosted SQL Check: `[{"total_public_tables":76,"public_tables_with_rls":76,"agent_artifacts_rls_enabled":true}]` (**`76 / 76` `public` tables enforce `rowsecurity = true`**).
+   - Live PostgREST Anonymous Access Check: `GET https://dmtmlrzrfztmcdqfixgw.supabase.co/rest/v1/agent_artifacts?select=id&limit=1` with publishable `anon` key returned `HTTP 401` (`code: "42501"`, `"permission denied for table agent_artifacts"`), confirming `REVOKE ALL ... FROM PUBLIC, anon` + RLS are active in production.
+3. **Railway Auto-Deployment Verification**:
+   - Railway Deployment `80dae18f-0ff4-4bd9-80d2-b84b06b22115` for commit `cc7453bd471807573bbbc1ae9f3f0cb5c1cfab16` on `frwa-aiseer/OmniRank` (`main`) reached **`ACTIVE`** (`Online` on `omnirank.pycodeai.com`).
+4. **Live `https://omnirank.pycodeai.com` Verification**:
+   - `GET https://omnirank.pycodeai.com` rendered the OmniRank UI (`HTTP 200`) with zero uncaught console errors.
+   - `GET https://omnirank.pycodeai.com/api/health` → `HTTP 200`: `{"status":"ok","service":"OmniRank Server","timestamp":"2027-01-02T11:36:27.669Z","nodeEnv":"production","authConfigured":true}`.
+   - `GET https://omnirank.pycodeai.com/api/workflow/agents/registry` (unauthenticated) → `HTTP 401` (`Authentication required`).
+   - `POST https://omnirank.pycodeai.com/api/workflow/artifacts/00000000-0000-4000-8000-000000000001` (unauthenticated) → `HTTP 401` (`Authentication required`).
+
+#### Task Verdict & Next Step
+- **Verdict**: **`PASS`** *(existing non-regressed subsystems remain `VERIFY-ONLY`; external unconfigured third-party provider credentials remain `BLOCKED-LIVE`)*.
+- **Next Task**: **`OR-R7-03`** *(Stopped after `OR-R7-02` per sequential stop gate; awaiting authoritative `OR-R7-03` prompt).*
+
 
