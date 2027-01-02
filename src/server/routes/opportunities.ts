@@ -4,10 +4,66 @@ import { authenticateRequest } from "../auth/middleware.ts";
 import { tenancyRepo } from "../auth/tenancy.ts";
 import { getOpportunityRepository } from "../opportunity/repository.ts";
 import { getOpportunityEngine } from "../opportunity/engine.ts";
-import { createScopedUserSupabaseClient } from "../supabase/client.ts";
+import { createScopedUserSupabaseClient, isLiveSupabaseConfigured } from "../supabase/client.ts";
+import { getArticleRepository } from "../article/repository.ts";
+import { Opportunity, OpportunityStatus } from "../../types/opportunity.ts";
+import { getDemoBrandBrain } from "../../fixtures/demoData.ts";
 
 const router = Router();
 router.use(authenticateRequest);
+
+const demoOpportunitiesMem = new Map<string, Opportunity>();
+
+const demoOpportunityRepo = {
+  async listOpportunities(brandId: string, status?: OpportunityStatus): Promise<Opportunity[]> {
+    return [...demoOpportunitiesMem.values()]
+      .filter((o) => o.brandId === brandId && (!status || (status as string) === "all" || o.status === status))
+      .sort((a, b) => b.priorityScore - a.priorityScore);
+  },
+  async getOpportunity(id: string, brandId: string): Promise<Opportunity | null> {
+    const found = demoOpportunitiesMem.get(id);
+    return found && found.brandId === brandId ? found : null;
+  },
+  async createOpportunity(opp: Omit<Opportunity, "id" | "createdAt" | "updatedAt">): Promise<Opportunity | null> {
+    const duplicate = [...demoOpportunitiesMem.values()].find(
+      (o) => o.brandId === opp.brandId && o.fingerprint === opp.fingerprint
+    );
+    if (duplicate) return null;
+    const now = new Date().toISOString();
+    const created: Opportunity = {
+      ...opp,
+      id: crypto.randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    demoOpportunitiesMem.set(created.id, created);
+    return created;
+  },
+  async updateStatus(id: string, brandId: string, status: OpportunityStatus, articleId?: string): Promise<Opportunity> {
+    const existing = demoOpportunitiesMem.get(id);
+    if (!existing || existing.brandId !== brandId) {
+      throw new Error("Opportunity not found");
+    }
+    const now = new Date().toISOString();
+    const updated: Opportunity = {
+      ...existing,
+      status,
+      updatedAt: now,
+      dismissedAt: status === "dismissed" ? now : existing.dismissedAt,
+      completedAt: status === "completed" ? now : existing.completedAt,
+      relatedArticleId: articleId ?? existing.relatedArticleId,
+    };
+    demoOpportunitiesMem.set(id, updated);
+    return updated;
+  },
+};
+
+function resolveOpportunityRepo(req: Request) {
+  if (!isLiveSupabaseConfigured()) {
+    return demoOpportunityRepo;
+  }
+  return getOpportunityRepository(createScopedUserSupabaseClient(req.token));
+}
 
 async function resolveAuth(req: Request, brandId: string) {
   const ctx = req.securityContext;
@@ -28,7 +84,7 @@ router.get("/:brandId", async (req: Request, res: Response) => {
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
   try {
-    const opps = await getOpportunityRepository(createScopedUserSupabaseClient(req.token)).listOpportunities(brandId, status as any);
+    const opps = await resolveOpportunityRepo(req).listOpportunities(brandId, status as any);
     res.json({ opportunities: opps });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -41,7 +97,7 @@ router.get("/:brandId/:id", async (req: Request, res: Response) => {
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
   try {
-    const opp = await getOpportunityRepository(createScopedUserSupabaseClient(req.token)).getOpportunity(id, brandId);
+    const opp = await resolveOpportunityRepo(req).getOpportunity(id, brandId);
     if (!opp) return void res.status(404).json({ error: "Opportunity not found" });
     res.json({ opportunity: opp });
   } catch (err: any) {
@@ -58,10 +114,34 @@ router.post("/:brandId/generate", async (req: Request, res: Response) => {
     const orgId = await tenancyRepo.resolveBrandOrganizationAsync(brandId, req.token);
     if (!orgId) return void res.status(400).json({ error: "Cannot resolve organizationId" });
 
-    // Using user-scoped client to respect RLS during generation reads/writes
-    const client = createScopedUserSupabaseClient(req.token);
-    const engine = getOpportunityEngine(client);
-    const created = await engine.generateOpportunities(brandId, orgId);
+    let created: Opportunity[] = [];
+    if (!isLiveSupabaseConfigured()) {
+      const demoBrain = getDemoBrandBrain(brandId);
+      for (const aud of demoBrain.audiences) {
+        const item = await demoOpportunityRepo.createOpportunity({
+          organizationId: orgId,
+          brandId,
+          fingerprint: `audience_gap:${aud.id}`,
+          type: "new_content",
+          status: "new",
+          title: `Strategic Guide for ${aud.name}`,
+          summary: `Address core pain points for ${aud.name}: ${aud.painPoints[0] || "operational efficiency"}.`,
+          rationale: "Derived from Brand Brain audience persona gap analysis.",
+          priorityScore: 76,
+          confidenceScore: 80,
+          effortScore: 45,
+          impactScore: 78,
+          sourceSignals: { audienceId: aud.id },
+          targetKeyword: aud.name.toLowerCase(),
+        });
+        if (item) created.push(item);
+      }
+    } else {
+      // Using user-scoped client to respect RLS during generation reads/writes
+      const client = createScopedUserSupabaseClient(req.token);
+      const engine = getOpportunityEngine(client);
+      created = await engine.generateOpportunities(brandId, orgId);
+    }
     
     res.json({
       success: true,
@@ -86,7 +166,7 @@ router.post("/:brandId/:id/accept", async (req: Request, res: Response) => {
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
   try {
-    const opp = await getOpportunityRepository(createScopedUserSupabaseClient(req.token)).updateStatus(id, brandId, "accepted");
+    const opp = await resolveOpportunityRepo(req).updateStatus(id, brandId, "accepted");
     res.json({ opportunity: opp });
   } catch (err: any) {
     res.status(403).json({ error: err.message });
@@ -99,7 +179,7 @@ router.post("/:brandId/:id/dismiss", async (req: Request, res: Response) => {
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
   try {
-    const opp = await getOpportunityRepository(createScopedUserSupabaseClient(req.token)).updateStatus(id, brandId, "dismissed");
+    const opp = await resolveOpportunityRepo(req).updateStatus(id, brandId, "dismissed");
     res.json({ opportunity: opp });
   } catch (err: any) {
     res.status(403).json({ error: err.message });
@@ -112,8 +192,7 @@ router.post("/:brandId/:id/create-article", async (req: Request, res: Response) 
   if (auth.error) return void res.status(auth.status).json({ error: auth.error });
 
   try {
-    const client = createScopedUserSupabaseClient(req.token);
-    const oppRepo = getOpportunityRepository(client);
+    const oppRepo = resolveOpportunityRepo(req);
     const existingOpp = await oppRepo.getOpportunity(id, brandId);
     if (!existingOpp) return void res.status(404).json({ error: "Opportunity not found" });
 
@@ -128,6 +207,48 @@ router.post("/:brandId/:id/create-article", async (req: Request, res: Response) 
       : body.targetStage === "ideation"
         ? "idea"
         : "drafting";
+
+    if (!isLiveSupabaseConfigured()) {
+      const articleRepo = getArticleRepository(req.token);
+      let article = existingOpp.relatedArticleId
+        ? await articleRepo.getArticle(existingOpp.relatedArticleId, brandId)
+        : null;
+      if (!article) {
+        const cleanTitle = (existingOpp.title || existingOpp.targetKeyword || "Untitled Content Draft").trim();
+        const slugBase =
+          cleanTitle
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "")
+            .slice(0, 56) || "signal-draft";
+        article = await articleRepo.createArticle({
+          organizationId: orgId,
+          brandId,
+          schemaVersion: "1.0",
+          status: desiredStatus,
+          title: cleanTitle,
+          slug: `${slugBase}-${Date.now().toString(36).slice(-5)}`,
+          locale: "en",
+          seo: existingOpp.targetKeyword ? { primaryKeyword: existingOpp.targetKeyword } : {},
+          geo: {},
+          metadata: {
+            generatedFromOpportunity: id,
+            summary: existingOpp.summary || "",
+            targetKeyword: existingOpp.targetKeyword || "",
+            rationale: existingOpp.rationale || "",
+            priority: existingOpp.priorityScore >= 75 ? "high" : existingOpp.priorityScore >= 50 ? "medium" : "low",
+            contentType: "blog_article",
+          },
+          sources: [],
+          relationships: [],
+          createdBy: auth.userId!,
+        });
+      }
+      const updatedOpp = await oppRepo.updateStatus(id, brandId, "in_progress", article.id);
+      return void res.json({ opportunity: updatedOpp, articleId: article.id, article, directCostUsd: 0 });
+    }
+
+    const client = createScopedUserSupabaseClient(req.token);
 
     // Auto-accept 'new' signals when promoted by an authorized user
     if (existingOpp.status === "new") {
@@ -339,7 +460,7 @@ router.post("/:brandId/:id/complete", async (req: Request, res: Response) => {
   const { articleId } = req.body;
 
   try {
-    const opp = await getOpportunityRepository(createScopedUserSupabaseClient(req.token)).updateStatus(id, brandId, "completed", articleId);
+    const opp = await resolveOpportunityRepo(req).updateStatus(id, brandId, "completed", articleId);
     res.json({ opportunity: opp });
   } catch (err: any) {
     res.status(403).json({ error: err.message });

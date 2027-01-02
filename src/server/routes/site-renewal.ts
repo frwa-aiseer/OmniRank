@@ -10,6 +10,7 @@
  */
 
 import { Router, Request, Response } from "express";
+import { authenticateRequest } from "../auth/middleware.ts";
 import {
   resolveBrandRouteAuth,
   createScopedUserSupabaseClient,
@@ -24,6 +25,7 @@ import { fetchGoogleSearchUpdates } from "../services/google-search-updates.ts";
 import type { AiCostMode } from "../ai-modules/orchestration.ts";
 
 export const siteRenewalRouter = Router();
+siteRenewalRouter.use(authenticateRequest);
 
 const ESTIMATED_COST_PER_ARTICLE_USD = 0.0045;
 

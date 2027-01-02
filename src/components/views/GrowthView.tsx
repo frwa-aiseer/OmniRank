@@ -347,7 +347,10 @@ export function GrowthView() {
       <div className="flex flex-wrap items-center gap-2 border-b border-stone-200 pb-3 text-xs">
         <button
           type="button"
-          onClick={() => setGrowthTab("metrics")}
+          onClick={() => {
+            setGrowthTab("metrics");
+            navigate({ view: "growth", section: undefined });
+          }}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold transition cursor-pointer ${
             growthTab === "metrics"
               ? "bg-indigo-600 text-white shadow-xs"
@@ -359,7 +362,10 @@ export function GrowthView() {
         </button>
         <button
           type="button"
-          onClick={() => setGrowthTab("renewal")}
+          onClick={() => {
+            setGrowthTab("renewal");
+            navigate({ view: "growth", section: "renewal" });
+          }}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold transition cursor-pointer ${
             growthTab === "renewal"
               ? "bg-indigo-600 text-white shadow-xs"

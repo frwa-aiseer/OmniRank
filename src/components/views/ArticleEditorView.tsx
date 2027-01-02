@@ -58,6 +58,7 @@ import {
   DollarSign,
 } from "lucide-react";
 import { cn } from "../../lib/utils.ts";
+import { isLiveBrowserSupabaseConfigured } from "../../lib/env.ts";
 import { supabase } from "../../lib/supabase/client.ts";
 import {
   ArticleEnvelope,
@@ -599,6 +600,7 @@ export interface ArticleEditorViewProps {
   brandId: string;
   organizationId: string;
   userId: string;
+  initialTitle?: string;
   initialContent?: ArticleEnvelope;
   initialVersions?: ArticleVersion[];
   onAutosave?: (content: ArticleEnvelope) => Promise<void>;
@@ -614,6 +616,7 @@ export function ArticleEditorView({
   brandId,
   organizationId,
   userId,
+  initialTitle,
   initialContent,
   initialVersions = [],
   onAutosave,
@@ -624,7 +627,7 @@ export function ArticleEditorView({
   onOpenCostBreakdown,
 }: ArticleEditorViewProps) {
   // ---- State ----
-  const [title, setTitle] = useState(initialContent?.title ?? "Untitled Article");
+  const [title, setTitle] = useState(initialContent?.title || initialTitle || "Untitled Article");
   const [seo, setSeo] = useState(initialContent?.seo ?? {});
   const [geo, setGeo] = useState(initialContent?.geo ?? {});
   const [versions, setVersions] = useState<ArticleVersion[]>(initialVersions);
@@ -806,16 +809,33 @@ export function ArticleEditorView({
   // Autosave triggers ONLY after initial mount when user actually edits document or metadata
   // (prevents spurious on-mount autosave from clearing approved_version_id when reopening approved articles)
   const hasMountedAutosaveRef = useRef(false);
+  const isDirtyRef = useRef(false);
+  const latestAutosaveFnRef = useRef<(() => void) | null>(null);
+  latestAutosaveFnRef.current = () => {
+    if (onAutosave && isDirtyRef.current) {
+      isDirtyRef.current = false;
+      onAutosave(buildEnvelope()).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      latestAutosaveFnRef.current?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (!onAutosave) return;
     if (!hasMountedAutosaveRef.current) {
       hasMountedAutosaveRef.current = true;
       return;
     }
+    isDirtyRef.current = true;
     const timer = setTimeout(async () => {
       setSaving(true);
       try {
         await onAutosave(buildEnvelope());
+        isDirtyRef.current = false;
         setLastSaved(new Date());
       } catch {
         // autosave failure is non-critical
@@ -967,6 +987,11 @@ export function ArticleEditorView({
     if (!onSaveVersion) return;
     const label = versionLabel.trim() || `Milestone ${versions.length + 1}`;
     const envelope = buildEnvelope();
+    if (onAutosave) {
+      await onAutosave(envelope);
+      isDirtyRef.current = false;
+      setLastSaved(new Date());
+    }
     const version = await onSaveVersion(envelope, label);
     setVersions((prev) => [version, ...prev]);
     setVersionLabel("");
@@ -1002,7 +1027,7 @@ export function ArticleEditorView({
 
   const getAuthToken = async () => {
     const { data: sessionData } = await supabase.auth.getSession();
-    return sessionData?.session?.access_token;
+    return sessionData?.session?.access_token || (!isLiveBrowserSupabaseConfigured() ? "demo-token" : undefined);
   };
 
   const handleRewriteBlock = async () => {

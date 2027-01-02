@@ -346,17 +346,23 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
     }
     setLoadingList(true);
     try {
-      if (isLiveSupabase) {
-        const res = await fetch(`/api/articles/${brandId}`, { headers: await getAuthHeaders(isLiveSupabase) });
-        if (res.ok) {
-          const data = await res.json();
-          setArticles(data.articles ?? []);
+      const res = await fetch(`/api/articles/${brandId}`, { headers: await getAuthHeaders(isLiveSupabase) });
+      if (res.ok) {
+        const data = await res.json();
+        const list = Array.isArray(data.articles) ? data.articles : [];
+        setArticles(list);
+        if (!isLiveSupabase) {
+          demoArticlesStore.set(brandId, list);
         }
-      } else {
+        return;
+      }
+      if (!isLiveSupabase) {
         setArticles(demoArticlesStore.get(brandId) ?? []);
       }
     } catch {
-      // non-fatal
+      if (!isLiveSupabase) {
+        setArticles(demoArticlesStore.get(brandId) ?? []);
+      }
     } finally {
       setLoadingList(false);
     }
@@ -365,6 +371,15 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
   useEffect(() => {
     loadArticles();
   }, [loadArticles]);
+
+  // Close open editor if the user switches to a different brand
+  useEffect(() => {
+    if (editingArticle && brandId && editingArticle.brandId !== brandId) {
+      setEditingArticle(null);
+      setEditingWorkingDoc(undefined);
+      setEditingVersions([]);
+    }
+  }, [brandId, editingArticle]);
 
   // Load OpenRouter dynamic model catalog & brand opportunities when Create tab is opened
   useEffect(() => {
@@ -383,7 +398,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
         }
       })();
     }
-    if (brandId && isLiveSupabase) {
+    if (brandId) {
       (async () => {
         try {
           const res = await fetch(`/api/opportunities/${brandId}`, { headers: await getAuthHeaders(isLiveSupabase) });
@@ -432,30 +447,44 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
 
   const apiGetWorkingDocument = useCallback(
     async (artId: string, bId: string): Promise<ArticleEnvelope | null> => {
-      if (isLiveSupabase) {
+      try {
         const res = await fetch(`/api/articles/${bId}/${artId}/working-document`, {
           headers: await getAuthHeaders(isLiveSupabase),
         });
-        if (res.status === 404 || !res.ok) return null;
+        if (res.status === 404 || !res.ok) {
+          return !isLiveSupabase ? (demoWorkingDocsStore.get(artId) ?? null) : null;
+        }
         const data = await res.json();
-        return data.workingDocument?.content ?? null;
+        const content = (data.workingDocument?.content as ArticleEnvelope | undefined) ?? null;
+        if (content && !isLiveSupabase) {
+          demoWorkingDocsStore.set(artId, content);
+        }
+        return content;
+      } catch {
+        return !isLiveSupabase ? (demoWorkingDocsStore.get(artId) ?? null) : null;
       }
-      return demoWorkingDocsStore.get(artId) ?? null;
     },
     [isLiveSupabase]
   );
 
   const apiListVersions = useCallback(
     async (artId: string, bId: string): Promise<ArticleVersion[]> => {
-      if (isLiveSupabase) {
+      try {
         const res = await fetch(`/api/articles/${bId}/${artId}/versions`, {
           headers: await getAuthHeaders(isLiveSupabase),
         });
-        if (!res.ok) return [];
+        if (!res.ok) {
+          return !isLiveSupabase ? (demoVersionsStore.get(artId) ?? []) : [];
+        }
         const data = await res.json();
-        return data.versions ?? [];
+        const vers: ArticleVersion[] = data.versions ?? [];
+        if (!isLiveSupabase) {
+          demoVersionsStore.set(artId, vers);
+        }
+        return vers;
+      } catch {
+        return !isLiveSupabase ? (demoVersionsStore.get(artId) ?? []) : [];
       }
-      return demoVersionsStore.get(artId) ?? [];
     },
     [isLiveSupabase]
   );
@@ -470,7 +499,7 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
           apiGetWorkingDocument(article.id, article.brandId),
           apiListVersions(article.id, article.brandId),
         ]);
-        let resolvedDoc = workingDoc ?? undefined;
+        let resolvedDoc = workingDoc ?? versionList[0]?.content ?? undefined;
         try {
           const backupRaw = localStorage.getItem(`omnirank_unsaved_doc:${article.id}`);
           if (backupRaw) {
@@ -494,10 +523,10 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
   // Restore open editor automatically from URL `articleId` after reload
   useEffect(() => {
     if (navState.articleId && !editingArticle && articles.length > 0) {
-      const found = articles.find((a) => a.id === navState.articleId);
+      const found = articles.find((a) => a.id === navState.articleId && (!brandId || a.brandId === brandId));
       if (found) openEditor(found);
     }
-  }, [navState.articleId, editingArticle, articles, openEditor]);
+  }, [navState.articleId, editingArticle, articles, openEditor, brandId]);
 
   const apiAutosave = useCallback(
     async (content: ArticleEnvelope): Promise<void> => {
@@ -510,27 +539,36 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
       } catch {
         // ignore quota errors
       }
-      if (isLiveSupabase) {
-        const res = await fetch(
-          `/api/articles/${editingArticle.brandId}/${editingArticle.id}/autosave`,
-          {
-            method: "PUT",
-            headers: await getAuthHeaders(isLiveSupabase),
-            body: JSON.stringify({ content, organizationId: editingArticle.organizationId }),
-          }
-        );
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || `Autosave failed (${res.status})`);
-        }
-        try {
-          localStorage.removeItem(`omnirank_unsaved_doc:${editingArticle.id}`);
-        } catch {
-          // ignore
-        }
-        return;
+      if (!isLiveSupabase) {
+        demoWorkingDocsStore.set(editingArticle.id, content);
       }
-      demoWorkingDocsStore.set(editingArticle.id, content);
+      const res = await fetch(
+        `/api/articles/${editingArticle.brandId}/${editingArticle.id}/autosave`,
+        {
+          method: "PUT",
+          headers: await getAuthHeaders(isLiveSupabase),
+          body: JSON.stringify({ content, organizationId: editingArticle.organizationId }),
+        }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Autosave failed (${res.status})`);
+      }
+      if (content.title && content.title.trim() && content.title.trim() !== editingArticle.title) {
+        const trimmedTitle = content.title.trim();
+        setEditingArticle((prev) => (prev && prev.id === editingArticle.id ? { ...prev, title: trimmedTitle } : prev));
+        setArticles((prev) => prev.map((a) => (a.id === editingArticle.id ? { ...a, title: trimmedTitle } : a)));
+        fetch(`/api/articles/${editingArticle.brandId}/${editingArticle.id}`, {
+          method: "PATCH",
+          headers: await getAuthHeaders(isLiveSupabase),
+          body: JSON.stringify({ title: trimmedTitle }),
+        }).catch(() => {});
+      }
+      try {
+        localStorage.removeItem(`omnirank_unsaved_doc:${editingArticle.id}`);
+      } catch {
+        // ignore
+      }
     },
     [isLiveSupabase, editingArticle]
   );
@@ -538,67 +576,50 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
   const apiCreateVersion = useCallback(
     async (content: ArticleEnvelope, label: string): Promise<ArticleVersion> => {
       if (!editingArticle) throw new Error("No article open");
-      if (isLiveSupabase) {
-        const res = await fetch(
-          `/api/articles/${editingArticle.brandId}/${editingArticle.id}/versions`,
-          {
-            method: "POST",
-            headers: await getAuthHeaders(isLiveSupabase),
-            body: JSON.stringify({ content, label, organizationId: editingArticle.organizationId }),
-          }
-        );
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || `Version creation failed (${res.status})`);
+      const res = await fetch(
+        `/api/articles/${editingArticle.brandId}/${editingArticle.id}/versions`,
+        {
+          method: "POST",
+          headers: await getAuthHeaders(isLiveSupabase),
+          body: JSON.stringify({ content, label, organizationId: editingArticle.organizationId }),
         }
-        const data = await res.json();
-        return data.version;
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Version creation failed (${res.status})`);
       }
-      const currentVers = demoVersionsStore.get(editingArticle.id) ?? [];
-      const newVer: ArticleVersion = {
-        id: crypto.randomUUID(),
-        articleId: editingArticle.id,
-        brandId: editingArticle.brandId,
-        organizationId: editingArticle.organizationId,
-        versionNumber: currentVers.length + 1,
-        label,
-        content,
-        schemaVersion: content.schemaVersion,
-        createdBy: userId,
-        createdAt: new Date().toISOString(),
-      };
-      demoVersionsStore.set(editingArticle.id, [newVer, ...currentVers]);
-      return newVer;
+      const data = await res.json();
+      if (!isLiveSupabase && data.version) {
+        const currentVers = demoVersionsStore.get(editingArticle.id) ?? [];
+        demoVersionsStore.set(editingArticle.id, [data.version, ...currentVers]);
+      }
+      return data.version;
     },
-    [isLiveSupabase, editingArticle, userId]
+    [isLiveSupabase, editingArticle]
   );
 
   const apiRestoreVersion = useCallback(
     async (versionId: string): Promise<ArticleEnvelope> => {
       if (!editingArticle) throw new Error("No article open");
-      if (isLiveSupabase) {
-        const res = await fetch(
-          `/api/articles/${editingArticle.brandId}/${editingArticle.id}/versions/${versionId}/restore`,
-          {
-            method: "POST",
-            headers: await getAuthHeaders(isLiveSupabase),
-            body: JSON.stringify({ organizationId: editingArticle.organizationId }),
-          }
-        );
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || `Restore failed (${res.status})`);
+      const res = await fetch(
+        `/api/articles/${editingArticle.brandId}/${editingArticle.id}/versions/${versionId}/restore`,
+        {
+          method: "POST",
+          headers: await getAuthHeaders(isLiveSupabase),
+          body: JSON.stringify({ organizationId: editingArticle.organizationId }),
         }
-        const data = await res.json();
-        const restored = data.workingDocument?.content as ArticleEnvelope;
-        setEditingWorkingDoc(restored);
-        return restored;
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Restore failed (${res.status})`);
       }
-      const ver = (demoVersionsStore.get(editingArticle.id) ?? []).find((v) => v.id === versionId);
-      if (!ver) throw new Error("Version not found");
-      demoWorkingDocsStore.set(editingArticle.id, ver.content);
-      setEditingWorkingDoc(ver.content);
-      return ver.content;
+      const data = await res.json();
+      const restored = data.workingDocument?.content as ArticleEnvelope;
+      if (!isLiveSupabase && restored) {
+        demoWorkingDocsStore.set(editingArticle.id, restored);
+      }
+      setEditingWorkingDoc(restored);
+      return restored;
     },
     [isLiveSupabase, editingArticle]
   );
@@ -1077,43 +1098,23 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
         .replace(/\s+/g, "-")
         .slice(0, 70);
 
-      let created: Article;
-      if (isLiveSupabase) {
-        const res = await fetch(`/api/articles/${brandId}`, {
-          method: "POST",
-          headers: await getAuthHeaders(isLiveSupabase),
-          body: JSON.stringify({
-            organizationId: orgId,
-            title: wizardTopic.trim(),
-            slug,
-            locale: "en",
-            contentType,
-            metadata: { contentType, targetKeyword: keywordItems[0]?.keyword || wizardTopic.trim() },
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Failed to create article");
-        created = data.article;
-      } else {
-        const now = new Date().toISOString();
-        created = {
-          id: crypto.randomUUID(),
+      const res = await fetch(`/api/articles/${brandId}`, {
+        method: "POST",
+        headers: await getAuthHeaders(isLiveSupabase),
+        body: JSON.stringify({
           organizationId: orgId,
-          brandId,
-          schemaVersion: ARTICLE_SCHEMA_VERSION,
-          status: "drafting" as ArticleStatus,
           title: wizardTopic.trim(),
           slug,
           locale: "en",
-          seo: { primaryKeyword: keywordItems[0]?.keyword || wizardTopic.trim() },
-          geo: {},
-          metadata: { contentType },
-          sources: [],
-          relationships: [],
-          createdBy: userId,
-          createdAt: now,
-          updatedAt: now,
-        };
+          status: "drafting",
+          contentType,
+          metadata: { contentType, targetKeyword: keywordItems[0]?.keyword || wizardTopic.trim() },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to create article");
+      const created: Article = data.article;
+      if (!isLiveSupabase) {
         demoArticlesStore.set(brandId, [created, ...(demoArticlesStore.get(brandId) ?? [])]);
       }
 
@@ -1461,10 +1462,12 @@ export function ContentView({ isBackgroundView = false }: { isBackgroundView?: b
         ) : (
           <div className="flex-1 overflow-hidden relative">
             <ArticleEditorView
+              key={editingArticle.id}
               articleId={editingArticle.id}
               brandId={editingArticle.brandId}
               organizationId={editingArticle.organizationId}
               userId={userId}
+              initialTitle={editingArticle.title}
               initialContent={editingWorkingDoc}
               initialVersions={editingVersions}
               onAutosave={apiAutosave}

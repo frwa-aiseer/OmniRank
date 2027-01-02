@@ -112,13 +112,6 @@ const initialOrgs: Organization[] = [
     createdBy: defaultUser.id,
     createdAt: "2026-01-15T08:00:00Z",
   },
-  {
-    id: "22222222-2222-4000-8000-222222222222",
-    name: "Nexus Ventures Corp",
-    slug: "nexus-ventures",
-    createdBy: defaultUser.id,
-    createdAt: "2026-02-10T11:00:00Z",
-  },
 ];
 
 const initialBrands: Brand[] = [
@@ -139,15 +132,6 @@ const initialBrands: Brand[] = [
     primaryDomain: "acmesec.com",
     industry: "Cybersecurity",
     createdAt: "2026-02-01T09:00:00Z",
-  },
-  {
-    id: "33333333-3333-4000-8000-333333333333",
-    organizationId: "22222222-2222-4000-8000-222222222222",
-    name: "Nexus AI Lab",
-    slug: "nexus-ai",
-    primaryDomain: "nexusai.tech",
-    industry: "Artificial Intelligence",
-    createdAt: "2026-02-10T11:30:00Z",
   },
 ];
 
@@ -819,18 +803,124 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [isLiveSupabase]);
 
+  // Load brands dynamically when switching organizations in live mode
+  useEffect(() => {
+    if (!isLiveSupabase || !isAuthenticated) return;
+    const orgId = currentOrg?.id;
+    if (!orgId || orgId === placeholderEmptyOrg.id) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
+        if (!token || cancelled) return;
+        const brandsRes = await fetch(`/api/tenancy/organizations/${orgId}/brands`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!brandsRes.ok || cancelled) return;
+        const { brands: orgBrands } = await brandsRes.json();
+        if (!Array.isArray(orgBrands) || cancelled) return;
+        setBrands((prev) => {
+          const otherOrgs = (prev || []).filter((b) => b && b.organizationId !== orgId);
+          return [...otherOrgs, ...orgBrands];
+        });
+      } catch {
+        // non-fatal
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentOrg?.id, isLiveSupabase, isAuthenticated]);
+
+  // Load websites dynamically when switching brands in live mode
+  useEffect(() => {
+    if (!isLiveSupabase || !isAuthenticated) return;
+    const brandId = currentBrand?.id;
+    if (!brandId || brandId === placeholderEmptyBrand.id) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await supabase.auth.getSession();
+        const token = data.session?.access_token;
+        if (!token || cancelled) return;
+        const webRes = await fetch(`/api/tenancy/brands/${brandId}/websites`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!webRes.ok || cancelled) return;
+        const { websites: brandWebsites } = await webRes.json();
+        if (!Array.isArray(brandWebsites) || cancelled) return;
+        setWebsites((prev) => {
+          const otherBrands = (prev || []).filter((w) => w && w.brandId !== brandId);
+          return [...otherBrands, ...brandWebsites];
+        });
+      } catch {
+        // non-fatal
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentBrand?.id, isLiveSupabase, isAuthenticated]);
+
   // Auto-switch active brand when organization changes
   useEffect(() => {
     if (!currentOrg?.id) return;
     const orgBrands = (brands || []).filter((b) => b && b.organizationId === currentOrg.id);
     if (orgBrands.length > 0) {
       if (!orgBrands.some((b) => b?.id === currentBrand?.id)) {
-        setCurrentBrand(orgBrands[0]);
+        const preferred = navStateRef.current.brandId;
+        const match = orgBrands.find((b) => b.id === preferred) || orgBrands[0];
+        setCurrentBrand(match);
       }
     } else if (!currentBrand || currentBrand.id !== placeholderEmptyBrand.id) {
       setCurrentBrand(placeholderEmptyBrand);
     }
   }, [currentOrg?.id, brands, currentBrand?.id]);
+
+  // Persist active org/brand selection in URL & saved user navigation state across reloads
+  const lastTrackedBrandIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const activeBrandId = currentBrand?.id;
+    const activeOrgId = currentOrg?.id;
+    if (
+      !activeBrandId ||
+      activeBrandId === placeholderEmptyBrand.id ||
+      !activeOrgId ||
+      activeOrgId === placeholderEmptyOrg.id
+    ) {
+      return;
+    }
+    const prevTracked = lastTrackedBrandIdRef.current;
+    lastTrackedBrandIdRef.current = activeBrandId;
+    const prevNav = navStateRef.current;
+    if (prevNav.view === "auth") return;
+
+    const switchedBetweenRealBrands = Boolean(prevTracked && prevTracked !== activeBrandId);
+    const nextNav: NavigationState = {
+      ...prevNav,
+      orgId: activeOrgId,
+      brandId: activeBrandId,
+      articleId: switchedBetweenRealBrands ? undefined : prevNav.articleId,
+    };
+    if (
+      nextNav.orgId !== prevNav.orgId ||
+      nextNav.brandId !== prevNav.brandId ||
+      nextNav.articleId !== prevNav.articleId
+    ) {
+      setNavState(nextNav);
+      navStateRef.current = nextNav;
+      if (typeof window !== "undefined") {
+        const nextUrl = serializeNavStateToUrl(nextNav);
+        if (window.location.pathname + window.location.search !== nextUrl) {
+          window.history.replaceState(nextNav, "", nextUrl);
+        }
+      }
+      if (authenticatedUserIdRef.current) {
+        saveUserNavState(authenticatedUserIdRef.current, nextNav);
+      }
+    }
+  }, [currentBrand?.id, currentOrg?.id]);
 
   // Auto-switch website when brand changes
   useEffect(() => {

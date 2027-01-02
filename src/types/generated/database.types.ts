@@ -3595,6 +3595,51 @@ export interface Database {
         };
         Relationships: [];
       };
+      workspace_invitations: {
+        Row: {
+          id: string;
+          organization_id: string;
+          brand_id: string | null;
+          email: string;
+          org_role: string;
+          brand_role: string | null;
+          invite_token: string;
+          status: string;
+          invited_by: string | null;
+          expires_at: string;
+          accepted_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          organization_id: string;
+          brand_id?: string | null;
+          email: string;
+          org_role?: string;
+          brand_role?: string | null;
+          invite_token: string;
+          status?: string;
+          invited_by?: string | null;
+          expires_at?: string;
+          accepted_at?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          organization_id?: string;
+          brand_id?: string | null;
+          email?: string;
+          org_role?: string;
+          brand_role?: string | null;
+          invite_token?: string;
+          status?: string;
+          invited_by?: string | null;
+          expires_at?: string;
+          accepted_at?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
