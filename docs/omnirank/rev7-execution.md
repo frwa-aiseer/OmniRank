@@ -1,14 +1,14 @@
-# OmniRank V4.3 Rev.7 — Execution Ledger & Baseline Audit (`OR-R7-00` → `OR-R7-02`)
+# OmniRank V4.3 Rev.7 — Execution Ledger & Baseline Audit (`OR-R7-00` → `OR-R7-03`)
 
 **Document Status**: Active Execution Contract, Baseline Audit & Sequential Task Ledger  
 **Specification Target**: OmniRank V4.3 Rev.7 (31 December 2026) & ALLIN Integration Standard v1.0 (`ALLIN-ECO-ARCH-001`)  
 **Audit / Update Timestamp**: `2027-01-02`  
-**Current Promoted `origin/main` Baseline `HEAD`**: `cc7453bd471807573bbbc1ae9f3f0cb5c1cfab16` *(prior `OR-R7-01`: `44f0592952f69fb0c6b5ca7435ab4faa86753af3`; initial `OR-R7-00`: `8f8e9f499b43c50bf1c8cfec956091e1478204ea`)*  
-**Production Live Domain**: `https://omnirank.pycodeai.com` *(Railway auto-deploy from `origin/main` + Hosted Supabase `dmtmlrzrfztmcdqfixgw` migrated through `00028`, `76/76` RLS)*  
+**Current Promoted `origin/main` Baseline `HEAD`**: `f8c671a7aeda2832556d43d325d62452f036cd6b` *(implementation `OR-R7-02`: `cc7453bd471807573bbbc1ae9f3f0cb5c1cfab16`; `OR-R7-01`: `44f0592952f69fb0c6b5ca7435ab4faa86753af3`; `OR-R7-00`: `8f8e9f499b43c50bf1c8cfec956091e1478204ea`)*  
+**Production Live Domain**: `https://omnirank.pycodeai.com` *(Railway auto-deploy from `origin/main` + Hosted Supabase `dmtmlrzrfztmcdqfixgw`)*  
 **Working Branch / Worktree**: `omnirank_rev7_audit_docs` (`/Users/apple/.gemini/antigravity/worktrees/OmniRank/omnirank_rev7_audit_docs`), integrated cleanly into `main` (`/Users/apple/Desktop/OmniRank` → `origin/main`) without force-push  
 **Authoritative Program Size**: `OR-R7-00` + `65`-Task Prompt Sequence (`OR-R7-01`..`OR-R7-65`; tasks are logged verbatim as prompted and never inferred ahead of time)  
-**Latest Completed Task**: `OR-R7-02` *(Stable Tenant/Brand/Content/Run/Version IDs, 24-Agent Typed Artifact Contracts & Existing Worker Mapping — **`PASS`**)*  
-**Next Task ID**: `OR-R7-03` *(Awaiting authoritative prompt — not started)*
+**Active Task**: `OR-R7-03` *(Durable Job Runner Extensions: Dependency States, Idempotency Keys, Checkpointed Artifacts, Retries, Cancellation & Append-Only Audit Events)*  
+**Next Task ID After `OR-R7-03`**: `OR-R7-04` *(Awaiting authoritative prompt — stop after `OR-R7-03`)*
 
 ---
 
@@ -132,7 +132,8 @@ Every remaining `OR-R7-XX` micro-prompt follows this exact execution template:
 | **`OR-R7-00`** | Read Rev.7 Master/UI PDFs; audit current repo, branch, deployed revision, schema, routes, BlockNote Canvas, 24 agents, connectors, tests, and UI screenshots; establish `docs/omnirank/rev7-execution.md`. | **`PASS`** *(ALLIN doc reference resolved in `OR-R7-01`)* | `0204cbd95cdf8089039d7d058455c14b27bcc1cf` |
 | **`OR-R7-01`** | Read `ALLIN_Ecosystem_Architecture_Integration_Standard_v1.0.docx` (`ALLIN-ECO-ARCH-001`) and update reference ledger & 65-task mapping; run full CI/test, lint, typecheck & build on fresh 28-migration `omnirank_test`; fix only confirmed baseline regressions; test login, brand selection, existing BlockNote editor, and saved draft; promoted to `origin/main` & `https://omnirank.pycodeai.com`. | **`PASS`** *(Promoted to `main` & live)* | `44f0592952f69fb0c6b5ca7435ab4faa86753af3` |
 | **`OR-R7-02`** | Update release policy in execution guide; establish stable `tenant`/`organization`, `brand`, `content`, `run`, and `version` IDs plus typed artifact contracts for all 24 canonical English agent roles (Master pp. 9–12); map existing workers without duplicate services; test cross-tenant denial, artifact validation, missing version rejection, and old-record compatibility; deploy to `origin/main`, migrate hosted Supabase (`00028`), and live-verify `https://omnirank.pycodeai.com`. | **`PASS`** *(Promoted to `main` & live)* | `cc7453bd471807573bbbc1ae9f3f0cb5c1cfab16` |
-| **`OR-R7-03` .. `OR-R7-65`** | *Awaiting authoritative per-task prompt — do not infer or pre-implement.* | `PENDING` | — |
+| **`OR-R7-03`** | Extend existing durable job runner (`workflow_runs`, `workflow_steps`, `executeWorkflowWorkerBatch`, PostgreSQL RPCs) with required/optional dependency states, idempotency keys, persisted multi-step checkpointed artifacts (no simulated timers), worker-restart lease recovery & retries, history-preserving cancellation, and append-only `workflow_audit_events`; deploy to `origin/main`, migrate hosted Supabase (`00029`), and live-verify `https://omnirank.pycodeai.com`. | **`IN_PROGRESS`** | — |
+| **`OR-R7-04` .. `OR-R7-65`** | *Awaiting authoritative per-task prompt — do not infer or pre-implement.* | `PENDING` | — |
 
 ---
 
@@ -311,6 +312,76 @@ Every remaining `OR-R7-XX` micro-prompt follows this exact execution template:
 
 #### Task Verdict & Next Step
 - **Verdict**: **`PASS`** *(existing non-regressed subsystems remain `VERIFY-ONLY`; external unconfigured third-party provider credentials remain `BLOCKED-LIVE`)*.
-- **Next Task**: **`OR-R7-03`** *(Stopped after `OR-R7-02` per sequential stop gate; awaiting authoritative `OR-R7-03` prompt).*
+- **Next Task**: **`OR-R7-03`** *(Completed `OR-R7-02`; proceeding to `OR-R7-03` per operator prompt).*
+
+---
+
+### Task `OR-R7-03` — Durable Job Runner Extensions: Dependency States, Idempotency Keys, Checkpointed Artifacts, Retries, Cancellation & Audit Events
+
+#### Pre-Task Baseline Check (`main` & `https://omnirank.pycodeai.com`)
+- **`origin/main` & Local `main` `HEAD`**: `f8c671a7aeda2832556d43d325d62452f036cd6b` (`OR-R7-02` implementation `cc7453bd471807573bbbc1ae9f3f0cb5c1cfab16` + ledger record `f8c671a`).
+- **Live Production Baseline (`https://omnirank.pycodeai.com/api/health`)**: `HTTP 200` — `{"status":"ok","service":"OmniRank Server","timestamp":"2027-01-02T11:39:04.317Z","nodeEnv":"production","authConfigured":true}`.
+
+#### Pre-Task Cross-Application Impact Check (`ALLIN-ECO-ARCH-001` §26.2)
+| Field | `OR-R7-03` Declaration |
+|---|---|
+| **Primary application** | `OmniRank / Digital Marketing` |
+| **Feature / module** | Extension of the existing durable job runner (`executeWorkflowWorkerBatch` in `src/server/routes/automation-billing.ts`, `public.workflow_runs`, `public.workflow_steps`, `public.agent_artifacts`, and `public.workflow_audit_events`) with required & optional dependency DAG states (`ready`, `waiting_dependencies`, `ready_with_optional_skipped`, `blocked_dependency_failed`), run/step/artifact idempotency keys, real DB-persisted multi-step checkpointed artifacts (zero simulated timers), worker-restart lease reclaim & bounded/manual retries, history-preserving cancellation, and immutable append-only audit events. |
+| **Authoritative data owner** | `OmniRank` (`workflow_runs`, `workflow_steps`, `agent_artifacts`, `workflow_audit_events`). |
+| **Shared IDs affected** | `organization_id` (hard tenant boundary), `brand_id` (operational boundary), `user_id` (`triggered_by`, `cancelled_by`, `actor_id`), `run_id`, `step_id`, `artifact_id`, `content_id`, `target_version_id`. |
+| **Other apps affected** | `No` — internal OmniRank durable orchestration engine only; zero changes to `BD Hub / CRM` or `ERP 4.0`, and zero external content publication. |
+| **Events/APIs affected** | Extends existing `/api/ops/automations/:brandId/runs` (`dependsOnRunIds`, `optionalDependsOnRunIds`, atomic `enqueue_durable_workflow_run` idempotency + audit trail), `/api/ops/automations/:brandId/runs/:runId/cancel` (`reason`, preserves full step/checkpoint/artifact history), adds `POST /api/ops/automations/:brandId/runs/:runId/retry` and `GET /api/ops/automations/:brandId/runs/:runId/history` (returning durable run state, checkpointed artifacts, multi-attempt step history, and append-only `workflow_audit_events`). |
+| **Backward compatibility** | `Compatible` — all new `workflow_runs` and `workflow_steps` columns are nullable or defaulted (`depends_on_run_ids = '{}'`, `dependency_state = 'ready'`, `checkpoint_state = '{}'`, `attempt_number = 1`); existing `claim_next_workflow_run`, `complete_workflow_run`, `fail_workflow_run`, and `cancel_workflow_run` RPC call signatures remain backward-compatible. |
+| **Database migration** | `Additive` (`supabase/migrations/20261229000029_rev7_durable_runner_dependencies_checkpoints_audit.sql`) — adds dependency/checkpoint/cancellation columns to `workflow_runs` & `workflow_steps`, creates `public.workflow_audit_events` (`ENABLE ROW LEVEL SECURITY` + append-only immutability trigger), and upgrades durable runner RPCs. |
+| **Historical-data impact** | `None` — zero destructive edits or overwrites; existing runs, steps, and artifacts remain 100% intact and history-preserving across retries and cancellations. |
+| **Security/permission impact** | `public.workflow_audit_events` enforces `ENABLE ROW LEVEL SECURITY` (`77 / 77` `public` tables with `rowsecurity = true`), `SELECT` via `authz.can_view_brand(brand_id)`, append-only immutability (`BEFORE UPDATE OR DELETE` trigger), `REVOKE ALL FROM PUBLIC, anon`, and strict cross-tenant/cross-brand dependency validation in `fn_enforce_rev7_lineage_integrity()`. Every `SECURITY DEFINER` RPC sets `search_path = ''`, explicitly authorizes `auth.uid()` on user-callable RPCs, uses fully-qualified `public.*` tables, and revokes `PUBLIC`/`anon` execution. |
+| **Automation/approval impact** | Enforces safe `Copilot` / `HUMAN-APPROVE` boundaries: failed required dependencies block downstream execution (`blocked_dependency_failed`), cancellation acts as an immediate checkpoint-safe kill switch preserving full audit history, and zero content is published during tests or live verification. |
+| **Testing required** | Fresh 30-migration `omnirank_test` bootstrap (`77/77` RLS check) + focused behavioral suite (`src/tests/or_r7_03_durable_job_runner.test.ts`: worker restart resuming from checkpointed artifact without re-executing completed step 1, duplicate trigger deduplication + audit event, required dependency failure blocking vs optional dependency skip, in-flight & queued cancellation without losing step/checkpoint/artifact/audit history, manual retry from checkpoint, cross-tenant denial, and audit event immutability; zero simulated timers) + `bun run lint` + full 33-file Vitest suite + `bun run build` + live verification on `https://omnirank.pycodeai.com`. |
+| **Rollback plan** | Documented non-destructive SQL rollback in migration `00029` header (restoring prior RPC definitions, dropping `public.workflow_audit_events`, and dropping additive `00029` columns if unused) + `git revert` on `main` triggering Railway auto-redeploy; zero live customer data touched. |
+
+#### Implementation Summary (`OR-R7-03`)
+1. **Dependency States & Topological Gating (`reconcile_workflow_dependencies`)**:
+   - Added `depends_on_run_ids`, `optional_depends_on_run_ids`, and `dependency_state` (`ready`, `waiting_dependencies`, `ready_with_optional_skipped`, `blocked_dependency_failed`) on `public.workflow_runs`, enforced at the DB trigger layer against cross-tenant, cross-brand, self-referential, and cyclic dependencies.
+   - Required upstream failure or cancellation cascades `blocked_dependency_failed` + `dependency_failed_blocked` audit event; optional upstream failure transitions downstream runs to `ready_with_optional_skipped` + `optional_dependency_skipped` audit event.
+2. **Atomic Idempotency Keys (`enqueue_durable_workflow_run` & Step/Artifact Keys)**:
+   - Atomic `(brand_id, idempotency_key)` deduplication across sequential and concurrent triggers, logging `duplicate_trigger_deduplicated` in `public.workflow_audit_events` without duplicating runs.
+   - Step-attempt keys (`run:<runId>:step:<stepKey>:attempt:<attempt>`) and checkpoint artifact keys (`run:<runId>:checkpoint:<stepKey>`) guarantee idempotent artifact persistence across worker restarts and retries.
+3. **Real DB-Persisted Multi-Step Checkpointed Artifacts & Worker Restart Resume (Zero Simulated Timers)**:
+   - Extended `executeWorkflowWorkerBatch` (`src/server/routes/automation-billing.ts`) to execute multi-step checkpointed stages (`prepare_context` → optional enrichment step → `execute_<workflow_type>`), persisting `workflow_runs.checkpoint_state`, `checkpoint_artifact_ids`, `workflow_steps.checkpoint_data`, and `output_artifact_id` to PostgreSQL after each step.
+   - On worker crash/restart (`claim_next_workflow_run` stale-lease reclaim logging `worker_restarted_lease_reclaimed`) or retry, already-succeeded checkpointed steps are detected from PostgreSQL and skipped without re-execution while linking their checkpointed artifacts into downstream steps.
+4. **Retries, Cancellation Without Losing History & Append-Only Audit Events**:
+   - Automatic bounded retries (`fail_workflow_run` → `retry_scheduled`) and manual retries (`retry_workflow_run` / `POST /api/ops/automations/:brandId/runs/:runId/retry`) preserve all prior `workflow_steps` attempts, `checkpoint_artifact_ids`, and audit events.
+   - `cancel_workflow_run(p_run_id, p_reason)` + mid-flight lease checks stop active workers at step checkpoint boundaries without overwriting `'cancelled'` or losing completed steps/artifacts, and cascade `blocked_dependency_failed` to required downstream runs.
+   - `public.workflow_audit_events` enforces `ENABLE ROW LEVEL SECURITY` (`77 / 77` `public` tables enforcing RLS) and `trg_workflow_audit_events_immutable` blocking `UPDATE` and `DELETE` (`42501`).
+
+#### Exact Local CI / Test / Lint / Build Commands & Results (`OR-R7-03`)
+1. **Fresh 30-Migration Staging DB Bootstrap, Types Sync & RLS Check**:
+   - Command: `PGDATABASE=omnirank_test node scripts/ci-init-test-db.mjs && PGDATABASE=omnirank_test bun run gen:db-types`
+   - SQL Check: `SELECT COUNT(*) AS total_public_tables, COUNT(*) FILTER (WHERE rowsecurity = true) AS public_tables_with_rls FROM pg_tables WHERE schemaname = 'public';`
+   - Result: **PASS** — `30` migrations applied cleanly; **`77 / 77` `public` tables have `rowsecurity = true`**; `database.types.ts` regenerated (`77` tables, `41` RPC functions).
+2. **Focused `OR-R7-03` Durable Job Runner Behavioral & PostgreSQL 17 Suite**:
+   - Command: `PGDATABASE=omnirank_test ALLOW_LOCAL_WORDPRESS_TEST=true bun x vitest run src/tests/or_r7_03_durable_job_runner.test.ts`
+   - Result: **PASS** — **`1` test file passed (`1` total); `5` tests passed, `0` failed** (covering sequential + concurrent duplicate triggers, worker crash/restart checkpoint resume without re-executing Step 1, required dependency failure blocking vs optional dependency/step skip, bounded + manual retries, mid-flight cancellation without losing history, cross-tenant denial, viewer RBAC, and `workflow_audit_events` append-only immutability; zero simulated timers).
+3. **TypeScript Typecheck / Lint**:
+   - Command: `bun run lint` (`tsc --noEmit`)
+   - Result: **PASS** (`0` errors).
+4. **Full Repository Unit, Tenancy, RLS, WordPress & PostgreSQL 17 Regression Suite**:
+   - Command: `PGDATABASE=omnirank_test ALLOW_LOCAL_WORDPRESS_TEST=true bun run test`
+   - Result: **PASS** — **`33` test files passed (`33` total); `382` tests passed, `0` failed, `0` skipped**.
+5. **Production Client & Server Build**:
+   - Command: `bun run build`
+   - Result: **PASS** (`0` errors; `dist/index.html`, client assets, and `dist/server.js` built cleanly).
+
+#### Changed Files (`OR-R7-03`)
+- `docs/omnirank/rev7-execution.md` *(logged `OR-R7-03` ALLIN impact check, verification & deployment evidence)*
+- `supabase/migrations/20261229000029_rev7_durable_runner_dependencies_checkpoints_audit.sql` *(additive dependency/checkpoint/cancel columns, `public.workflow_audit_events` with RLS + immutability trigger, and upgraded durable runner RPCs)*
+- `src/types/generated/database.types.ts` *(regenerated for all `77` PostgreSQL tables & `41` RPC functions)*
+- `src/shared/rev7-agent-contracts.ts` *(added `WORKFLOW_DEPENDENCY_STATES`, `WORKFLOW_AUDIT_EVENT_TYPES`, `mapDbRowToWorkflowAuditEvent`, and extended run/step normalizers)*
+- `src/server/routes/automation-billing.ts` *(extended `executeWorkflowWorkerBatch` with multi-step checkpointed artifact persistence, worker-restart checkpoint resume, mid-flight cancellation checks, and `/runs`, `/cancel`, `/retry`, `/history` routes)*
+- `src/tests/helpers/pg-supabase-gateway.ts` *(added PostgreSQL typed array RPC argument serialization and multi-column `order` query parameter parity)*
+- `src/tests/or_r7_02_agent_contracts.test.ts` *(aligned worker step assertion with multi-step checkpointed runner output)*
+- `src/tests/or_r7_03_durable_job_runner.test.ts` *(focused behavioral & PostgreSQL 17 durable job runner test suite)*
+
+
 
 

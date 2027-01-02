@@ -3550,6 +3550,60 @@ export interface Database {
         };
         Relationships: [];
       };
+      workflow_audit_events: {
+        Row: {
+          id: string;
+          organization_id: string;
+          brand_id: string;
+          run_id: string;
+          step_id: string | null;
+          artifact_id: string | null;
+          event_type: string;
+          from_status: string | null;
+          to_status: string | null;
+          actor_type: string;
+          actor_id: string | null;
+          attempt_number: number;
+          idempotency_key: string | null;
+          details: Json;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          organization_id: string;
+          brand_id: string;
+          run_id: string;
+          step_id?: string | null;
+          artifact_id?: string | null;
+          event_type: string;
+          from_status?: string | null;
+          to_status?: string | null;
+          actor_type?: string;
+          actor_id?: string | null;
+          attempt_number?: number;
+          idempotency_key?: string | null;
+          details?: Json;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          organization_id?: string;
+          brand_id?: string;
+          run_id?: string;
+          step_id?: string | null;
+          artifact_id?: string | null;
+          event_type?: string;
+          from_status?: string | null;
+          to_status?: string | null;
+          actor_type?: string;
+          actor_id?: string | null;
+          attempt_number?: number;
+          idempotency_key?: string | null;
+          details?: Json;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
       workflow_runs: {
         Row: {
           id: string;
@@ -3578,6 +3632,14 @@ export interface Database {
           lifecycle_stage: string | null;
           policy_version: string | null;
           schema_version: string;
+          depends_on_run_ids: (string)[];
+          optional_depends_on_run_ids: (string)[];
+          dependency_state: string;
+          checkpoint_state: Json;
+          checkpoint_artifact_ids: (string)[];
+          cancel_reason: string | null;
+          cancelled_by: string | null;
+          cancelled_at: string | null;
         };
         Insert: {
           id?: string;
@@ -3606,6 +3668,14 @@ export interface Database {
           lifecycle_stage?: string | null;
           policy_version?: string | null;
           schema_version?: string;
+          depends_on_run_ids?: (string)[];
+          optional_depends_on_run_ids?: (string)[];
+          dependency_state?: string;
+          checkpoint_state?: Json;
+          checkpoint_artifact_ids?: (string)[];
+          cancel_reason?: string | null;
+          cancelled_by?: string | null;
+          cancelled_at?: string | null;
         };
         Update: {
           id?: string;
@@ -3634,6 +3704,14 @@ export interface Database {
           lifecycle_stage?: string | null;
           policy_version?: string | null;
           schema_version?: string;
+          depends_on_run_ids?: (string)[];
+          optional_depends_on_run_ids?: (string)[];
+          dependency_state?: string;
+          checkpoint_state?: Json;
+          checkpoint_artifact_ids?: (string)[];
+          cancel_reason?: string | null;
+          cancelled_by?: string | null;
+          cancelled_at?: string | null;
         };
         Relationships: [];
       };
@@ -3656,6 +3734,12 @@ export interface Database {
           input_artifact_ids: (string)[];
           output_artifact_id: string | null;
           schema_version: string;
+          step_key: string | null;
+          attempt_number: number;
+          idempotency_key: string | null;
+          depends_on_step_keys: (string)[];
+          is_required: boolean;
+          checkpoint_data: Json;
         };
         Insert: {
           id?: string;
@@ -3675,6 +3759,12 @@ export interface Database {
           input_artifact_ids?: (string)[];
           output_artifact_id?: string | null;
           schema_version?: string;
+          step_key?: string | null;
+          attempt_number?: number;
+          idempotency_key?: string | null;
+          depends_on_step_keys?: (string)[];
+          is_required?: boolean;
+          checkpoint_data?: Json;
         };
         Update: {
           id?: string;
@@ -3694,6 +3784,12 @@ export interface Database {
           input_artifact_ids?: (string)[];
           output_artifact_id?: string | null;
           schema_version?: string;
+          step_key?: string | null;
+          attempt_number?: number;
+          idempotency_key?: string | null;
+          depends_on_step_keys?: (string)[];
+          is_required?: boolean;
+          checkpoint_data?: Json;
         };
         Relationships: [];
       };
@@ -3775,6 +3871,7 @@ export interface Database {
       cancel_workflow_run: {
         Args: {
           p_run_id?: string | null;
+          p_reason?: string | null;
         };
         Returns: unknown;
       };
@@ -3881,6 +3978,23 @@ export interface Database {
         };
         Returns: Json;
       };
+      enqueue_durable_workflow_run: {
+        Args: {
+          p_brand_id?: string | null;
+          p_workflow_type?: string | null;
+          p_idempotency_key?: string | null;
+          p_payload?: Json | null;
+          p_rule_id?: string | null;
+          p_depends_on_run_ids?: (string)[] | null;
+          p_optional_depends_on_run_ids?: (string)[] | null;
+          p_max_attempts?: number | null;
+          p_content_id?: string | null;
+          p_target_version_id?: string | null;
+          p_policy_version?: string | null;
+          p_schema_version?: string | null;
+        };
+        Returns: Json;
+      };
       fail_generation_run: {
         Args: {
           p_config_id?: string | null;
@@ -3961,6 +4075,12 @@ export interface Database {
         };
         Returns: Json;
       };
+      reconcile_workflow_dependencies: {
+        Args: {
+          p_brand_id?: string | null;
+        };
+        Returns: number;
+      };
       record_trusted_brand_audit: {
         Args: {
           p_article_id?: string | null;
@@ -4037,6 +4157,12 @@ export interface Database {
           p_input_fingerprint?: string | null;
         };
         Returns: Json;
+      };
+      retry_workflow_run: {
+        Args: {
+          p_run_id?: string | null;
+        };
+        Returns: unknown;
       };
       review_article: {
         Args: {

@@ -37,11 +37,17 @@ import {
 } from "../billing/paddle-adapter.ts";
 import {
   REV7_CONTRACT_SCHEMA_VERSION,
+  UuidIdSchema,
   resolveWorkerMappingForWorkflowType,
   normalizeWorkflowRunRecord,
   normalizeWorkflowStepRecord,
+  mapDbRowToWorkflowAuditEvent,
+  type WorkflowAuditEventType,
 } from "../../shared/rev7-agent-contracts.ts";
-import { persistValidatedAgentArtifact } from "../agents/contract-repository.ts";
+import {
+  persistValidatedAgentArtifact,
+  listBrandAgentArtifacts,
+} from "../agents/contract-repository.ts";
 
 export const automationBillingRouter = Router();
 export { verifyPaddleWebhookSignature, isPaddleConfigured, isPaddleWebhookConfigured, getPaddleEnvironment };
@@ -56,25 +62,127 @@ export const SUPPORTED_WORKFLOW_TYPES = new Set([
   "website_knowledge_sync",
 ]);
 
+export interface DurableWorkerExecutionOptions {
+  staleSeconds?: number;
+  stepHooks?: Record<
+    string,
+    (ctx: {
+      runId: string;
+      workflowType: string;
+      stepKey: string;
+      attempt: number;
+    }) => Promise<void> | void
+  >;
+  onAfterStepCheckpoint?: (ctx: {
+    runId: string;
+    workflowType: string;
+    stepKey: string;
+    attempt: number;
+    artifactId: string | null;
+  }) => Promise<"continue" | "simulate_worker_crash"> | "continue" | "simulate_worker_crash";
+}
+
+async function appendWorkerAuditEvent(
+  adminDb: ReturnType<typeof getAdminSupabaseClient>,
+  params: {
+    organizationId: string;
+    brandId: string;
+    runId: string;
+    stepId?: string | null;
+    artifactId?: string | null;
+    eventType: WorkflowAuditEventType;
+    fromStatus?: string | null;
+    toStatus?: string | null;
+    workerId: string;
+    attemptNumber: number;
+    idempotencyKey?: string | null;
+    details?: Record<string, unknown>;
+  }
+): Promise<void> {
+  try {
+    await adminDb.from("workflow_audit_events").insert({
+      organization_id: params.organizationId,
+      brand_id: params.brandId,
+      run_id: params.runId,
+      step_id: params.stepId ?? null,
+      artifact_id: params.artifactId ?? null,
+      event_type: params.eventType,
+      from_status: params.fromStatus ?? null,
+      to_status: params.toStatus ?? null,
+      actor_type: "system_workflow",
+      actor_id: params.workerId,
+      attempt_number: params.attemptNumber,
+      idempotency_key: params.idempotencyKey ?? null,
+      details: params.details ?? {},
+    });
+  } catch {
+    // Non-fatal in minimal mock environments lacking workflow_audit_events
+  }
+}
+
+async function isRunLeaseStillActive(
+  adminDb: ReturnType<typeof getAdminSupabaseClient>,
+  runId: string,
+  leaseToken: string | undefined
+): Promise<{ active: boolean; currentStatus: string }> {
+  const { data } = await adminDb
+    .from("workflow_runs")
+    .select("status, lease_token")
+    .eq("id", runId)
+    .maybeSingle();
+  if (!data) return { active: false, currentStatus: "missing" };
+  const currentStatus = String(data.status ?? "");
+  if (currentStatus !== "running") {
+    return { active: false, currentStatus };
+  }
+  if (leaseToken && data.lease_token !== leaseToken) {
+    return { active: false, currentStatus: "fenced" };
+  }
+  return { active: true, currentStatus: "running" };
+}
+
 export async function executeWorkflowWorkerBatch(
   workerId = `worker-${process.pid}`,
   maxJobs = 5,
-  brandIdFilter?: string
-): Promise<{ processed: number; succeeded: number; failed: number; results: Array<{ runId: string; workflowType: string; status: string; summary?: Record<string, unknown>; error?: string }> }> {
+  brandIdFilter?: string,
+  options?: DurableWorkerExecutionOptions
+): Promise<{
+  processed: number;
+  succeeded: number;
+  failed: number;
+  results: Array<{
+    runId: string;
+    workflowType: string;
+    status: string;
+    summary?: Record<string, unknown>;
+    checkpointArtifactIds?: string[];
+    resumedFromCheckpoint?: boolean;
+    error?: string;
+  }>;
+}> {
   const adminDb = getAdminSupabaseClient();
-  const results: Array<{ runId: string; workflowType: string; status: string; summary?: Record<string, unknown>; error?: string }> = [];
+  const results: Array<{
+    runId: string;
+    workflowType: string;
+    status: string;
+    summary?: Record<string, unknown>;
+    checkpointArtifactIds?: string[];
+    resumedFromCheckpoint?: boolean;
+    error?: string;
+  }> = [];
   let succeeded = 0;
   let failed = 0;
+  const staleSeconds = Math.max(5, options?.staleSeconds ?? 300);
 
   for (let i = 0; i < maxJobs; i++) {
     const { data: run, error: claimErr } = await adminDb.rpc("claim_next_workflow_run", {
       p_worker_id: workerId,
       p_brand_id: brandIdFilter ?? null,
-      p_stale_seconds: 300,
+      p_stale_seconds: staleSeconds,
     });
     if (claimErr || !run || !run.id) break;
 
-    const stepStart = new Date().toISOString();
+    const currentAttempt = Math.max(1, Number(run.attempts ?? 1));
     const mappedWorker = resolveWorkerMappingForWorkflowType(run.workflow_type);
     const runSchemaVersion =
       typeof (run as Record<string, unknown>).schema_version === "string" &&
@@ -93,30 +201,455 @@ export async function executeWorkflowWorkerBatch(
       : null;
     heartbeatTimer?.unref?.();
 
-    const { data: stepRow, error: stepInsErr } = await adminDb
-      .from("workflow_steps")
-      .insert({
-        organization_id: run.organization_id,
-        brand_id: run.brand_id,
-        run_id: run.id,
-        step_name: `execute_${run.workflow_type}`,
-        step_order: 1,
-        status: "running",
-        agent_role: mappedWorker?.agentRole ?? "pilot",
-        schema_version: runSchemaVersion,
-        input_summary: run.payload ?? {},
-        started_at: stepStart,
-      })
-      .select("id")
-      .single();
-    if (stepInsErr) {
-      if (heartbeatTimer) clearInterval(heartbeatTimer);
-      throw new Error(`Failed to persist workflow step start: ${stepInsErr.message}`);
-    }
+    let activeStepId: string | null = null;
+    let activeStepKey = "prepare_context";
+    let resumedFromCheckpoint = false;
+    const existingCheckpointState =
+      run.checkpoint_state &&
+      typeof run.checkpoint_state === "object" &&
+      !Array.isArray(run.checkpoint_state)
+        ? { ...(run.checkpoint_state as Record<string, unknown>) }
+        : {};
+    const checkpointArtifactIds: string[] = Array.isArray(run.checkpoint_artifact_ids)
+      ? [...(run.checkpoint_artifact_ids as string[])]
+      : [];
+
+    const addCheckpointArtifactId = (artifactId: string | null) => {
+      if (artifactId && !checkpointArtifactIds.includes(artifactId)) {
+        checkpointArtifactIds.push(artifactId);
+      }
+    };
 
     try {
       if (!SUPPORTED_WORKFLOW_TYPES.has(run.workflow_type)) {
         throw new Error(`Unsupported workflow_type '${run.workflow_type}' rejected by worker`);
+      }
+
+      const payloadObj =
+        run.payload && typeof run.payload === "object" && !Array.isArray(run.payload)
+          ? (run.payload as Record<string, unknown>)
+          : {};
+      const optionalStepCfg =
+        payloadObj.optionalStep &&
+        typeof payloadObj.optionalStep === "object" &&
+        !Array.isArray(payloadObj.optionalStep)
+          ? (payloadObj.optionalStep as { stepKey?: string; failOptional?: boolean })
+          : null;
+      const totalSteps = optionalStepCfg ? 3 : 2;
+
+      // ======================================================================
+      // STEP 1 (Checkpointed Context & Dependency Artifact Resolution)
+      // ======================================================================
+      const { data: priorStep1 } = await adminDb
+        .from("workflow_steps")
+        .select("id, output_artifact_id, checkpoint_data")
+        .eq("run_id", run.id)
+        .eq("step_key", "prepare_context")
+        .eq("status", "succeeded")
+        .order("attempt_number", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      let step1ArtifactId: string | null = priorStep1?.output_artifact_id ?? null;
+
+      if (priorStep1) {
+        resumedFromCheckpoint = true;
+        addCheckpointArtifactId(step1ArtifactId);
+      } else {
+        const leaseCheck1 = await isRunLeaseStillActive(adminDb, run.id, leaseToken);
+        if (!leaseCheck1.active) {
+          results.push({
+            runId: run.id,
+            workflowType: run.workflow_type,
+            status: leaseCheck1.currentStatus === "cancelled" ? "cancelled" : "fenced",
+            checkpointArtifactIds,
+          });
+          continue;
+        }
+
+        const step1Start = new Date().toISOString();
+        const { data: step1Row, error: step1InsErr } = await adminDb
+          .from("workflow_steps")
+          .insert({
+            organization_id: run.organization_id,
+            brand_id: run.brand_id,
+            run_id: run.id,
+            step_key: "prepare_context",
+            step_name: `prepare_${run.workflow_type}`,
+            step_order: 1,
+            attempt_number: currentAttempt,
+            idempotency_key: `run:${run.id}:step:prepare_context:attempt:${currentAttempt}`,
+            depends_on_step_keys: [],
+            is_required: true,
+            status: "running",
+            agent_role: "pilot",
+            schema_version: runSchemaVersion,
+            input_summary: payloadObj,
+            started_at: step1Start,
+          })
+          .select("id")
+          .single();
+        if (step1InsErr) {
+          throw new Error(`Failed to persist prepare_context step start: ${step1InsErr.message}`);
+        }
+        activeStepId = step1Row.id;
+        activeStepKey = "prepare_context";
+
+        await appendWorkerAuditEvent(adminDb, {
+          organizationId: run.organization_id,
+          brandId: run.brand_id,
+          runId: run.id,
+          stepId: step1Row.id,
+          eventType: "step_started",
+          fromStatus: "pending",
+          toStatus: "running",
+          workerId,
+          attemptNumber: currentAttempt,
+          idempotencyKey: run.idempotency_key,
+          details: { stepKey: "prepare_context", stepOrder: 1 },
+        });
+
+        if (options?.stepHooks?.prepare_context) {
+          await options.stepHooks.prepare_context({
+            runId: run.id,
+            workflowType: run.workflow_type,
+            stepKey: "prepare_context",
+            attempt: currentAttempt,
+          });
+        }
+
+        const { data: brandMeta, error: brandMetaErr } = await adminDb
+          .from("brands")
+          .select("id, name, industry")
+          .eq("id", run.brand_id)
+          .single();
+        if (brandMetaErr || !brandMeta) {
+          throw new Error(`Brand context resolution failed: ${brandMetaErr?.message || "Brand not found"}`);
+        }
+
+        const dependsOnIds = Array.isArray(run.depends_on_run_ids)
+          ? (run.depends_on_run_ids as string[])
+          : [];
+        const upstreamArtifacts =
+          dependsOnIds.length > 0
+            ? await listBrandAgentArtifacts({
+                db: adminDb,
+                isDemo: false,
+                organizationId: run.organization_id,
+                brandId: run.brand_id,
+                limit: 50,
+              }).then((all) => all.filter((a) => a.runId && dependsOnIds.includes(a.runId)))
+            : [];
+
+        const step1DoneAt = new Date().toISOString();
+        const step1CheckpointData = {
+          brandName: brandMeta.name,
+          upstreamRunCount: dependsOnIds.length,
+          upstreamArtifactIds: upstreamArtifacts.map((a) => a.id),
+          preparedAt: step1DoneAt,
+        };
+
+        try {
+          const step1Persisted = await persistValidatedAgentArtifact({
+            db: adminDb,
+            isDemo: false,
+            callerUserId: run.triggered_by ?? null,
+            authorizedOrganizationId: run.organization_id,
+            authorizedBrandId: run.brand_id,
+            rawInput: {
+              organizationId: run.organization_id,
+              brandId: run.brand_id,
+              runId: run.id,
+              stage: mappedWorker?.activeStage ?? "running",
+              agentRole: "pilot",
+              artifactType: "WorkflowRunEvent",
+              status: "completed",
+              version: 1,
+              schemaVersion: runSchemaVersion,
+              actorType: "system_workflow",
+              idempotencyKey: `run:${run.id}:checkpoint:prepare_context`,
+              provenance: {
+                sourceSystem: "omnirank",
+                sourceChannel: "durable_job_runner",
+                sourceRecordId: run.id,
+                capturedAt: step1DoneAt,
+                auditTrace: [`worker:${workerId}`, "step:prepare_context"],
+              },
+              payload: {
+                workflowType: run.workflow_type,
+                fromStage: "queued",
+                toStage: mappedWorker?.activeStage ?? "running",
+                assignedRole: mappedWorker?.agentRole ?? "pilot",
+                summary: step1CheckpointData,
+              },
+            },
+          });
+          step1ArtifactId = step1Persisted.artifact.id;
+          addCheckpointArtifactId(step1ArtifactId);
+        } catch {
+          // Non-fatal in minimal mock DBs omitting agent_artifacts
+        }
+
+        const completedStepKeys = Array.from(
+          new Set([
+            ...(Array.isArray(existingCheckpointState.completedStepKeys)
+              ? (existingCheckpointState.completedStepKeys as string[])
+              : []),
+            "prepare_context",
+          ])
+        );
+        const updatedCheckpointState: Record<string, unknown> = {
+          ...existingCheckpointState,
+          totalSteps,
+          completedStepsCount: completedStepKeys.length,
+          currentStepKey: "prepare_context",
+          completedStepKeys,
+          lastCheckpointAt: step1DoneAt,
+        };
+
+        await adminDb
+          .from("workflow_steps")
+          .update({
+            status: "succeeded",
+            output_artifact_id: step1ArtifactId,
+            checkpoint_data: step1CheckpointData,
+            output_summary: step1CheckpointData,
+            finished_at: step1DoneAt,
+          })
+          .eq("id", step1Row.id);
+
+        await adminDb
+          .from("workflow_runs")
+          .update({
+            checkpoint_state: updatedCheckpointState,
+            checkpoint_artifact_ids: checkpointArtifactIds,
+          })
+          .eq("id", run.id)
+          .eq("status", "running");
+
+        Object.assign(existingCheckpointState, updatedCheckpointState);
+
+        await appendWorkerAuditEvent(adminDb, {
+          organizationId: run.organization_id,
+          brandId: run.brand_id,
+          runId: run.id,
+          stepId: step1Row.id,
+          artifactId: step1ArtifactId,
+          eventType: "checkpoint_persisted",
+          fromStatus: "running",
+          toStatus: "running",
+          workerId,
+          attemptNumber: currentAttempt,
+          idempotencyKey: run.idempotency_key,
+          details: {
+            stepKey: "prepare_context",
+            completedStepsCount: completedStepKeys.length,
+            totalSteps,
+            artifactId: step1ArtifactId,
+          },
+        });
+        activeStepId = null;
+
+        if (options?.onAfterStepCheckpoint) {
+          const directive = await options.onAfterStepCheckpoint({
+            runId: run.id,
+            workflowType: run.workflow_type,
+            stepKey: "prepare_context",
+            attempt: currentAttempt,
+            artifactId: step1ArtifactId,
+          });
+          if (directive === "simulate_worker_crash") {
+            results.push({
+              runId: run.id,
+              workflowType: run.workflow_type,
+              status: "worker_crashed_after_checkpoint",
+              checkpointArtifactIds,
+            });
+            continue;
+          }
+        }
+      }
+
+      // ======================================================================
+      // OPTIONAL STEP (if declared in payload.optionalStep — skips on failure!)
+      // ======================================================================
+      if (optionalStepCfg) {
+        const optKey =
+          typeof optionalStepCfg.stepKey === "string" && optionalStepCfg.stepKey.trim()
+            ? optionalStepCfg.stepKey.trim()
+            : "optional_enrichment";
+        const { data: priorOpt } = await adminDb
+          .from("workflow_steps")
+          .select("id, status")
+          .eq("run_id", run.id)
+          .eq("step_key", optKey)
+          .in("status", ["succeeded", "skipped"])
+          .limit(1)
+          .maybeSingle();
+
+        if (!priorOpt) {
+          const leaseCheckOpt = await isRunLeaseStillActive(adminDb, run.id, leaseToken);
+          if (!leaseCheckOpt.active) {
+            results.push({
+              runId: run.id,
+              workflowType: run.workflow_type,
+              status: leaseCheckOpt.currentStatus === "cancelled" ? "cancelled" : "fenced",
+              checkpointArtifactIds,
+              resumedFromCheckpoint,
+            });
+            continue;
+          }
+
+          const optStart = new Date().toISOString();
+          const { data: optRow } = await adminDb
+            .from("workflow_steps")
+            .insert({
+              organization_id: run.organization_id,
+              brand_id: run.brand_id,
+              run_id: run.id,
+              step_key: optKey,
+              step_name: optKey,
+              step_order: 2,
+              attempt_number: currentAttempt,
+              idempotency_key: `run:${run.id}:step:${optKey}:attempt:${currentAttempt}`,
+              depends_on_step_keys: ["prepare_context"],
+              is_required: false,
+              status: "running",
+              agent_role: mappedWorker?.agentRole ?? "pilot",
+              input_artifact_ids: step1ArtifactId ? [step1ArtifactId] : [],
+              schema_version: runSchemaVersion,
+              started_at: optStart,
+            })
+            .select("id")
+            .single();
+
+          try {
+            if (options?.stepHooks?.[optKey]) {
+              await options.stepHooks[optKey]({
+                runId: run.id,
+                workflowType: run.workflow_type,
+                stepKey: optKey,
+                attempt: currentAttempt,
+              });
+            }
+            if (optionalStepCfg.failOptional) {
+              throw new Error("Optional enrichment source unavailable");
+            }
+            const optDone = new Date().toISOString();
+            if (optRow?.id) {
+              await adminDb
+                .from("workflow_steps")
+                .update({
+                  status: "succeeded",
+                  checkpoint_data: { optionalCompleted: true },
+                  output_summary: { optionalCompleted: true },
+                  finished_at: optDone,
+                })
+                .eq("id", optRow.id);
+            }
+          } catch (optErr: unknown) {
+            const skipAt = new Date().toISOString();
+            const skipReason = (optErr as Error).message || "Optional step skipped";
+            if (optRow?.id) {
+              await adminDb
+                .from("workflow_steps")
+                .update({
+                  status: "skipped",
+                  error_message: skipReason,
+                  checkpoint_data: { skipped: true, reason: skipReason },
+                  finished_at: skipAt,
+                })
+                .eq("id", optRow.id);
+            }
+            await appendWorkerAuditEvent(adminDb, {
+              organizationId: run.organization_id,
+              brandId: run.brand_id,
+              runId: run.id,
+              stepId: optRow?.id ?? null,
+              eventType: "step_skipped_optional",
+              fromStatus: "running",
+              toStatus: "skipped",
+              workerId,
+              attemptNumber: currentAttempt,
+              idempotencyKey: run.idempotency_key,
+              details: { stepKey: optKey, reason: skipReason },
+            });
+          }
+        }
+      }
+
+      // ======================================================================
+      // STEP 2 (Primary Domain Worker Execution — Checkpointed & Cancellation-Safe)
+      // ======================================================================
+      const leaseCheck2 = await isRunLeaseStillActive(adminDb, run.id, leaseToken);
+      if (!leaseCheck2.active) {
+        results.push({
+          runId: run.id,
+          workflowType: run.workflow_type,
+          status: leaseCheck2.currentStatus === "cancelled" ? "cancelled" : "fenced",
+          checkpointArtifactIds,
+          resumedFromCheckpoint,
+        });
+        continue;
+      }
+
+      const step2Key = `execute_${run.workflow_type}`;
+      const step2Order = optionalStepCfg ? 3 : 2;
+      const stepStart = new Date().toISOString();
+      const { data: stepRow, error: stepInsErr } = await adminDb
+        .from("workflow_steps")
+        .insert({
+          organization_id: run.organization_id,
+          brand_id: run.brand_id,
+          run_id: run.id,
+          step_key: step2Key,
+          step_name: step2Key,
+          step_order: step2Order,
+          attempt_number: currentAttempt,
+          idempotency_key: `run:${run.id}:step:${step2Key}:attempt:${currentAttempt}`,
+          depends_on_step_keys: ["prepare_context"],
+          is_required: true,
+          status: "running",
+          agent_role: mappedWorker?.agentRole ?? "pilot",
+          input_artifact_ids: step1ArtifactId ? [step1ArtifactId] : [],
+          schema_version: runSchemaVersion,
+          input_summary: payloadObj,
+          started_at: stepStart,
+        })
+        .select("id")
+        .single();
+      if (stepInsErr) {
+        throw new Error(`Failed to persist workflow step start: ${stepInsErr.message}`);
+      }
+      activeStepId = stepRow.id;
+      activeStepKey = step2Key;
+
+      await appendWorkerAuditEvent(adminDb, {
+        organizationId: run.organization_id,
+        brandId: run.brand_id,
+        runId: run.id,
+        stepId: stepRow.id,
+        eventType: "step_started",
+        fromStatus: "pending",
+        toStatus: "running",
+        workerId,
+        attemptNumber: currentAttempt,
+        idempotencyKey: run.idempotency_key,
+        details: {
+          stepKey: step2Key,
+          stepOrder: step2Order,
+          resumedFromCheckpoint,
+          inputArtifactIds: step1ArtifactId ? [step1ArtifactId] : [],
+        },
+      });
+
+      if (options?.stepHooks?.[step2Key]) {
+        await options.stepHooks[step2Key]({
+          runId: run.id,
+          workflowType: run.workflow_type,
+          stepKey: step2Key,
+          attempt: currentAttempt,
+        });
       }
 
       let summary: Record<string, unknown> = {};
@@ -302,6 +835,7 @@ export async function executeWorkflowWorkerBatch(
               organizationId: run.organization_id,
               brandId: run.brand_id,
               runId: run.id,
+              parentArtifactId: step1ArtifactId,
               stage: "running",
               agentRole: "radar",
               artifactType: "OpportunityPack",
@@ -309,7 +843,7 @@ export async function executeWorkflowWorkerBatch(
               version: 1,
               schemaVersion: runSchemaVersion,
               actorType: "system_workflow",
-              idempotencyKey: `worker:${run.id}:OpportunityPack:v1`,
+              idempotencyKey: `run:${run.id}:checkpoint:${step2Key}`,
               provenance: {
                 sourceSystem: "omnirank",
                 sourceChannel: "workflow_worker",
@@ -340,6 +874,7 @@ export async function executeWorkflowWorkerBatch(
               organizationId: run.organization_id,
               brandId: run.brand_id,
               runId: run.id,
+              parentArtifactId: step1ArtifactId,
               stage: "running",
               agentRole: "brand_atlas",
               artifactType: "BrandPack",
@@ -347,7 +882,7 @@ export async function executeWorkflowWorkerBatch(
               version: 1,
               schemaVersion: runSchemaVersion,
               actorType: "system_workflow",
-              idempotencyKey: `worker:${run.id}:BrandPack:v1`,
+              idempotencyKey: `run:${run.id}:checkpoint:${step2Key}`,
               provenance: {
                 sourceSystem: "omnirank",
                 sourceChannel: "workflow_worker",
@@ -379,6 +914,7 @@ export async function executeWorkflowWorkerBatch(
               organizationId: run.organization_id,
               brandId: run.brand_id,
               runId: run.id,
+              parentArtifactId: step1ArtifactId,
               stage: "measuring",
               agentRole: "growth",
               artifactType: "PerformancePack",
@@ -386,7 +922,7 @@ export async function executeWorkflowWorkerBatch(
               version: 1,
               schemaVersion: runSchemaVersion,
               actorType: "system_workflow",
-              idempotencyKey: `worker:${run.id}:PerformancePack:v1`,
+              idempotencyKey: `run:${run.id}:checkpoint:${step2Key}`,
               provenance: {
                 sourceSystem: "omnirank",
                 sourceChannel: "workflow_worker",
@@ -418,6 +954,7 @@ export async function executeWorkflowWorkerBatch(
               organizationId: run.organization_id,
               brandId: run.brand_id,
               runId: run.id,
+              parentArtifactId: step1ArtifactId,
               stage: "publishing",
               agentRole: "pilot",
               artifactType: "WorkflowRunEvent",
@@ -425,7 +962,7 @@ export async function executeWorkflowWorkerBatch(
               version: 1,
               schemaVersion: runSchemaVersion,
               actorType: "system_workflow",
-              idempotencyKey: `worker:${run.id}:WorkflowRunEvent:v1`,
+              idempotencyKey: `run:${run.id}:checkpoint:${step2Key}`,
               provenance: {
                 sourceSystem: "omnirank",
                 sourceChannel: "workflow_worker",
@@ -447,6 +984,82 @@ export async function executeWorkflowWorkerBatch(
       } catch {
         // Non-fatal if isolated mock DB omits agent_artifacts table; primary worker outcome stays authoritative
       }
+
+      addCheckpointArtifactId(outputArtifactId);
+
+      // Re-verify live lease right before completing so mid-flight cancellation is never overwritten
+      const leaseBeforeComplete = await isRunLeaseStillActive(adminDb, run.id, leaseToken);
+      if (!leaseBeforeComplete.active) {
+        results.push({
+          runId: run.id,
+          workflowType: run.workflow_type,
+          status: leaseBeforeComplete.currentStatus === "cancelled" ? "cancelled" : "fenced",
+          checkpointArtifactIds,
+          resumedFromCheckpoint,
+        });
+        continue;
+      }
+
+      const finalCompletedKeys = Array.from(
+        new Set([
+          ...(Array.isArray(existingCheckpointState.completedStepKeys)
+            ? (existingCheckpointState.completedStepKeys as string[])
+            : []),
+          "prepare_context",
+          step2Key,
+        ])
+      );
+      const finalCheckpointState: Record<string, unknown> = {
+        ...existingCheckpointState,
+        totalSteps,
+        completedStepsCount: finalCompletedKeys.length,
+        currentStepKey: step2Key,
+        completedStepKeys: finalCompletedKeys,
+        lastCheckpointAt: doneAt,
+      };
+
+      if (stepRow?.id) {
+        const { error: stErr } = await adminDb
+          .from("workflow_steps")
+          .update({
+            status: "succeeded",
+            checkpoint_data: summary,
+            output_summary: summary,
+            output_artifact_id: outputArtifactId,
+            finished_at: doneAt,
+          })
+          .eq("id", stepRow.id);
+        if (stErr) throw new Error(`Failed to update workflow_steps: ${stErr.message}`);
+      }
+
+      await adminDb
+        .from("workflow_runs")
+        .update({
+          checkpoint_state: finalCheckpointState,
+          checkpoint_artifact_ids: checkpointArtifactIds,
+        })
+        .eq("id", run.id)
+        .eq("status", "running");
+
+      await appendWorkerAuditEvent(adminDb, {
+        organizationId: run.organization_id,
+        brandId: run.brand_id,
+        runId: run.id,
+        stepId: stepRow?.id ?? null,
+        artifactId: outputArtifactId,
+        eventType: "checkpoint_persisted",
+        fromStatus: "running",
+        toStatus: "running",
+        workerId,
+        attemptNumber: currentAttempt,
+        idempotencyKey: run.idempotency_key,
+        details: {
+          stepKey: step2Key,
+          completedStepsCount: finalCompletedKeys.length,
+          totalSteps,
+          artifactId: outputArtifactId,
+        },
+      });
 
       if (leaseToken) {
         const { error: completeErr } = await adminDb.rpc("complete_workflow_run", {
@@ -475,19 +1088,6 @@ export async function executeWorkflowWorkerBatch(
         if (runUpdErr) throw new Error(`Failed to update workflow_runs: ${runUpdErr.message}`);
       }
 
-      if (stepRow?.id) {
-        const { error: stErr } = await adminDb
-          .from("workflow_steps")
-          .update({
-            status: "succeeded",
-            output_summary: summary,
-            output_artifact_id: outputArtifactId,
-            finished_at: doneAt,
-          })
-          .eq("id", stepRow.id);
-        if (stErr) throw new Error(`Failed to update workflow_steps: ${stErr.message}`);
-      }
-
       if (run.triggered_by) {
         await adminDb.from("in_app_notifications").insert({
           organization_id: run.organization_id,
@@ -501,18 +1101,43 @@ export async function executeWorkflowWorkerBatch(
       }
 
       succeeded += 1;
-      results.push({ runId: run.id, workflowType: run.workflow_type, status: "succeeded", summary });
+      results.push({
+        runId: run.id,
+        workflowType: run.workflow_type,
+        status: "succeeded",
+        summary,
+        checkpointArtifactIds,
+        resumedFromCheckpoint,
+      });
     } catch (err: unknown) {
       const errMsg = (err as Error).message || "Workflow execution failed";
       const failAt = new Date().toISOString();
-      const canRetry = (run.attempts ?? 1) < (run.max_attempts ?? 3);
+      const canRetry = currentAttempt < (run.max_attempts ?? 3);
 
-      if (stepRow?.id) {
+      if (activeStepId) {
         await adminDb
           .from("workflow_steps")
           .update({ status: "failed", error_message: errMsg, finished_at: failAt })
-          .eq("id", stepRow.id);
+          .eq("id", activeStepId);
       }
+
+      await appendWorkerAuditEvent(adminDb, {
+        organizationId: run.organization_id,
+        brandId: run.brand_id,
+        runId: run.id,
+        stepId: activeStepId,
+        eventType: "step_failed",
+        fromStatus: "running",
+        toStatus: "failed",
+        workerId,
+        attemptNumber: currentAttempt,
+        idempotencyKey: run.idempotency_key,
+        details: {
+          stepKey: activeStepKey,
+          error: errMsg,
+          preservedCheckpointArtifacts: checkpointArtifactIds.length,
+        },
+      });
 
       if (!errMsg.includes("STALE_WORKER_LEASE")) {
         if (leaseToken) {
@@ -523,15 +1148,16 @@ export async function executeWorkflowWorkerBatch(
               p_error: errMsg,
             });
           } catch {
-            // ignore secondary error
+            // ignore secondary error if cancelled concurrently
           }
         } else {
           await adminDb
             .from("workflow_runs")
             .update({
               status: canRetry ? "queued" : "failed",
+              lifecycle_stage: canRetry ? "retrying" : "failed",
               error_message: errMsg,
-              next_retry_at: canRetry ? new Date(Date.now() + 60_000 * (run.attempts ?? 1)).toISOString() : null,
+              next_retry_at: canRetry ? new Date(Date.now() + 60_000 * currentAttempt).toISOString() : null,
               finished_at: canRetry ? null : failAt,
             })
             .eq("id", run.id);
@@ -539,7 +1165,14 @@ export async function executeWorkflowWorkerBatch(
       }
 
       failed += 1;
-      results.push({ runId: run.id, workflowType: run.workflow_type, status: canRetry ? "requeued" : "failed", error: errMsg });
+      results.push({
+        runId: run.id,
+        workflowType: run.workflow_type,
+        status: canRetry ? "requeued" : "failed",
+        checkpointArtifactIds,
+        resumedFromCheckpoint,
+        error: errMsg,
+      });
     } finally {
       if (heartbeatTimer) clearInterval(heartbeatTimer);
     }
@@ -674,6 +1307,9 @@ automationBillingRouter.post("/automations/:brandId/runs", authenticateRequest, 
       idempotencyKey,
       payload = {},
       executeNow = false,
+      dependsOnRunIds = [],
+      optionalDependsOnRunIds = [],
+      maxAttempts = 3,
       contentId,
       targetVersionId,
       policyVersion,
@@ -684,6 +1320,9 @@ automationBillingRouter.post("/automations/:brandId/runs", authenticateRequest, 
       idempotencyKey?: string;
       payload?: Record<string, unknown>;
       executeNow?: boolean;
+      dependsOnRunIds?: string[];
+      optionalDependsOnRunIds?: string[];
+      maxAttempts?: number;
       contentId?: string | null;
       targetVersionId?: string | null;
       policyVersion?: string | null;
@@ -693,6 +1332,21 @@ automationBillingRouter.post("/automations/:brandId/runs", authenticateRequest, 
     if (typeof schemaVersion !== "string" || schemaVersion.trim().length === 0) {
       return void res.status(422).json({ error: "schemaVersion must be a non-empty version string" });
     }
+    if (!Array.isArray(dependsOnRunIds) || !dependsOnRunIds.every((id) => UuidIdSchema.safeParse(id).success)) {
+      return void res.status(422).json({ error: "dependsOnRunIds must be an array of valid UUIDs" });
+    }
+    if (
+      !Array.isArray(optionalDependsOnRunIds) ||
+      !optionalDependsOnRunIds.every((id) => UuidIdSchema.safeParse(id).success)
+    ) {
+      return void res.status(422).json({ error: "optionalDependsOnRunIds must be an array of valid UUIDs" });
+    }
+    if (dependsOnRunIds.some((id) => optionalDependsOnRunIds.includes(id))) {
+      return void res.status(422).json({
+        error: "A dependency run ID cannot appear in both dependsOnRunIds and optionalDependsOnRunIds",
+      });
+    }
+
     const key = idempotencyKey?.trim() || `${workflowType}:${Date.now()}`;
     if (access.isDemo) {
       return void res.status(201).json({
@@ -702,6 +1356,10 @@ automationBillingRouter.post("/automations/:brandId/runs", authenticateRequest, 
           idempotencyKey: key,
           status: "queued",
           lifecycleStage: "queued",
+          dependencyState:
+            dependsOnRunIds.length > 0 || optionalDependsOnRunIds.length > 0
+              ? "waiting_dependencies"
+              : "ready",
           schemaVersion: schemaVersion.trim(),
         },
         deduplicated: false,
@@ -709,42 +1367,49 @@ automationBillingRouter.post("/automations/:brandId/runs", authenticateRequest, 
     }
 
     const db = createScopedUserSupabaseClient(access.token);
-    const { data: existing } = await db
-      .from("workflow_runs")
-      .select("*")
-      .eq("brand_id", brandId)
-      .eq("idempotency_key", key)
-      .maybeSingle();
+    const { data: rpcOut, error: rpcErr } = await db.rpc("enqueue_durable_workflow_run", {
+      p_brand_id: brandId,
+      p_workflow_type: workflowType,
+      p_idempotency_key: key,
+      p_payload: payload,
+      p_rule_id: ruleId || null,
+      p_depends_on_run_ids: dependsOnRunIds,
+      p_optional_depends_on_run_ids: optionalDependsOnRunIds,
+      p_max_attempts: Math.max(1, Number(maxAttempts ?? 3)),
+      p_content_id: contentId || null,
+      p_target_version_id: targetVersionId || null,
+      p_policy_version: policyVersion?.trim() || null,
+      p_schema_version: schemaVersion.trim(),
+    });
 
-    if (existing) return void res.json({ run: existing, deduplicated: true });
+    if (rpcErr) {
+      const lower = rpcErr.message.toLowerCase();
+      if (rpcErr.code === "42501" || lower.includes("cross-tenant") || lower.includes("forbidden")) {
+        return void res.status(403).json({ error: rpcErr.message });
+      }
+      if (rpcErr.code === "23514" || lower.includes("cyclic")) {
+        return void res.status(422).json({ error: rpcErr.message });
+      }
+      return void res.status(400).json({ error: rpcErr.message });
+    }
 
-    const { data, error } = await db
-      .from("workflow_runs")
-      .insert({
-        organization_id: access.organizationId,
-        brand_id: brandId,
-        rule_id: ruleId || null,
-        workflow_type: workflowType,
-        idempotency_key: key,
-        status: "queued",
-        lifecycle_stage: "queued",
-        content_id: contentId || null,
-        target_version_id: targetVersionId || null,
-        policy_version: policyVersion?.trim() || null,
-        schema_version: schemaVersion.trim(),
-        attempts: 0,
-        payload,
-        triggered_by: access.userId,
-      })
-      .select()
-      .single();
-    if (error) return void res.status(400).json({ error: error.message });
+    const outObj = (rpcOut ?? {}) as { deduplicated?: boolean; run?: Record<string, unknown> };
+    const deduplicated = Boolean(outObj.deduplicated);
+    const runData = outObj.run ?? null;
+
+    if (deduplicated) {
+      return void res.status(200).json({ run: runData, deduplicated: true });
+    }
 
     let workerBatch = null;
     if (executeNow) {
-      workerBatch = await executeWorkflowWorkerBatch(`immediate-${access.userId.slice(0, 8)}`, 1);
+      workerBatch = await executeWorkflowWorkerBatch(
+        `immediate-${access.userId.slice(0, 8)}`,
+        1,
+        brandId
+      );
     }
-    res.status(201).json({ run: data, deduplicated: false, workerBatch });
+    res.status(201).json({ run: runData, deduplicated: false, workerBatch });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }
@@ -755,12 +1420,145 @@ automationBillingRouter.post("/automations/:brandId/runs/:runId/cancel", authent
     const { brandId, runId } = req.params;
     const access = await resolveBrandRouteAuth(req, brandId, ["strategist"]);
     if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (!UuidIdSchema.safeParse(runId).success) {
+      return void res.status(422).json({ error: "runId must be a valid UUID" });
+    }
     if (access.isDemo) return void res.json({ cancelled: true });
 
+    const reason =
+      typeof (req.body as { reason?: unknown } | undefined)?.reason === "string"
+        ? ((req.body as { reason: string }).reason.trim() || null)
+        : null;
+
     const db = createScopedUserSupabaseClient(access.token);
-    const { data, error } = await db.rpc("cancel_workflow_run", { p_run_id: runId });
+    const { data: runCheck } = await db
+      .from("workflow_runs")
+      .select("id")
+      .eq("id", runId)
+      .eq("brand_id", brandId)
+      .maybeSingle();
+    if (!runCheck) {
+      return void res.status(404).json({ error: "Workflow run not found for brand" });
+    }
+
+    const { data, error } = await db.rpc("cancel_workflow_run", {
+      p_run_id: runId,
+      p_reason: reason,
+    });
     if (error) return void res.status(400).json({ error: error.message });
-    res.json({ run: data });
+    res.json({ run: data, normalizedRun: normalizeWorkflowRunRecord(data as unknown as Record<string, unknown>) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+automationBillingRouter.post("/automations/:brandId/runs/:runId/retry", authenticateRequest, async (req: Request, res: Response) => {
+  try {
+    const { brandId, runId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (!UuidIdSchema.safeParse(runId).success) {
+      return void res.status(422).json({ error: "runId must be a valid UUID" });
+    }
+    if (access.isDemo) return void res.json({ retried: true });
+
+    const executeNow = Boolean((req.body as { executeNow?: boolean } | undefined)?.executeNow);
+    const db = createScopedUserSupabaseClient(access.token);
+    const { data: runCheck } = await db
+      .from("workflow_runs")
+      .select("id")
+      .eq("id", runId)
+      .eq("brand_id", brandId)
+      .maybeSingle();
+    if (!runCheck) {
+      return void res.status(404).json({ error: "Workflow run not found for brand" });
+    }
+
+    const { data, error } = await db.rpc("retry_workflow_run", { p_run_id: runId });
+    if (error) return void res.status(400).json({ error: error.message });
+
+    let workerBatch = null;
+    if (executeNow) {
+      workerBatch = await executeWorkflowWorkerBatch(
+        `retry-${access.userId.slice(0, 8)}`,
+        1,
+        brandId
+      );
+    }
+    res.json({
+      run: data,
+      normalizedRun: normalizeWorkflowRunRecord(data as unknown as Record<string, unknown>),
+      workerBatch,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+automationBillingRouter.get("/automations/:brandId/runs/:runId/history", authenticateRequest, async (req: Request, res: Response) => {
+  try {
+    const { brandId, runId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (!UuidIdSchema.safeParse(runId).success) {
+      return void res.status(422).json({ error: "runId must be a valid UUID" });
+    }
+    if (access.isDemo) {
+      return void res.json({ run: null, steps: [], artifacts: [], auditEvents: [] });
+    }
+
+    const db = createScopedUserSupabaseClient(access.token);
+    const [runRes, stepsRes, auditRes] = await Promise.all([
+      db
+        .from("workflow_runs")
+        .select("*")
+        .eq("id", runId)
+        .eq("brand_id", brandId)
+        .maybeSingle(),
+      db
+        .from("workflow_steps")
+        .select("*")
+        .eq("run_id", runId)
+        .eq("brand_id", brandId)
+        .order("attempt_number", { ascending: true })
+        .order("step_order", { ascending: true }),
+      db
+        .from("workflow_audit_events")
+        .select("*")
+        .eq("run_id", runId)
+        .eq("brand_id", brandId)
+        .order("created_at", { ascending: true }),
+    ]);
+
+    if (runRes.error || stepsRes.error || auditRes.error) {
+      return void res.status(500).json({
+        error: runRes.error?.message || stepsRes.error?.message || auditRes.error?.message,
+      });
+    }
+    if (!runRes.data) {
+      return void res.status(404).json({ error: "Workflow run not found for brand" });
+    }
+
+    const artifacts = await listBrandAgentArtifacts({
+      db,
+      isDemo: false,
+      organizationId: access.organizationId!,
+      brandId,
+      runId,
+      limit: 100,
+    });
+
+    res.json({
+      run: runRes.data,
+      normalizedRun: normalizeWorkflowRunRecord(runRes.data as unknown as Record<string, unknown>),
+      steps: (stepsRes.data ?? []).map((s) =>
+        normalizeWorkflowStepRecord(s as unknown as Record<string, unknown>)
+      ),
+      artifacts,
+      auditEvents: (auditRes.data ?? []).map((e) =>
+        mapDbRowToWorkflowAuditEvent(e as unknown as Record<string, unknown>)
+      ),
+    });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message });
   }

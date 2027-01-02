@@ -1110,12 +1110,17 @@ describe.skipIf(!hasPg)("OR-R7-02 — Real PostgreSQL 17 RLS, Cross-Tenant Denia
     expect(execChainRes.status).toBe(200);
     const execChain = await execChainRes.json();
     expect(execChain.run.lifecycleStage).toBe("verified");
-    expect(execChain.steps).toHaveLength(1);
-    expect(execChain.steps[0].agentRole).toBe("brand_atlas");
-    expect(execChain.artifacts).toHaveLength(1);
-    expect(execChain.artifacts[0].agentRole).toBe("brand_atlas");
-    expect(execChain.artifacts[0].agentDisplayName).toBe("Brand Atlas");
-    expect(execChain.artifacts[0].artifactType).toBe("BrandPack");
-    expect(execChain.steps[0].outputArtifactId).toBe(execChain.artifacts[0].id);
+    expect(execChain.steps.length).toBeGreaterThanOrEqual(1);
+    const brandAtlasStep = execChain.steps.find(
+      (s: { agentRole: string }) => s.agentRole === "brand_atlas"
+    );
+    expect(brandAtlasStep).toBeDefined();
+    const brandPackArtifact = execChain.artifacts.find(
+      (a: { artifactType: string }) => a.artifactType === "BrandPack"
+    );
+    expect(brandPackArtifact).toBeDefined();
+    expect(brandPackArtifact.agentRole).toBe("brand_atlas");
+    expect(brandPackArtifact.agentDisplayName).toBe("Brand Atlas");
+    expect(brandAtlasStep.outputArtifactId).toBe(brandPackArtifact.id);
   });
 });

@@ -1392,8 +1392,84 @@ export function validateAgentArtifactInput(
 }
 
 // ============================================================================
-// 5. OLD-RECORD COMPATIBILITY NORMALIZERS (PRE-OR-R7-02 RECORDS)
+// 5. DURABLE JOB RUNNER DEPENDENCY STATES, AUDIT EVENTS & LEGACY NORMALIZERS
 // ============================================================================
+
+export const WORKFLOW_DEPENDENCY_STATES = [
+  "ready",
+  "waiting_dependencies",
+  "ready_with_optional_skipped",
+  "blocked_dependency_failed",
+] as const;
+
+export type WorkflowDependencyState = (typeof WORKFLOW_DEPENDENCY_STATES)[number];
+export const WorkflowDependencyStateSchema = z.enum(WORKFLOW_DEPENDENCY_STATES);
+
+export const WORKFLOW_AUDIT_EVENT_TYPES = [
+  "run_queued",
+  "duplicate_trigger_deduplicated",
+  "dependency_waiting",
+  "dependency_ready",
+  "optional_dependency_skipped",
+  "dependency_failed_blocked",
+  "run_claimed",
+  "worker_restarted_lease_reclaimed",
+  "step_started",
+  "checkpoint_persisted",
+  "step_skipped_optional",
+  "step_failed",
+  "retry_scheduled",
+  "manual_retry_queued",
+  "run_completed",
+  "run_failed",
+  "run_cancelled",
+] as const;
+
+export type WorkflowAuditEventType = (typeof WORKFLOW_AUDIT_EVENT_TYPES)[number];
+export const WorkflowAuditEventTypeSchema = z.enum(WORKFLOW_AUDIT_EVENT_TYPES);
+
+export interface WorkflowAuditEventRecord {
+  id: string;
+  organizationId: string;
+  brandId: string;
+  runId: string;
+  stepId: string | null;
+  artifactId: string | null;
+  eventType: WorkflowAuditEventType;
+  fromStatus: string | null;
+  toStatus: string | null;
+  actorType: AllinActorType;
+  actorId: string | null;
+  attemptNumber: number;
+  idempotencyKey: string | null;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export function mapDbRowToWorkflowAuditEvent(
+  row: Record<string, unknown>
+): WorkflowAuditEventRecord {
+  return {
+    id: String(row.id ?? ""),
+    organizationId: String(row.organization_id ?? ""),
+    brandId: String(row.brand_id ?? ""),
+    runId: String(row.run_id ?? ""),
+    stepId: typeof row.step_id === "string" ? row.step_id : null,
+    artifactId: typeof row.artifact_id === "string" ? row.artifact_id : null,
+    eventType: (row.event_type as WorkflowAuditEventType) ?? "run_queued",
+    fromStatus: typeof row.from_status === "string" ? row.from_status : null,
+    toStatus: typeof row.to_status === "string" ? row.to_status : null,
+    actorType: (row.actor_type as AllinActorType) ?? "system_workflow",
+    actorId: typeof row.actor_id === "string" ? row.actor_id : null,
+    attemptNumber: typeof row.attempt_number === "number" ? row.attempt_number : 0,
+    idempotencyKey: typeof row.idempotency_key === "string" ? row.idempotency_key : null,
+    details:
+      row.details && typeof row.details === "object" && !Array.isArray(row.details)
+        ? (row.details as Record<string, unknown>)
+        : {},
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+  };
+}
 
 export interface NormalizedWorkflowRunLineage {
   runId: string;
@@ -1402,6 +1478,14 @@ export interface NormalizedWorkflowRunLineage {
   workflowType: string;
   legacyStatus: string;
   lifecycleStage: Rev7RunStage;
+  dependencyState: WorkflowDependencyState;
+  dependsOnRunIds: string[];
+  optionalDependsOnRunIds: string[];
+  checkpointState: Record<string, unknown>;
+  checkpointArtifactIds: string[];
+  cancelReason: string | null;
+  cancelledBy: string | null;
+  cancelledAt: string | null;
   mappedAgentRole: CanonicalAgentRole;
   contentId: string | null;
   targetVersionId: string | null;
@@ -1411,9 +1495,9 @@ export interface NormalizedWorkflowRunLineage {
 }
 
 /**
- * Safely normalizes both legacy pre-OR-R7-02 `workflow_runs` rows (which lack
- * `content_id`, `target_version_id`, `lifecycle_stage`, `policy_version`, or
- * `schema_version`) and Rev.7 rows into one canonical lineage representation.
+ * Safely normalizes both legacy pre-OR-R7-02/03 `workflow_runs` rows (which lack
+ * `content_id`, `target_version_id`, `lifecycle_stage`, `dependency_state`,
+ * `checkpoint_state`, `policy_version`, or `schema_version`) and Rev.7 rows.
  */
 export function normalizeWorkflowRunRecord(
   row: Record<string, unknown>
@@ -1440,6 +1524,28 @@ export function normalizeWorkflowRunRecord(
     derivedStage = "cancelled";
   }
 
+  const rawDepState =
+    typeof row.dependency_state === "string" ? row.dependency_state : null;
+  const parsedDepState = rawDepState
+    ? WorkflowDependencyStateSchema.safeParse(rawDepState)
+    : null;
+
+  const dependsOnRunIds = Array.isArray(row.depends_on_run_ids)
+    ? row.depends_on_run_ids.filter((id): id is string => typeof id === "string")
+    : [];
+  const optionalDependsOnRunIds = Array.isArray(row.optional_depends_on_run_ids)
+    ? row.optional_depends_on_run_ids.filter((id): id is string => typeof id === "string")
+    : [];
+  const checkpointArtifactIds = Array.isArray(row.checkpoint_artifact_ids)
+    ? row.checkpoint_artifact_ids.filter((id): id is string => typeof id === "string")
+    : [];
+  const checkpointState =
+    row.checkpoint_state &&
+    typeof row.checkpoint_state === "object" &&
+    !Array.isArray(row.checkpoint_state)
+      ? (row.checkpoint_state as Record<string, unknown>)
+      : {};
+
   const mappedWorker = resolveWorkerMappingForWorkflowType(workflowType);
   const hasExplicitRev7Fields =
     row.lifecycle_stage !== undefined && row.lifecycle_stage !== null;
@@ -1456,6 +1562,14 @@ export function normalizeWorkflowRunRecord(
     workflowType,
     legacyStatus,
     lifecycleStage: derivedStage,
+    dependencyState: parsedDepState?.success ? parsedDepState.data : "ready",
+    dependsOnRunIds,
+    optionalDependsOnRunIds,
+    checkpointState,
+    checkpointArtifactIds,
+    cancelReason: typeof row.cancel_reason === "string" ? row.cancel_reason : null,
+    cancelledBy: typeof row.cancelled_by === "string" ? row.cancelled_by : null,
+    cancelledAt: typeof row.cancelled_at === "string" ? row.cancelled_at : null,
     mappedAgentRole: mappedWorker?.agentRole ?? "pilot",
     contentId: typeof row.content_id === "string" ? row.content_id : null,
     targetVersionId: typeof row.target_version_id === "string" ? row.target_version_id : null,
@@ -1473,7 +1587,13 @@ export interface NormalizedWorkflowStepLineage {
   runId: string;
   organizationId: string;
   brandId: string;
+  stepKey: string;
   stepName: string;
+  attemptNumber: number;
+  idempotencyKey: string | null;
+  dependsOnStepKeys: string[];
+  isRequired: boolean;
+  checkpointData: Record<string, unknown>;
   status: string;
   agentRole: CanonicalAgentRole;
   agentDisplayName: string;
@@ -1484,13 +1604,17 @@ export interface NormalizedWorkflowStepLineage {
 }
 
 /**
- * Safely normalizes pre-OR-R7-02 `workflow_steps` rows without `agent_role`,
- * `input_artifact_ids`, `output_artifact_id`, or `schema_version`.
+ * Safely normalizes pre-OR-R7-02/03 `workflow_steps` rows without `agent_role`,
+ * `step_key`, `attempt_number`, `checkpoint_data`, or `schema_version`.
  */
 export function normalizeWorkflowStepRecord(
   row: Record<string, unknown>
 ): NormalizedWorkflowStepLineage {
   const stepName = String(row.step_name ?? "step");
+  const stepKey =
+    typeof row.step_key === "string" && row.step_key.trim().length > 0
+      ? row.step_key.trim()
+      : stepName;
   const rawRole = typeof row.agent_role === "string" ? row.agent_role : null;
   const parsedRole = rawRole ? CanonicalAgentRoleSchema.safeParse(rawRole) : null;
   const agentRole = parsedRole?.success ? parsedRole.data : resolveCanonicalRoleForStep(stepName);
@@ -1498,13 +1622,28 @@ export function normalizeWorkflowStepRecord(
   const inputArtifactIds = Array.isArray(row.input_artifact_ids)
     ? row.input_artifact_ids.filter((id): id is string => typeof id === "string")
     : [];
+  const dependsOnStepKeys = Array.isArray(row.depends_on_step_keys)
+    ? row.depends_on_step_keys.filter((k): k is string => typeof k === "string")
+    : [];
+  const checkpointData =
+    row.checkpoint_data &&
+    typeof row.checkpoint_data === "object" &&
+    !Array.isArray(row.checkpoint_data)
+      ? (row.checkpoint_data as Record<string, unknown>)
+      : {};
 
   return {
     stepId: String(row.id ?? ""),
     runId: String(row.run_id ?? ""),
     organizationId: String(row.organization_id ?? ""),
     brandId: String(row.brand_id ?? ""),
+    stepKey,
     stepName,
+    attemptNumber: typeof row.attempt_number === "number" ? row.attempt_number : 1,
+    idempotencyKey: typeof row.idempotency_key === "string" ? row.idempotency_key : null,
+    dependsOnStepKeys,
+    isRequired: typeof row.is_required === "boolean" ? row.is_required : true,
+    checkpointData,
     status: String(row.status ?? "queued"),
     agentRole,
     agentDisplayName: AGENT_ROLE_REGISTRY[agentRole].displayName,

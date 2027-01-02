@@ -566,6 +566,14 @@ export async function startPgSupabaseGateway(): Promise<PgSupabaseGatewayHandle>
             if (pgType === "jsonb" || pgType === "json") {
               return `${quoteIdent(k)} := '${JSON.stringify(v).replace(/'/g, "''")}'::${pgType}`;
             }
+            if (pgType && pgType.endsWith("[]") && Array.isArray(v)) {
+              const elemType = pgType.slice(0, -2);
+              if (v.length === 0) {
+                return `${quoteIdent(k)} := '{}'::${pgType}`;
+              }
+              const elems = v.map((item) => `${sqlLiteral(item)}::${elemType}`).join(", ");
+              return `${quoteIdent(k)} := ARRAY[${elems}]::${pgType}`;
+            }
             if (pgType) {
               return `${quoteIdent(k)} := ${sqlLiteral(v)}::${pgType}`;
             }
@@ -629,13 +637,17 @@ export async function startPgSupabaseGateway(): Promise<PgSupabaseGatewayHandle>
 
         if (req.method === "GET" || req.method === "HEAD") {
           const whereSql = buildWhereClause("_t", table, parsedUrl.searchParams);
-          const orderParam = parsedUrl.searchParams.get("order");
+          const orderParams = parsedUrl.searchParams.getAll("order");
           let orderSql = "";
-          if (orderParam) {
-            const parts = orderParam.split(",").map((p) => {
-              const [col, dir] = p.trim().split(".");
-              return `_t.${quoteIdent(col)} ${dir?.toLowerCase() === "desc" ? "DESC" : "ASC"}`;
-            });
+          if (orderParams.length > 0) {
+            const parts = orderParams
+              .join(",")
+              .split(",")
+              .filter(Boolean)
+              .map((p) => {
+                const [col, dir] = p.trim().split(".");
+                return `_t.${quoteIdent(col)} ${dir?.toLowerCase() === "desc" ? "DESC" : "ASC"}`;
+              });
             orderSql = `ORDER BY ${parts.join(", ")}`;
           }
           const limitParam = parsedUrl.searchParams.get("limit");
