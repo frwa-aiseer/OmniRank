@@ -478,3 +478,6 @@ export interface TenancyContext {
   allBrands: Brand[];
   allWebsites: Website[];
 }
+
+export * from "../shared/rev7-agent-contracts.ts";
+

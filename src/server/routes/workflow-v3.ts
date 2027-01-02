@@ -64,6 +64,25 @@ import { isOpenRouterConfigured } from "../omnirouter/openrouter-adapter.ts";
 import { getArticleRepository } from "../article/repository.ts";
 import { validateWordPressEndpointUrl } from "../publishing/endpoint-security.ts";
 import { r2Storage, validateTenantStorageKey } from "../storage/r2.ts";
+import {
+  AGENT_ROLE_REGISTRY,
+  CANONICAL_AGENT_ROLES,
+  CANONICAL_ARTIFACT_TYPES,
+  EXISTING_WORKFLOW_WORKER_MAP,
+  REV7_CONTRACT_SCHEMA_VERSION,
+  REV7_RUN_STAGES,
+  CanonicalAgentRoleSchema,
+  CanonicalArtifactTypeSchema,
+  UuidIdSchema,
+  normalizeWorkflowRunRecord,
+  normalizeWorkflowStepRecord,
+  validateAgentTaskRequest,
+} from "../../shared/rev7-agent-contracts.ts";
+import {
+  ContractValidationError,
+  listBrandAgentArtifacts,
+  persistValidatedAgentArtifact,
+} from "../agents/contract-repository.ts";
 
 export const workflowV3Router = Router();
 
@@ -3079,5 +3098,212 @@ workflowV3Router.post("/security/rls-diagnostics", async (req: Request, res: Res
     });
   } catch (err: unknown) {
     res.status(500).json({ error: (err as Error).message || "RLS diagnostics failed" });
+  }
+});
+
+// ============================================================================
+// 10. OR-R7-02 — 24-AGENT CANONICAL ROLE REGISTRY & TYPED ARTIFACT CONTRACTS
+// ============================================================================
+
+workflowV3Router.get("/agents/registry", async (req: Request, res: Response) => {
+  if (!req.securityContext?.isAuthenticated) {
+    return void res.status(401).json({ error: "Authentication required" });
+  }
+  const roles = CANONICAL_AGENT_ROLES.map((roleId) => AGENT_ROLE_REGISTRY[roleId]);
+  res.json({
+    schemaVersion: REV7_CONTRACT_SCHEMA_VERSION,
+    totalRoles: roles.length,
+    artifactTypes: CANONICAL_ARTIFACT_TYPES,
+    runStages: REV7_RUN_STAGES,
+    roles,
+    existingWorkerMappings: EXISTING_WORKFLOW_WORKER_MAP,
+  });
+});
+
+workflowV3Router.post("/tasks/validate/:brandId", async (req: Request, res: Response) => {
+  try {
+    const { brandId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const validation = validateAgentTaskRequest(req.body);
+    if (!validation.valid) {
+      return void res.status(422).json({
+        error: "Typed agent task request validation failed",
+        details: validation.errors,
+      });
+    }
+
+    if (
+      validation.data.organizationId !== access.organizationId ||
+      validation.data.brandId !== brandId
+    ) {
+      return void res.status(403).json({
+        error: "Forbidden: Cross-tenant or cross-brand task request denied",
+      });
+    }
+
+    res.json({ valid: true, taskRequest: validation.data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+workflowV3Router.get("/artifacts/:brandId", async (req: Request, res: Response) => {
+  try {
+    const { brandId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const runIdRaw = typeof req.query.runId === "string" ? req.query.runId : undefined;
+    const contentIdRaw = typeof req.query.contentId === "string" ? req.query.contentId : undefined;
+    const contentVersionIdRaw =
+      typeof req.query.contentVersionId === "string" ? req.query.contentVersionId : undefined;
+    const agentRoleRaw = typeof req.query.agentRole === "string" ? req.query.agentRole : undefined;
+    const artifactTypeRaw =
+      typeof req.query.artifactType === "string" ? req.query.artifactType : undefined;
+    const limitRaw = typeof req.query.limit === "string" ? Number(req.query.limit) : undefined;
+
+    if (runIdRaw && !UuidIdSchema.safeParse(runIdRaw).success) {
+      return void res.status(422).json({ error: "Invalid runId UUID filter" });
+    }
+    if (contentIdRaw && !UuidIdSchema.safeParse(contentIdRaw).success) {
+      return void res.status(422).json({ error: "Invalid contentId UUID filter" });
+    }
+    if (contentVersionIdRaw && !UuidIdSchema.safeParse(contentVersionIdRaw).success) {
+      return void res.status(422).json({ error: "Invalid contentVersionId UUID filter" });
+    }
+    const parsedRole = agentRoleRaw ? CanonicalAgentRoleSchema.safeParse(agentRoleRaw) : null;
+    if (parsedRole && !parsedRole.success) {
+      return void res.status(422).json({ error: `Unknown canonical agentRole '${agentRoleRaw}'` });
+    }
+    const parsedType = artifactTypeRaw
+      ? CanonicalArtifactTypeSchema.safeParse(artifactTypeRaw)
+      : null;
+    if (parsedType && !parsedType.success) {
+      return void res.status(422).json({ error: `Unknown canonical artifactType '${artifactTypeRaw}'` });
+    }
+
+    const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
+    const artifacts = await listBrandAgentArtifacts({
+      db,
+      isDemo: access.isDemo,
+      organizationId: access.organizationId!,
+      brandId,
+      runId: runIdRaw,
+      contentId: contentIdRaw,
+      contentVersionId: contentVersionIdRaw,
+      agentRole: parsedRole?.success ? parsedRole.data : undefined,
+      artifactType: parsedType?.success ? parsedType.data : undefined,
+      limit: Number.isFinite(limitRaw) ? limitRaw : 50,
+    });
+
+    res.json({
+      schemaVersion: REV7_CONTRACT_SCHEMA_VERSION,
+      organizationId: access.organizationId,
+      brandId,
+      artifacts,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+workflowV3Router.get("/runs/:brandId/:runId/artifacts", async (req: Request, res: Response) => {
+  try {
+    const { brandId, runId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+    if (!UuidIdSchema.safeParse(runId).success) {
+      return void res.status(422).json({ error: "runId must be a valid UUID" });
+    }
+
+    const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
+    let runLineage = null;
+    let normalizedSteps: unknown[] = [];
+
+    if (db) {
+      const { data: runRow, error: runErr } = await db
+        .from("workflow_runs")
+        .select("*, workflow_steps(*)")
+        .eq("id", runId)
+        .eq("brand_id", brandId)
+        .maybeSingle();
+      if (runErr) return void res.status(500).json({ error: runErr.message });
+      if (!runRow) return void res.status(404).json({ error: "Workflow run not found for brand" });
+
+      const raw = runRow as unknown as Record<string, unknown>;
+      runLineage = normalizeWorkflowRunRecord(raw);
+      normalizedSteps = Array.isArray(raw.workflow_steps)
+        ? (raw.workflow_steps as Array<Record<string, unknown>>).map((s) =>
+            normalizeWorkflowStepRecord(s)
+          )
+        : [];
+    }
+
+    const artifacts = await listBrandAgentArtifacts({
+      db,
+      isDemo: access.isDemo,
+      organizationId: access.organizationId!,
+      brandId,
+      runId,
+      limit: 100,
+    });
+
+    res.json({
+      schemaVersion: REV7_CONTRACT_SCHEMA_VERSION,
+      run: runLineage,
+      steps: normalizedSteps,
+      artifacts,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+workflowV3Router.post("/artifacts/:brandId", async (req: Request, res: Response) => {
+  try {
+    const { brandId } = req.params;
+    const access = await resolveBrandRouteAuth(req, brandId, ["strategist", "writer", "reviewer"]);
+    if (!access.allowed) return void res.status(access.status).json({ error: access.error });
+
+    const bodyObj =
+      req.body && typeof req.body === "object" && !Array.isArray(req.body)
+        ? (req.body as Record<string, unknown>)
+        : null;
+    if (!bodyObj) {
+      return void res.status(400).json({ error: "JSON object body is required" });
+    }
+
+    // If caller explicitly passed organizationId/brandId, enforce exact match against authorized route scope
+    // rather than silently overwriting a cross-tenant payload!
+    const rawPayload = {
+      ...bodyObj,
+      organizationId: bodyObj.organizationId ?? access.organizationId,
+      brandId: bodyObj.brandId ?? brandId,
+    };
+
+    const db = access.isDemo ? null : createScopedUserSupabaseClient(access.token);
+    const result = await persistValidatedAgentArtifact({
+      db,
+      isDemo: access.isDemo,
+      callerUserId: access.userId,
+      authorizedOrganizationId: access.organizationId!,
+      authorizedBrandId: brandId,
+      rawInput: rawPayload,
+    });
+
+    res.status(result.deduplicated ? 200 : 201).json({
+      artifact: result.artifact,
+      deduplicated: result.deduplicated,
+    });
+  } catch (err: unknown) {
+    if (err instanceof ContractValidationError) {
+      return void res.status(err.statusCode).json({
+        error: err.message,
+        details: err.details,
+      });
+    }
+    res.status(500).json({ error: (err as Error).message });
   }
 });

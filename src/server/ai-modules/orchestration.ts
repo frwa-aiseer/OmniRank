@@ -26,6 +26,10 @@ import {
 } from "../../types/article.ts";
 import { validateArticleEnvelope } from "../article/schema-validator.ts";
 import type { InternalLinkSuggestion } from "../brand-brain/website-knowledge.ts";
+import type {
+  CanonicalAgentRole,
+  CanonicalArtifactType,
+} from "../../shared/rev7-agent-contracts.ts";
 
 export type AiCostMode = "free_only" | "economy_within_budget" | "quality_within_budget";
 export type AiExecutionMode = "automatic" | "single_model" | "multi_agent";
@@ -248,7 +252,13 @@ export interface OrchestrationPlan {
   orchestrationEngine: "openrouter_subagent" | "app_managed_pipeline" | "single_model";
   selectedModels: string[];
   allowPaidFallback: boolean;
-  steps: Array<{ step: string; role: string; model: string }>;
+  steps: Array<{
+    step: string;
+    role: string;
+    canonicalAgentRole: CanonicalAgentRole;
+    outputArtifactType: CanonicalArtifactType;
+    model: string;
+  }>;
 }
 
 export function validateModelSelectionForCostMode(
@@ -307,14 +317,40 @@ export function buildOrchestrationPlan(params: {
       orchestrationEngine: "single_model",
       selectedModels: [primaryModel],
       allowPaidFallback,
-      steps: [{ step: "article_draft", role: "writer", model: primaryModel }],
+      steps: [
+        {
+          step: "article_draft",
+          role: "writer",
+          canonicalAgentRole: "writer",
+          outputArtifactType: "DraftVersion",
+          model: primaryModel,
+        },
+      ],
     };
   }
 
-  const steps = [
-    { step: "research_synthesis", role: "researcher", model: fastFreeModel },
-    { step: "article_draft", role: "writer", model: primaryModel },
-    { step: "seo_audit", role: "reviewer", model: secondaryModel },
+  const steps: OrchestrationPlan["steps"] = [
+    {
+      step: "research_synthesis",
+      role: "researcher",
+      canonicalAgentRole: "researcher",
+      outputArtifactType: "ResearchPack",
+      model: fastFreeModel,
+    },
+    {
+      step: "article_draft",
+      role: "writer",
+      canonicalAgentRole: "writer",
+      outputArtifactType: "DraftVersion",
+      model: primaryModel,
+    },
+    {
+      step: "seo_audit",
+      role: "reviewer",
+      canonicalAgentRole: "inspector",
+      outputArtifactType: "AuditReport",
+      model: secondaryModel,
+    },
   ];
 
   return {

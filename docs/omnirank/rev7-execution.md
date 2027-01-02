@@ -1,14 +1,14 @@
-# OmniRank V4.3 Rev.7 — Execution Ledger & Baseline Audit (`OR-R7-00` → `OR-R7-01`)
+# OmniRank V4.3 Rev.7 — Execution Ledger & Baseline Audit (`OR-R7-00` → `OR-R7-02`)
 
 **Document Status**: Active Execution Contract, Baseline Audit & Sequential Task Ledger  
 **Specification Target**: OmniRank V4.3 Rev.7 (31 December 2026) & ALLIN Integration Standard v1.0 (`ALLIN-ECO-ARCH-001`)  
 **Audit / Update Timestamp**: `2027-01-02`  
-**Baseline Verified `origin/main` `HEAD`**: `8f8e9f499b43c50bf1c8cfec956091e1478204ea`  
-**Authorized Feature Branch**: `omnirank_rev7_audit_docs`  
-**Feature Worktree**: `/Users/apple/.gemini/antigravity/worktrees/OmniRank/omnirank_rev7_audit_docs`  
+**Current Promoted `origin/main` Baseline `HEAD`**: `44f0592952f69fb0c6b5ca7435ab4faa86753af3` *(initial `OR-R7-00` baseline: `8f8e9f499b43c50bf1c8cfec956091e1478204ea`)*  
+**Production Live Domain**: `https://omnirank.pycodeai.com` *(Railway auto-deploy from `origin/main` + Hosted Supabase `dmtmlrzrfztmcdqfixgw`)*  
+**Working Branch / Worktree**: `omnirank_rev7_audit_docs` (`/Users/apple/.gemini/antigravity/worktrees/OmniRank/omnirank_rev7_audit_docs`), integrated cleanly into `main` (`/Users/apple/Desktop/OmniRank` → `origin/main`) without force-push  
 **Authoritative Program Size**: `OR-R7-00` + `65`-Task Prompt Sequence (`OR-R7-01`..`OR-R7-65`; tasks are logged verbatim as prompted and never inferred ahead of time)  
-**Latest Completed Task**: `OR-R7-01` *(Baseline CI & Regression Checks, Auth/Brand/Editor/Saved-Draft Verification & Confirmed Baseline Regression Fixes)*  
-**Next Task ID**: `OR-R7-02` *(Awaiting authoritative prompt — not started)*
+**Active Task**: `OR-R7-02` *(Stable Tenant/Brand/Content/Run/Version IDs, 24-Agent Typed Artifact Contracts & Existing Worker Mapping)*  
+**Next Task ID After `OR-R7-02`**: `OR-R7-03` *(Awaiting authoritative prompt — stop after `OR-R7-02`)*
 
 ---
 
@@ -66,18 +66,33 @@ Before editing code or schema for any `OR-R7-XX` task, record the 13-field **Cro
 2. **Preserve Routes & BlockNote Canvas**:
    - Preserve all 9 canonical UI routes, 8 legacy deep-link redirects (`src/lib/navigation/router.ts`), and 175 Express endpoints.
    - Preserve the 3-column `@blocknote/*` (`^0.55.0`) `ArticleEditorView` (`Outline/Blocks/Versions` left rail, BlockNote center surface, `Studio Tools` right rail, `inline`/`floating`/`fullscreen` modes, `ArticleEnvelope` structured JSON).
-3. **Additive Forward-Only Migrations & Staging-First RLS**:
-   - Never rewrite existing migrations `00001..00027`; add new forward migrations (`00028+`) and validate against isolated local/staging PostgreSQL (`omnirank_test`).
+3. **Additive Forward-Only Migrations & RLS Preservation**:
+   - Never rewrite existing migrations `00001..00027`; add only reviewed, necessary, additive forward migrations (`00028+`) with explicit backup/rollback notes, validate first against isolated local PostgreSQL (`omnirank_test`), and apply additively to hosted Supabase (`dmtmlrzrfztmcdqfixgw`) before/alongside production verification.
    - 100% of `public` tables must enforce `ENABLE ROW LEVEL SECURITY` (`rowsecurity = true`) scoped to `organization_id` (hard tenant boundary) and `brand_id` (operational boundary).
    - Every `SECURITY DEFINER` function must set `search_path = ''`, explicitly authorize `auth.uid()`, use fully qualified table names, and `REVOKE EXECUTE` from `PUBLIC` and `anon`.
 4. **Server-Only Secrets**: Keep integration credentials encrypted (`AES-256-GCM`, `enc:v1:`) in `protected_credentials` and provider keys in server environment variables; never expose secrets in client bundles, logs, prompts, or commits.
 5. **No Fake or Fabricated Data**: Unavailable metrics, missing connectors, or unverified claims return explicit `unavailable` / `not_available` / `unscored` / `investigate` states—never fake `0`, synthetic KD, LLM-guessed scores, or fabricated citations/revenue.
-6. **Zero Production Writes**: Do not modify `main`, do not trigger Railway deployments, do not push migrations or data to hosted Supabase (`dmtmlrzrfztmcdqfixgw`), do not alter DNS, and incur zero financial charges during feature-branch tasks.
-7. **Status Taxonomy**: `PASS`, `FAIL`, `BLOCKED`, `BLOCKED-LIVE` (missing/unverified real external credentials — never marked live `PASS`), and `VERIFY-ONLY`.
-8. **Per-Task Verification, Stop Gate & Commit Discipline**:
-   - Every task runs focused behavioral tests + `bun run lint` + `PGDATABASE=omnirank_test ALLOW_LOCAL_WORDPRESS_TEST=true bun run test` + `bun run build` + relevant regression tests.
-   - Record exact commands, pass/fail counts, evidence, changed files, and commit hash.
-   - **Stop after each task** and commit/push only green verified changes to `origin/omnirank_rev7_audit_docs` (never `main`).
+6. **Authoritative Release & Live Deployment Policy (`OR-R7-02` Through `OR-R7-65`)**:
+   - Replaces earlier `OR-R7-00/01` audit-only feature-branch isolation wording for all remaining Rev.7 micro-prompts:
+   - **Step A**: Start from the current verified `main` baseline and log the 13-field `ALLIN-ECO-ARCH-001` §26.2 Cross-Application Impact Check in Section 5.
+   - **Step B**: Implement cleanly, test locally (focused behavioral tests + `bun run lint` + `PGDATABASE=omnirank_test ALLOW_LOCAL_WORDPRESS_TEST=true bun run test` + `bun run build`), and stop immediately if any test, lint, build, or security check fails.
+   - **Step C**: Commit verified green changes and integrate into `origin/main` **without force-push** (`git merge --ff-only` / clean fast-forward).
+   - **Step D**: Apply only reviewed, necessary, additive migration changes (`00028+`) to hosted Supabase (`dmtmlrzrfztmcdqfixgw`) with documented rollback SQL and `100%` RLS preserved; use isolated test data only and **never overwrite or wipe live customer data**.
+   - **Step E**: Allow Railway auto-deployment from `origin/main` to reach `ACTIVE`, then live-verify `https://omnirank.pycodeai.com` (health, auth/RLS gates, UI/API behavior).
+7. **Status Taxonomy**: `PASS`, `FAIL`, `BLOCKED`, `BLOCKED-LIVE` (missing/unverified real external third-party credentials — never marked live `PASS`), and `VERIFY-ONLY`.
+8. **Per-Task Evidence Ledger & Stop Gate**:
+   - Record exact commands, pass/fail counts, changed files, commit hash, migration status, Railway deployment status, and `https://omnirank.pycodeai.com` live verification evidence in Section 5.
+   - **Stop after each micro-prompt** is live-verified and recorded; never start the next `OR-R7-XX` task ahead of its prompt.
+
+### 2.3 Canonical Micro-Prompt Execution Template (`OR-R7-02` .. `OR-R7-65`)
+Every remaining `OR-R7-XX` micro-prompt follows this exact execution template:
+1. Verify `origin/main` baseline `HEAD` and `https://omnirank.pycodeai.com/api/health` (`HTTP 200`).
+2. Record the 13-field `ALLIN-ECO-ARCH-001` §26.2 Cross-Application Impact Check in `docs/omnirank/rev7-execution.md`.
+3. Reuse/extend working modules and preserve canonical routes + 3-column BlockNote Canvas (`ArticleEditorView`).
+4. If schema changes are required: write additive forward migration `supabase/migrations/202612280000XX_<slug>.sql` with `ENABLE ROW LEVEL SECURITY`, tenant/brand integrity checks, and documented non-destructive rollback SQL; verify on `omnirank_test` and regenerate `src/types/generated/database.types.ts`.
+5. Run focused behavioral tests + `bun run lint` + `PGDATABASE=omnirank_test ALLOW_LOCAL_WORDPRESS_TEST=true bun run test` + `bun run build`.
+6. Commit green work, integrate into `origin/main` without force-push, apply additive migration (if any) to hosted Supabase preserving all customer data and RLS, wait for Railway auto-deployment (`ACTIVE`), and live-verify `https://omnirank.pycodeai.com` using isolated checks.
+7. Record commit SHA, test counts, and live verification evidence in `docs/omnirank/rev7-execution.md`, report exact evidence, and **stop**.
 
 ---
 
@@ -88,11 +103,10 @@ Before editing code or schema for any `OR-R7-XX` task, record the 13-field **Cro
 | Dimension | Audited Value / State | Verification Evidence |
 |---|---|---|
 | **GitHub Remote (`origin`)** | `https://github.com/frwa-aiseer/OmniRank.git` | `git remote -v` |
-| **Baseline `origin/main` `HEAD`** | `8f8e9f499b43c50bf1c8cfec956091e1478204ea` (`fix(auth): set production emailRedirectTo on signup, handle activation callbacks & add 1-click Resend Activation Email`) | `git ls-remote origin refs/heads/main` |
-| **Authorized Feature Worktree & Branch** | `/Users/apple/.gemini/antigravity/worktrees/OmniRank/omnirank_rev7_audit_docs` on `omnirank_rev7_audit_docs` | `git worktree list` |
-| **Other Local Worktrees Preserved** | `/Users/apple/Desktop/OmniRank` (`[main]` at `8f8e9f4`, untouched); `/Users/apple/OmniRank-daily-agent-20261227` (`[dot/daily-content-agent-20261227]` at `fb5648b`, untouched) | Read-only `git status` |
-| **Deployed Application Audit (`OR-R7-00` Read-Only)** | `https://omnirank-production-91c3281f.up.railway.app` serving `8f8e9f4` (`GET /api/health` HTTP `200`, OpenAPI `v3.5.0`). *(Zero production/Railway/DNS changes permitted in `OR-R7-01+` feature tasks.)* | `OR-R7-00` read-only probe |
-| **Hosted Supabase Audit (`OR-R7-00` Read-Only)** | Project `dmtmlrzrfztmcdqfixgw`: migrations `00001..00024` deployed; `00027` (`workspace_invitations`) not yet pushed. *(Zero hosted Supabase writes permitted in `OR-R7-01+` feature tasks.)* | `OR-R7-00` read-only PostgREST probe |
+| **Promoted `origin/main` Baseline (`OR-R7-00/01`)** | `44f0592952f69fb0c6b5ca7435ab4faa86753af3` *(initial pre-Rev.7 baseline: `8f8e9f499b43c50bf1c8cfec956091e1478204ea`)* | `git rev-parse origin/main` |
+| **Feature & Main Worktrees** | `/Users/apple/.gemini/antigravity/worktrees/OmniRank/omnirank_rev7_audit_docs` (`omnirank_rev7_audit_docs`) & `/Users/apple/Desktop/OmniRank` (`main`); `/Users/apple/OmniRank-daily-agent-20261227` preserved untouched | `git worktree list` |
+| **Production Live Application (`https://omnirank.pycodeai.com`)** | Custom domain `https://omnirank.pycodeai.com` (Hostinger `CNAME` → Railway `7zb8mye7.up.railway.app`, Port `8080`, `APP_URL=https://omnirank.pycodeai.com`), auto-deploying from `origin/main` (`GET /api/health` HTTP `200`, `nodeEnv: "production"`, `authConfigured: true`). | Verified pre-`OR-R7-02` at `2027-01-02T11:11:09Z` |
+| **Hosted Supabase (`dmtmlrzrfztmcdqfixgw`)** | `https://dmtmlrzrfztmcdqfixgw.supabase.co` migrated through `00027` (`75` tables + Auth `Site URL` / `Redirect URLs` set to `https://omnirank.pycodeai.com`). Additive migrations `00028+` applied per Section 2.2 Rule 6. | PostgREST `workspace_invitations` HTTP `200` + Auth URL check |
 | **Isolated Local Staging DB (`omnirank_test`)** | Local PostgreSQL 17 (`/tmp:5432`) initialized reproducibly via `node scripts/ci-init-test-db.mjs` with all **28 migrations (`00001..00027`)**, extensions `pgcrypto 1.3`, `uuid-ossp 1.1`, `vector 0.8.2`, and **`75 / 75` `public` tables with `rowsecurity = true`**. | Verified in `OR-R7-01` via `ci-init-test-db.mjs` + `pg_tables` query |
 
 ### 3.2 Database Schema, Migrations, Functions & RLS Baseline
@@ -116,8 +130,9 @@ Before editing code or schema for any `OR-R7-XX` task, record the 13-field **Cro
 | Task ID | Authoritative Task Scope | Status | Commit Hash |
 |---|---|---|---|
 | **`OR-R7-00`** | Read Rev.7 Master/UI PDFs; audit current repo, branch, deployed revision, schema, routes, BlockNote Canvas, 24 agents, connectors, tests, and UI screenshots; establish `docs/omnirank/rev7-execution.md`. | **`PASS`** *(ALLIN doc reference resolved in `OR-R7-01`)* | `0204cbd95cdf8089039d7d058455c14b27bcc1cf` |
-| **`OR-R7-01`** | Read `ALLIN_Ecosystem_Architecture_Integration_Standard_v1.0.docx` (`ALLIN-ECO-ARCH-001`) and update reference ledger & 65-task mapping; run full CI/test, lint, typecheck & build on fresh 28-migration `omnirank_test`; fix only confirmed baseline regressions; test login, brand selection, existing BlockNote editor, and saved draft against isolated local/staging fixtures. | **`PASS`** *(Live external credentials remain `BLOCKED-LIVE`)* | *Recorded in git log for `OR-R7-01` commit* |
-| **`OR-R7-02` .. `OR-R7-65`** | *Awaiting authoritative per-task prompt — do not infer or pre-implement.* | `PENDING` | — |
+| **`OR-R7-01`** | Read `ALLIN_Ecosystem_Architecture_Integration_Standard_v1.0.docx` (`ALLIN-ECO-ARCH-001`) and update reference ledger & 65-task mapping; run full CI/test, lint, typecheck & build on fresh 28-migration `omnirank_test`; fix only confirmed baseline regressions; test login, brand selection, existing BlockNote editor, and saved draft; promoted to `origin/main` & `https://omnirank.pycodeai.com`. | **`PASS`** *(Promoted to `main` & live)* | `44f0592952f69fb0c6b5ca7435ab4faa86753af3` |
+| **`OR-R7-02`** | Update release policy in execution guide; establish stable `tenant`/`organization`, `brand`, `content`, `run`, and `version` IDs plus typed artifact contracts for all 24 canonical English agent roles (Master pp. 9–12); map existing workers without duplicate services; test cross-tenant denial, artifact validation, missing version rejection, and old-record compatibility; deploy to `origin/main`, migrate hosted Supabase (`00028`), and live-verify `https://omnirank.pycodeai.com`. | **`IN_PROGRESS`** | — |
+| **`OR-R7-03` .. `OR-R7-65`** | *Awaiting authoritative per-task prompt — do not infer or pre-implement.* | `PENDING` | — |
 
 ---
 
@@ -212,5 +227,70 @@ Before editing code or schema for any `OR-R7-XX` task, record the 13-field **Cro
 
 #### Task Verdict & Next Step
 - **Verdict**: **`PASS`** *(existing non-regressed subsystems remain `VERIFY-ONLY`; external unconfigured live provider credentials remain `BLOCKED-LIVE`)*.
-- **Branch**: `omnirank_rev7_audit_docs` *(pushed to `origin/omnirank_rev7_audit_docs`; `main`, DNS, Railway, and hosted Supabase untouched)*.
-- **Next Task**: **`OR-R7-02`** *(Stopped after `OR-R7-01` per sequential stop gate; awaiting authoritative `OR-R7-02` prompt).*
+- **Commit & Live Promotion**: `44f0592952f69fb0c6b5ca7435ab4faa86753af3` — fast-forward promoted to `origin/main`, additive migrations `00025..00027` applied to hosted Supabase `dmtmlrzrfztmcdqfixgw`, Railway deployment `de374802-6444-49c8-a8a5-3151fe3c651e` verified `ACTIVE`, and live-verified on `https://omnirank.pycodeai.com`.
+
+---
+
+### Task `OR-R7-02` — Release Policy Update, Stable Tenant/Brand/Content/Run/Version IDs, 24-Agent Typed Artifact Contracts & Worker Mapping
+
+#### Pre-Task Baseline Check (`main` & `https://omnirank.pycodeai.com`)
+- **`origin/main` & Local `main` `HEAD`**: `44f0592952f69fb0c6b5ca7435ab4faa86753af3` (verified identical across `origin/main`, `/Users/apple/Desktop/OmniRank`, and `omnirank_rev7_audit_docs` before starting `OR-R7-02`).
+- **Live Production Baseline (`https://omnirank.pycodeai.com/api/health`)**: `HTTP 200` — `{"status":"ok","service":"OmniRank Server","timestamp":"2027-01-02T11:11:09.173Z","nodeEnv":"production","authConfigured":true}`.
+
+#### Pre-Task Cross-Application Impact Check (`ALLIN-ECO-ARCH-001` §26.2)
+| Field | `OR-R7-02` Declaration |
+|---|---|
+| **Primary application** | `OmniRank / Digital Marketing` |
+| **Feature / module** | Rev.7 release policy update (`docs/omnirank/rev7-execution.md`), canonical stable ID lineage envelope (`organization_id`/`tenantId`, `brand_id`/`brandId`, `content_id`/`contentId`, `content_version_id`/`contentVersionId`, `run_id`/`runId`, `policy_version`/`policyVersion`, `schema_version`/`schemaVersion`), 24 canonical English-only agent role registry & typed Zod artifact contracts (Master pp. 9–12), additive `public.agent_artifacts` persistence + `workflow_runs`/`workflow_steps` lineage extensions, and mapping of existing background workers & orchestration stages without duplicating services. |
+| **Authoritative data owner** | `OmniRank` (`workflow_runs`, `workflow_steps`, `agent_artifacts`, `articles`, `article_versions`). External/cross-app lineage fields (`campaign_id`, `lead_id`, `opportunity_id`, `source_system`, `source_record_id`) are typed in `Outreach` (`CampaignLeadEvent`) & `Revenue` (`RevenuePack`) artifact contracts per `ALLIN-ECO-ARCH-001` §8–§9 without taking ownership of CRM/ERP records. |
+| **Shared IDs affected** | `organization_id` (hard tenant boundary), `brand_id` (operational boundary), `user_id` (`created_by`), `content_id` (`articles.id`), `content_version_id` (`article_versions.id`), `run_id` (`workflow_runs.id`), `policy_version`, `schema_version`, plus optional cross-app reference keys (`campaign_id`, `lead_id`, `opportunity_id`, `source_system`, `source_record_id`) inside typed `CampaignLeadEvent` / `RevenuePack` payloads. |
+| **Other apps affected** | `No` immediate runtime cross-app calls — prepares typed `schema_version`-stamped `CampaignLeadEvent` (`Outreach`) and `RevenuePack` (`Revenue`) contracts aligned with `ALLIN-ECO-ARCH-001` Appendix B (`MARKETING_LEAD_CREATED`, `REVENUE_ATTRIBUTED`) while modifying zero `BD Hub` or `ERP 4.0` systems. |
+| **Events/APIs affected** | Additive authenticated endpoints on `/api/workflow`: `GET /api/workflow/agents/registry`, `GET /api/workflow/artifacts/:brandId`, `GET /api/workflow/runs/:brandId/:runId/artifacts`, and `POST /api/workflow/artifacts/:brandId`. All 175 existing Express endpoints and responses remain intact. |
+| **Backward compatibility** | `Compatible` — all new `workflow_runs` and `workflow_steps` columns are nullable or defaulted (`schema_version = '1.0'`, `input_artifact_ids = '{}'`), preserving existing `workflow_runs_insert_queued` RLS `WITH CHECK` and `claim_next_workflow_run` RPCs; legacy normalization adapters handle pre-`OR-R7-02` records seamlessly. |
+| **Database migration** | `Additive` (`supabase/migrations/20261228000028_rev7_agent_contracts_and_artifacts.sql`) — creates `public.agent_artifacts` (`ENABLE ROW LEVEL SECURITY`) and adds optional lineage columns to `public.workflow_runs` and `public.workflow_steps` with cross-tenant/brand/run/content/version integrity triggers. |
+| **Historical-data impact** | `None` — zero destructive edits or overwrites; pre-existing `workflow_runs`, `workflow_steps`, `articles`, `article_versions`, and `opportunities` rows continue to load, normalize, and execute unchanged. |
+| **Security/permission impact** | `public.agent_artifacts` enforces `ENABLE ROW LEVEL SECURITY` (`76 / 76` `public` tables with `rowsecurity = true`), `SELECT` via `authz.can_view_brand(brand_id)`, `INSERT` via `authz.has_brand_role(brand_id, ARRAY['strategist','writer','reviewer']) OR authz.is_org_admin(organization_id)`, DB trigger rejection of cross-org/cross-brand `run_id`, `content_id`, `content_version_id`, and `parent_artifact_id` references, and immutability of persisted artifact identity/version/payload on `UPDATE`. Normal API paths use user-scoped Supabase clients (`createScopedUserSupabaseClient`). |
+| **Automation/approval impact** | Preserves `Copilot` / `HUMAN-APPROVE` exact-version gates: version-bound artifacts (`AuditReport`, `JudgeDecision`, `Scorecard`, `ApprovalReceipt`, `PublicationReceipt`) reject missing `contentVersionId` or missing `policyVersion` (`422` + DB check constraint). |
+| **Testing required** | Fresh 29-migration `omnirank_test` bootstrap (`76/76` RLS check) + focused behavioral suite (`src/tests/or_r7_02_agent_contracts.test.ts`: 24-role registry & worker mapping, cross-tenant denial at API & Postgres RLS/trigger layers, typed artifact validation, missing version rejection, idempotency, and old-record compatibility) + `bun run lint` + full 32-file Vitest suite + `bun run build` + live verification on `https://omnirank.pycodeai.com`. |
+| **Rollback plan** | Non-destructive SQL rollback (`DROP TABLE IF EXISTS public.agent_artifacts; ALTER TABLE public.workflow_steps DROP COLUMN IF EXISTS ...; ALTER TABLE public.workflow_runs DROP COLUMN IF EXISTS ...;` documented in migration header) + `git revert` commit on `main` triggering automatic Railway redeploy; zero live customer data touched. |
+
+#### Implementation & Existing Worker Mapping Summary (`OR-R7-02`)
+1. **Stable Lineage Envelope (`StableLineageIds`)**: Canonical UUID enforcement for `organizationId` (`tenantId` hard tenant boundary), `brandId` (operational boundary), `runId` (`workflow_runs.id`), `contentId` (`articles.id`), and `contentVersionId` (`article_versions.id`), paired with mandatory non-empty `schemaVersion` (`"1.0"`) and explicit `policyVersion` on policy/review/approval/publication artifacts.
+2. **24 Canonical English-Only Agent Roles (`AGENT_ROLE_REGISTRY`, Master pp. 9–12)**:
+   - `pilot` (*Pilot*), `omnirouter` (*OmniRouter*), `brand_atlas` (*Brand Atlas*), `radar` (*Radar*), `policy_watch` (*Policy Watch*), `audience` (*Audience*), `strategist` (*Strategist*), `keyword_finder` (*Keyword Finder*), `source_scout` (*Source Scout*), `researcher` (*Researcher*), `linker` (*Linker*), `writer` (*Writer*), `image_maker` (*Image Maker*), `video_maker` (*Video Maker*), `data_analyst` (*Data Analyst*), `diagram_maker` (*Diagram Maker*), `commerce` (*Commerce*), `inspector` (*Inspector*), `judge` (*Judge*), `publisher` (*Publisher*), `outreach` (*Outreach*), `revenue` (*Revenue*), `growth` (*Growth*), `coach` (*Coach*).
+3. **Existing Worker Mapping (Zero Duplicate Services)**:
+   - Background workers (`executeWorkflowWorkerBatch` in `src/server/routes/automation-billing.ts`): `daily_idea_discovery` → `radar` (`OpportunityPack`), `scheduled_publish_dispatch` → `publisher` (`PublicationReceipt` / `Pilot` `WorkflowRunEvent` sweep), `growth_metrics_sync` → `growth` (`PerformancePack`), `website_knowledge_sync` → `brand_atlas` (`BrandPack`).
+   - Orchestration pipeline (`src/server/ai-modules/orchestration.ts`): `research_synthesis` → `researcher` (`ResearchPack`), `article_draft` → `writer` (`DraftVersion`), `seo_audit` → `inspector` (`AuditReport`).
+4. **Additive Migration `00028` & RLS / Trigger Enforcement**:
+   - `public.agent_artifacts` with `ENABLE ROW LEVEL SECURITY` (`76 / 76` `public` tables enforcing RLS), `SELECT` via `authz.can_view_brand(brand_id)`, `INSERT` via `authz.has_brand_role(brand_id, ARRAY['strategist','writer','reviewer']) OR authz.is_org_admin(organization_id)`, append-only immutability on `UPDATE`, exact-version DB check constraints (`agent_artifacts_exact_version_gate_check`, `agent_artifacts_policy_version_required_check`), and `public.fn_enforce_rev7_lineage_integrity()` rejecting cross-org, cross-brand, cross-run, cross-content, and cross-article-version references.
+
+#### Exact Local CI / Test / Lint / Build Commands & Results (`OR-R7-02`)
+1. **Fresh 29-Migration Staging DB Bootstrap, Types Sync & RLS Check**:
+   - Command: `PGDATABASE=omnirank_test node scripts/ci-init-test-db.mjs && PGDATABASE=omnirank_test bun run gen:db-types`
+   - SQL Check: `SELECT COUNT(*) AS total_public_tables, COUNT(*) FILTER (WHERE rowsecurity = true) AS public_tables_with_rls FROM pg_tables WHERE schemaname = 'public';`
+   - Result: **PASS** — `29` migrations applied cleanly; **`76 / 76` `public` tables have `rowsecurity = true`**; `database.types.ts` regenerated (`76` tables, `38` RPC functions).
+2. **Focused `OR-R7-02` Behavioral & PostgreSQL 17 RLS Suite**:
+   - Command: `PGDATABASE=omnirank_test ALLOW_LOCAL_WORDPRESS_TEST=true bun x vitest run src/tests/or_r7_02_agent_contracts.test.ts`
+   - Result: **PASS** — **`1` test file passed (`1` total); `5` tests passed, `0` failed** (covering 24-role registry, worker mappings, 24-role typed artifact validation, separation of duties, missing-version rejection at API & DB layers, cross-tenant/cross-brand/cross-article-version `403` denial, viewer read-only RBAC, artifact immutability, idempotency, and pre-`OR-R7-02` legacy worker/record compatibility).
+3. **TypeScript Typecheck / Lint**:
+   - Command: `bun run lint` (`tsc --noEmit`)
+   - Result: **PASS** (`0` errors).
+4. **Full Repository Unit, Tenancy, RLS, WordPress & PostgreSQL 17 Regression Suite**:
+   - Command: `PGDATABASE=omnirank_test ALLOW_LOCAL_WORDPRESS_TEST=true bun run test`
+   - Result: **PASS** — **`32` test files passed (`32` total); `377` tests passed, `0` failed, `0` skipped**.
+5. **Production Client & Server Build**:
+   - Command: `bun run build`
+   - Result: **PASS** (`0` errors; `dist/index.html`, client assets, and `dist/server.js` built cleanly).
+
+#### Changed Files (`OR-R7-02`)
+- `docs/omnirank/rev7-execution.md` *(updated release policy & template, logged `OR-R7-02` ALLIN impact check, verification & deployment evidence)*
+- `supabase/migrations/20261228000028_rev7_agent_contracts_and_artifacts.sql` *(additive `public.agent_artifacts` + `workflow_runs`/`workflow_steps` lineage columns, RLS policies, exact-version checks, and `fn_enforce_rev7_lineage_integrity` trigger)*
+- `src/types/generated/database.types.ts` *(regenerated for all `76` PostgreSQL tables)*
+- `src/shared/rev7-agent-contracts.ts` *(stable lineage IDs, 24 canonical English agent roles, existing worker mappings, 27 typed Zod artifact schemas, task/artifact validators, and legacy record normalizers)*
+- `src/types/index.ts` *(re-exported `rev7-agent-contracts.ts`)*
+- `src/server/agents/contract-repository.ts` *(user-scoped Supabase artifact persistence, idempotency, cross-tenant guard, and non-live demo store)*
+- `src/server/ai-modules/orchestration.ts` *(annotated orchestration steps with `canonicalAgentRole` and `outputArtifactType`)*
+- `src/server/routes/automation-billing.ts` *(wired existing `executeWorkflowWorkerBatch` workers to canonical `agent_role`, `lifecycle_stage`, typed artifact persistence, and normalized legacy run reads)*
+- `src/server/routes/workflow-v3.ts` *(added authenticated `/api/workflow/agents/registry`, `/api/workflow/tasks/validate/:brandId`, `/api/workflow/artifacts/:brandId`, and `/api/workflow/runs/:brandId/:runId/artifacts`)*
+- `src/tests/or_r7_02_agent_contracts.test.ts` *(focused behavioral & PostgreSQL 17 RLS test suite)*
+

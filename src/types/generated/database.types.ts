@@ -16,6 +16,81 @@ export type Json =
 export interface Database {
   public: {
     Tables: {
+      agent_artifacts: {
+        Row: {
+          id: string;
+          organization_id: string;
+          brand_id: string;
+          run_id: string | null;
+          content_id: string | null;
+          content_version_id: string | null;
+          parent_artifact_id: string | null;
+          stage: string;
+          agent_role: string;
+          artifact_type: string;
+          status: string;
+          version: number;
+          schema_version: string;
+          policy_version: string | null;
+          input_artifact_refs: Json;
+          payload: Json;
+          provenance: Json;
+          model_receipt: Json | null;
+          idempotency_key: string | null;
+          actor_type: string;
+          created_by: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          organization_id: string;
+          brand_id: string;
+          run_id?: string | null;
+          content_id?: string | null;
+          content_version_id?: string | null;
+          parent_artifact_id?: string | null;
+          stage?: string;
+          agent_role: string;
+          artifact_type: string;
+          status?: string;
+          version: number;
+          schema_version: string;
+          policy_version?: string | null;
+          input_artifact_refs?: Json;
+          payload: Json;
+          provenance?: Json;
+          model_receipt?: Json | null;
+          idempotency_key?: string | null;
+          actor_type?: string;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          organization_id?: string;
+          brand_id?: string;
+          run_id?: string | null;
+          content_id?: string | null;
+          content_version_id?: string | null;
+          parent_artifact_id?: string | null;
+          stage?: string;
+          agent_role?: string;
+          artifact_type?: string;
+          status?: string;
+          version?: number;
+          schema_version?: string;
+          policy_version?: string | null;
+          input_artifact_refs?: Json;
+          payload?: Json;
+          provenance?: Json;
+          model_receipt?: Json | null;
+          idempotency_key?: string | null;
+          actor_type?: string;
+          created_by?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
       ai_budget_reservations: {
         Row: {
           id: string;
@@ -3498,6 +3573,11 @@ export interface Database {
           next_retry_at: string | null;
           lease_token: string | null;
           heartbeat_at: string | null;
+          content_id: string | null;
+          target_version_id: string | null;
+          lifecycle_stage: string | null;
+          policy_version: string | null;
+          schema_version: string;
         };
         Insert: {
           id?: string;
@@ -3521,6 +3601,11 @@ export interface Database {
           next_retry_at?: string | null;
           lease_token?: string | null;
           heartbeat_at?: string | null;
+          content_id?: string | null;
+          target_version_id?: string | null;
+          lifecycle_stage?: string | null;
+          policy_version?: string | null;
+          schema_version?: string;
         };
         Update: {
           id?: string;
@@ -3544,6 +3629,11 @@ export interface Database {
           next_retry_at?: string | null;
           lease_token?: string | null;
           heartbeat_at?: string | null;
+          content_id?: string | null;
+          target_version_id?: string | null;
+          lifecycle_stage?: string | null;
+          policy_version?: string | null;
+          schema_version?: string;
         };
         Relationships: [];
       };
@@ -3562,6 +3652,10 @@ export interface Database {
           started_at: string | null;
           finished_at: string | null;
           created_at: string;
+          agent_role: string | null;
+          input_artifact_ids: (string)[];
+          output_artifact_id: string | null;
+          schema_version: string;
         };
         Insert: {
           id?: string;
@@ -3577,6 +3671,10 @@ export interface Database {
           started_at?: string | null;
           finished_at?: string | null;
           created_at?: string;
+          agent_role?: string | null;
+          input_artifact_ids?: (string)[];
+          output_artifact_id?: string | null;
+          schema_version?: string;
         };
         Update: {
           id?: string;
@@ -3592,6 +3690,10 @@ export interface Database {
           started_at?: string | null;
           finished_at?: string | null;
           created_at?: string;
+          agent_role?: string | null;
+          input_artifact_ids?: (string)[];
+          output_artifact_id?: string | null;
+          schema_version?: string;
         };
         Relationships: [];
       };
